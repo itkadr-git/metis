@@ -2,7 +2,7 @@ name: codex-lb
 
 services:
   codex-lb:
-    image: metis:1.25.0b9-metis.1
+    image: metis:1.25.0b9-metis.2
     container_name: codex-lb
     restart: unless-stopped
     environment:

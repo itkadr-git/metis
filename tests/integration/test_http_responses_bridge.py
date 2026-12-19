@@ -559,6 +559,28 @@ class _PrecreatedOverloadUpstreamWebSocket(_FakeBridgeUpstreamWebSocket):
         )
 
 
+class _PrecreatedTokenRevokedUpstreamWebSocket(_FakeBridgeUpstreamWebSocket):
+    async def send_text(self, text: str) -> None:
+        self.sent_text.append(text)
+        await self._messages.put(
+            _FakeUpstreamMessage(
+                "text",
+                text=json.dumps(
+                    {
+                        "type": "response.failed",
+                        "response": {
+                            "error": {
+                                "code": "token_revoked",
+                                "message": "Encountered invalidated oauth token for user, failing request",
+                            }
+                        },
+                    },
+                    separators=(",", ":"),
+                ),
+            )
+        )
+
+
 class _CreatedOnlyUpstreamWebSocket(_FakeBridgeUpstreamWebSocket):
     async def send_text(self, text: str) -> None:
         self.sent_text.append(text)
@@ -14179,6 +14201,121 @@ async def test_backend_responses_http_bridge_retries_precreated_server_overload(
     _assert_created_text_delta_completed(events)
     assert events[-1]["response"]["id"] == "resp_bridge_1"
     assert connect_count == 2
+
+
+@pytest.mark.asyncio
+async def test_http_bridge_repeated_token_revoked_excludes_account_and_fails_over(async_client, monkeypatch):
+    _install_bridge_settings(monkeypatch, enabled=True)
+    first_id = await _import_account(async_client, "acc_token_revoked_first", "token-revoked-first@example.com")
+    second_id = await _import_account(async_client, "acc_token_revoked_second", "token-revoked-second@example.com")
+    accounts = [await _get_account(first_id), await _get_account(second_id)]
+    upstreams = [
+        _PrecreatedTokenRevokedUpstreamWebSocket(),
+        _PrecreatedTokenRevokedUpstreamWebSocket(),
+        _FakeBridgeUpstreamWebSocket(),
+        _FakeBridgeUpstreamWebSocket(),
+    ]
+    connect_count = 0
+    selected_ids: list[str] = []
+
+    async def fake_select_account_with_budget(
+        self,
+        deadline,
+        *,
+        request_id,
+        kind,
+        request_stage="first_turn",
+        sticky_key,
+        sticky_kind,
+        reallocate_sticky,
+        sticky_max_age_seconds,
+        prefer_earlier_reset_accounts,
+        routing_strategy,
+        model,
+        exclude_account_ids=None,
+        additional_limit_name=None,
+        api_key=None,
+        preferred_account_id=None,
+    ):
+        del self, deadline, request_id, kind, request_stage, sticky_key, sticky_kind
+        del reallocate_sticky, sticky_max_age_seconds, prefer_earlier_reset_accounts, routing_strategy, model
+        del additional_limit_name, api_key
+        excluded = exclude_account_ids or set()
+        current_accounts = [await _get_account(account.id) for account in accounts]
+        for account in current_accounts:
+            if (
+                account.id == preferred_account_id
+                and account.id not in excluded
+                and account.status == AccountStatus.ACTIVE
+            ):
+                selected_ids.append(account.id)
+                return AccountSelection(account=account, error_message=None, error_code=None)
+        for account in current_accounts:
+            if account.id not in excluded and account.status == AccountStatus.ACTIVE:
+                selected_ids.append(account.id)
+                return AccountSelection(account=account, error_message=None, error_code=None)
+        return AccountSelection(account=None, error_message="No accounts", error_code="no_accounts")
+
+    async def fake_ensure_fresh_with_budget(self, target, *, force=False, timeout_seconds):
+        del self, force, timeout_seconds
+        return target
+
+    async def fake_connect_responses_websocket(
+        headers,
+        access_token,
+        account_id_header,
+        *,
+        base_url=None,
+        session=None,
+    ):
+        del headers, access_token, account_id_header, base_url, session
+        nonlocal connect_count
+        upstream = upstreams[connect_count]
+        connect_count += 1
+        return upstream
+
+    async def fail_legacy_stream(*args, **kwargs):
+        raise AssertionError("legacy stream must not be used by the HTTP bridge")
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_select_account_with_budget", fake_select_account_with_budget)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fake_ensure_fresh_with_budget)
+    monkeypatch.setattr(proxy_module, "connect_responses_websocket", fake_connect_responses_websocket)
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fail_legacy_stream)
+
+    events = await _collect_sse_events(
+        async_client,
+        "/v1/responses",
+        json_body={
+            "model": "gpt-5.1",
+            "instructions": "Return exactly OK.",
+            "input": "hello",
+            "prompt_cache_key": "token-revoked-failover-key",
+            "stream": True,
+        },
+    )
+
+    _assert_created_text_delta_completed(events)
+    assert connect_count == 3
+    assert [len(upstream.sent_text) for upstream in upstreams] == [1, 1, 1, 0]
+    revoked = await _get_account(first_id)
+    assert revoked.status == AccountStatus.REAUTH_REQUIRED
+    assert revoked.deactivation_reason == "Authentication failed after token refresh - re-login required"
+
+    next_events = await _collect_sse_events(
+        async_client,
+        "/v1/responses",
+        json_body={
+            "model": "gpt-5.1",
+            "instructions": "Return exactly OK.",
+            "input": "next request",
+            "prompt_cache_key": "token-revoked-next-request-key",
+            "stream": True,
+        },
+    )
+
+    _assert_created_text_delta_completed(next_events)
+    assert connect_count == 4
+    assert selected_ids[-1] == second_id
 
 
 _HOSTED_SCREENSHOT_TURN: list[dict[str, Any]] = [
