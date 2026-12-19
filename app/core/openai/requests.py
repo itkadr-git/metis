@@ -80,12 +80,17 @@ _COMPACT_TOOL_CALL_TYPE_BY_OUTPUT_TYPE: dict[str, str] = {
     "function_call_output": "function_call",
     "custom_tool_call_output": "custom_tool_call",
     "apply_patch_call_output": "apply_patch_call",
+    "computer_call_output": "computer_call",
 }
 _COMPACT_TOOL_CALL_ITEM_TYPES = frozenset(_COMPACT_TOOL_CALL_TYPE_BY_OUTPUT_TYPE.values())
 _COMPACT_TOOL_CALL_OUTPUT_ITEM_TYPES = frozenset(_COMPACT_TOOL_CALL_TYPE_BY_OUTPUT_TYPE)
 _COMPACT_SIDE_EFFECT_TOOL_ITEM_TYPES = frozenset({"apply_patch_call", "apply_patch_call_output"})
 _TOOL_CALL_ITEM_TYPES = frozenset(_COMPACT_TOOL_CALL_TYPE_BY_OUTPUT_TYPE.values())
 _COMPACT_INLINE_IMAGE_DATA_URL_RE = re.compile(r"""data:image/[^,\s]+,[^\s"'<>]+""")
+_HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 _GOAL_CONTINUATION_CONTEXT_PREFIX = '<codex_internal_context source="goal">'
 _PLAN_MODE_CONTEXT_PREFIX = "<collaboration_mode># Plan Mode"
 _EXPLICIT_PROMPT_CACHE_CONTENT_TYPES = frozenset({"input_text", "input_image", "input_file"})
@@ -139,6 +144,24 @@ def validate_passthrough_depth(value: object, *, limit: int = PASSTHROUGH_MAX_DE
         frontier = next_frontier
 
 
+_UNSUPPORTED_UPSTREAM_REGEX_MARKERS = ("(?=", "(?!", "(?<=", "(?<!")
+
+
+def _drop_unsupported_tool_regex_patterns(value: JsonValue) -> JsonValue:
+    if is_json_mapping(value):
+        normalized: dict[str, JsonValue] = {}
+        for key, item in value.items():
+            if key == "pattern" and isinstance(item, str) and any(
+                marker in item for marker in _UNSUPPORTED_UPSTREAM_REGEX_MARKERS
+            ):
+                continue
+            normalized[key] = _drop_unsupported_tool_regex_patterns(item)
+        return normalized
+    if is_json_list(value):
+        return [_drop_unsupported_tool_regex_patterns(item) for item in value]
+    return value
+
+
 def validate_tool_types(tools: list[JsonValue], *, allow_builtin_tools: bool = False) -> list[JsonValue]:
     # ``tools`` skips pydantic's ``list`` validation, so the array check that
     # used to yield ``list_type`` lives here (same ``param``: ``tools``).
@@ -159,7 +182,8 @@ def validate_tool_types(tools: list[JsonValue], *, allow_builtin_tools: bool = F
                 tool_type = normalized_type
             if not allow_builtin_tools and tool_type in UNSUPPORTED_TOOL_TYPES:
                 raise ValueError(f"Unsupported tool type: {tool_type}")
-        normalized_tools.append(tool)
+        validate_passthrough_depth(tool)
+        normalized_tools.append(_drop_unsupported_tool_regex_patterns(tool))
     return normalized_tools
 
 
@@ -1650,9 +1674,15 @@ def _compact_elide_required_tool_output_images(
 
 
 def _compact_elide_inline_images(value: JsonValue) -> tuple[JsonValue, bool]:
-    """Replace inline image bytes with an explicit compact-only text marker."""
+    """Replace inline images in compact tool outputs, preserving their required shape."""
 
     if is_json_mapping(value):
+        if value.get("type") == "computer_screenshot":
+            image_url = value.get("image_url")
+            if isinstance(image_url, str) and image_url.startswith("data:image/"):
+                rewritten_screenshot = dict(value)
+                rewritten_screenshot["image_url"] = _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER
+                return rewritten_screenshot, image_url != _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER
         if value.get("type") == "input_image":
             image_url = value.get("image_url")
             if isinstance(image_url, str) and image_url.startswith("data:image/"):
@@ -1700,11 +1730,7 @@ def _compact_elide_inline_images(value: JsonValue) -> tuple[JsonValue, bool]:
 
 
 def hosted_computer_screenshot_count(items: Iterable[JsonValue]) -> int:
-    """Count hosted ``computer_call_output`` screenshots that carry inline image bytes.
-
-    Neither compact preparation nor ``response.create`` slimming can replace one: a
-    ``computer_screenshot`` output has no schema-valid text placeholder yet (#1950).
-    """
+    """Count hosted screenshot bytes remaining after any budget-driven slimming."""
 
     count = 0
     for item in items:
@@ -1714,7 +1740,11 @@ def hosted_computer_screenshot_count(items: Iterable[JsonValue]) -> int:
         if not is_json_mapping(output) or output.get("type") != "computer_screenshot":
             continue
         image_url = output.get("image_url")
-        if isinstance(image_url, str) and image_url.startswith("data:image/"):
+        if (
+            isinstance(image_url, str)
+            and image_url.startswith("data:image/")
+            and image_url != _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER
+        ):
             count += 1
     return count
 

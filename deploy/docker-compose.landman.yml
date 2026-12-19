@@ -1,0 +1,46 @@
+name: codex-lb
+
+services:
+  codex-lb:
+    image: metis:1.25.0b9-metis.1
+    container_name: codex-lb
+    restart: unless-stopped
+    environment:
+      CODEX_LB_TELEMETRY_ENABLED: "false"
+      CODEX_LB_TRACE: "shape"
+      AUTOLOGIN_API_BASE_URL: "http://172.19.0.1:8897"
+      AUTOLOGIN_API_TOKEN_FILE: "/run/secrets/autologin-api-token"
+    ports:
+      - "127.0.0.1:2455:2455"
+      - "127.0.0.1:1455:1455"
+    volumes:
+      - codex-lb-data:/var/lib/codex-lb
+      - /root/gateway/chatgpt-pool/api.token:/run/secrets/autologin-api-token:ro
+    networks:
+      - litellm-egress-net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 1g
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2455/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+
+networks:
+  litellm-egress-net:
+    external: true
+
+volumes:
+  codex-lb-data:
+    name: codex-lb-data

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections.abc import Callable
+from contextlib import aclosing
 from datetime import date, timedelta
 from typing import Literal, cast
 from uuid import uuid4
 
+import aiohttp
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
@@ -22,13 +25,25 @@ from app.core.auth import (
 from app.core.auth.api_key_cache import get_api_key_cache
 from app.core.auth.refresh import RefreshError
 from app.core.cache.invalidation import NAMESPACE_API_KEY, get_cache_invalidation_poller
+from app.core.clients.codex import CodexClient, CodexTransportError, create_codex_session, release_codex_response
+from app.core.clients.http import lease_http_session
+from app.core.clients.native_egress import NativeEgressError, NativeEgressResponse
+from app.core.clients.proxy import (
+    SSEResponse,
+    StreamEventTooLargeError,
+    StreamIdleTimeoutError,
+    _codex_response_status,
+    _CodexSSEResponse,
+    _iter_sse_events,
+)
 from app.core.clients.usage import (
     ConsumeRateLimitResetCreditResponse,
     UsageFetchError,
     consume_rate_limit_reset_credit,
     fetch_usage,
 )
-from app.core.clients.usage_probe import send_usage_probe
+from app.core.clients.usage_probe import _bounded_cleanup
+from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.openai.host_models import resolve_default_host_model
 from app.core.plan_types import coerce_account_plan_type
@@ -36,6 +51,8 @@ from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteErr
 from app.core.upstream_proxy.cache import get_upstream_route_cache
 from app.core.upstream_proxy.resolver import _is_missing_upstream_proxy_schema
 from app.core.usage.models import UsagePayload
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
+from app.core.utils.sse import parse_sse_data_json
 from app.core.utils.time import naive_utc_to_epoch, to_utc_naive, utcnow
 from app.db.models import Account, AccountStatus, DashboardSettings
 from app.db.session import get_background_session
@@ -44,13 +61,18 @@ from app.modules.accounts.auth_manager import AuthManager, _clean_optional
 from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.accounts.deletion import request_account_deletion_run
 from app.modules.accounts.mappers import build_account_summaries, build_account_usage_trends
-from app.modules.accounts.probe_sender import send_completion_probe
+from app.modules.accounts.probe_sender import (
+    COMPLETION_MAX_EVENT_BYTES,
+    COMPLETION_MAX_STREAM_BYTES,
+    send_completion_probe,
+)
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.schemas import (
     AccountAdditionalQuota,
     AccountAdditionalWindow,
     AccountAuthExportResponse,
     AccountAuthExportTokens,
+    AccountCredentialRefreshResponse,
     AccountImportResponse,
     AccountOpenCodeAuthExportAccount,
     AccountProbeResponse,
@@ -645,6 +667,23 @@ class AccountsService:
             return False
         return True
 
+    async def refresh_account_credentials(self, account_id: str) -> AccountCredentialRefreshResponse | None:
+        account = await self._get_visible_account(account_id)
+        if account is None:
+            return None
+        if self._auth_manager is None:
+            raise RefreshError(
+                code="refresh_unavailable",
+                message="OAuth refresh is unavailable",
+                is_permanent=False,
+            )
+        refreshed = await self._auth_manager.ensure_fresh(account, force=True)
+        return AccountCredentialRefreshResponse(
+            status="refreshed",
+            account_id=refreshed.id,
+            last_refresh=refreshed.last_refresh,
+        )
+
     async def reactivate_account(self, account_id: str) -> bool:
         account = await self._repo.get_by_id(account_id)
         if account is None:
@@ -853,12 +892,92 @@ class AccountsService:
         model: str,
         route: ResolvedUpstreamRoute | None = None,
     ) -> int:
-        return await send_usage_probe(
-            access_token=access_token,
-            chatgpt_account_id=chatgpt_account_id,
-            model=model,
-            route=route,
+        settings = get_settings()
+        base = settings.upstream_base_url.rstrip("/")
+        if "/backend-api" not in base:
+            base = f"{base}/backend-api"
+        url = f"{base}/codex/responses"
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if chatgpt_account_id and not chatgpt_account_id.startswith(("email_", "local_")):
+            headers["chatgpt-account-id"] = chatgpt_account_id
+        body = {
+            "model": model,
+            "instructions": "Respond with a single dot.",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "."}]}],
+            "stream": True,
+            "store": False,
+        }
+        timeout = aiohttp.ClientTimeout(total=PROBE_REQUEST_TIMEOUT_SECONDS, sock_connect=PROBE_CONNECT_TIMEOUT_SECONDS)
+        try:
+            if route is None:
+                async with lease_http_session() as session:
+                    async with session.post(url, headers=headers, json=body, timeout=timeout) as response:
+                        return await _probe_stream_status(response, response.status)
+
+            client = CodexClient(create_codex_session())
+            response = None
+            try:
+                async with asyncio.timeout(PROBE_REQUEST_TIMEOUT_SECONDS):
+                    response = await client.request(
+                        "POST", url, route=route, headers=headers, json=body, timeout=timeout, buffer_response=False
+                    )
+                    status = _codex_response_status(response)
+                    stream = response if isinstance(response, NativeEgressResponse) else _CodexSSEResponse(response)
+                    return await _probe_stream_status(stream, status)
+            finally:
+                try:
+                    if response is not None:
+                        cancellation = await _await_cleanup_deferring_cancellation(
+                            _bounded_cleanup(release_codex_response(response))
+                        )
+                        if cancellation is not None:
+                            raise cancellation
+                finally:
+                    cancellation = await _await_cleanup_deferring_cancellation(_bounded_cleanup(client.close()))
+                    if cancellation is not None:
+                        raise cancellation
+        except (
+            aiohttp.ClientError,
+            TimeoutError,
+            CodexTransportError,
+            NativeEgressError,
+            StreamEventTooLargeError,
+            StreamIdleTimeoutError,
+        ):
+            return PROBE_NETWORK_FAILURE_STATUS
+
+
+async def _probe_stream_status(response: SSEResponse, status: int) -> int:
+    if status != 200:
+        return 502 if 200 <= status < 300 else status
+    async with aclosing(
+        _iter_sse_events(
+            response,
+            PROBE_REQUEST_TIMEOUT_SECONDS,
+            COMPLETION_MAX_EVENT_BYTES,
+            max_stream_bytes=COMPLETION_MAX_STREAM_BYTES,
         )
+    ) as events:
+        async for event_block in events:
+            payload = parse_sse_data_json(event_block)
+            if payload is None:
+                continue
+            event_type = payload.get("type")
+            if event_type == "response.completed":
+                return status
+            if event_type not in ("response.failed", "response.incomplete", "error"):
+                continue
+            error = payload.get("error")
+            nested_response = payload.get("response")
+            if not isinstance(error, dict) and isinstance(nested_response, dict):
+                error = nested_response.get("error")
+            error_code = error.get("code") if isinstance(error, dict) else None
+            return 400 if error_code in ("invalid_request_error", "model_not_found") else 502
+    return 502
 
 
 def _opencode_auth_export_filename(account: Account) -> str:

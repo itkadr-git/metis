@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.modules.autologin.service import AutologinClient
+
+pytestmark = pytest.mark.integration
+
+
+def _request_mock(monkeypatch, result=None) -> AsyncMock:
+    request = AsyncMock(return_value=result if result is not None else {})
+    monkeypatch.setattr(AutologinClient, "request", request)
+    return request
+
+
+@pytest.mark.asyncio
+async def test_autologin_list_filters_connector_only_and_sensitive_fields(async_client, monkeypatch):
+    request = _request_mock(
+        monkeypatch,
+        {
+            "accounts": [
+                {
+                    "n": 7,
+                    "label": "acc7",
+                    "state": "need_phone",
+                    "state_ru": "нужен номер",
+                    "email": "acc7@example.com",
+                    "auto": {"state": "need_phone", "step": "phone", "window": True},
+                    "credentials": {"password": True, "totp_secret": True},
+                    "access_token": "must-not-leak",
+                }
+            ],
+        },
+    )
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 200, response.text
+    assert response.json()["accounts"][0]["n"] == 7
+    assert response.json()["accounts"][0]["auto"]["state"] == "need_phone"
+    assert "credentials" not in response.text
+    assert "must-not-leak" not in response.text
+    request.assert_awaited_once_with("GET", "/accounts")
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_forwards_custom_separators_and_profile_policy(async_client, monkeypatch):
+    request = _request_mock(
+        monkeypatch,
+        {
+            "created": 1,
+            "queued_login": 1,
+            "items": [{"line": 1, "n": 8, "result": "created"}],
+            "queue": {"length": 1},
+        },
+    )
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={
+            "text": "user@example.com::password##JBSWY3DPEHPK3PXP",
+            "recordSeparator": "\\n",
+            "emailPasswordSeparator": "::",
+            "passwordTotpSeparator": "##",
+            "keepProfiles": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    request.assert_awaited_once_with(
+        "POST",
+        "/accounts/import",
+        payload={
+            "text": "user@example.com::password##JBSWY3DPEHPK3PXP",
+            "record_separator": "\\n",
+            "email_password_separator": "::",
+            "password_totp_separator": "##",
+            "keep_profiles": True,
+            "onboard_codex_lb": True,
+        },
+    )
+    assert "password" not in response.text
+    assert "JBSWY3DPEHPK3PXP" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_rejects_oversized_batch_before_connector(async_client, monkeypatch):
+    request = _request_mock(monkeypatch)
+    response = await async_client.post("/api/autologin/import", json={"text": "x" * (64 * 1024 + 1)})
+    assert response.status_code == 422
+    request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_autologin_unconfigured_returns_explicit_503(async_client, monkeypatch):
+    monkeypatch.setattr(AutologinClient, "from_settings", classmethod(lambda cls: cls(None, None)))
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "autologin_not_configured"
+
+
+@pytest.mark.asyncio
+async def test_autologin_phone_replacement_does_not_default_country(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"ok": True})
+    response = await async_client.post(
+        "/api/autologin/7/phone?replacement=true",
+        json={"phone": "+26771234567"},
+    )
+    assert response.status_code == 200, response.text
+    request.assert_awaited_once_with(
+        "POST",
+        "/accounts/7/phone_replace",
+        payload={"phone": "+26771234567"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_autologin_mutation_requires_write_access(async_client, app_instance, monkeypatch):
+    from app.core.auth.dependencies import require_dashboard_write_access
+    from app.core.exceptions import DashboardPermissionError
+
+    request = _request_mock(monkeypatch)
+
+    async def _deny():
+        raise DashboardPermissionError("Read-only", code="read_only_access")
+
+    app_instance.dependency_overrides[require_dashboard_write_access] = _deny
+    try:
+        response = await async_client.post("/api/autologin/7/retry")
+    finally:
+        app_instance.dependency_overrides.pop(require_dashboard_write_access, None)
+    assert response.status_code == 403
+    request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_autologin_sms_settings_never_expose_existing_key(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {
+        "provider": "onlinesim",
+        "onlinesim_key_set": True,
+        "onlinesim_country": "27",
+        "links": {"free": 4, "used": 2, "in_use": 0},
+    })
+    response = await async_client.put("/api/autologin/settings", json={
+        "provider": "onlinesim",
+        "onlinesimKey": "new-secret-key",
+        "onlinesimCountry": "267",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["onlinesimKeySet"] is True
+    assert "new-secret-key" not in response.text
+    request.assert_awaited_once_with("PUT", "/sms/settings", payload={
+        "provider": "onlinesim",
+        "onlinesim_key": "new-secret-key",
+        "onlinesim_country": "267",
+    })
+
+
+@pytest.mark.asyncio
+async def test_autologin_sms_control_forwards_operator_command(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"accepted": True, "id": "command-1", "n": 7, "action": "next_link"})
+    response = await async_client.post("/api/autologin/7/sms-control", json={"action": "next_link"})
+    assert response.status_code == 200, response.text
+    assert response.json()["accepted"] is True
+    request.assert_awaited_once_with("POST", "/sms/control", payload={"n": 7, "action": "next_link"})
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_adds_dedicated_sms_links(async_client, monkeypatch):
+    request = _request_mock(monkeypatch)
+    request.side_effect = [
+        {"created": 0, "queued_login": 0, "errors": [{"line": 1, "reason": "invalid"}]},
+        {"added": 2},
+    ]
+    response = await async_client.post("/api/autologin/import", json={
+        "text": "invalid",
+        "smsLinks": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["smsLinksAdded"] == 2
+    assert request.await_count == 2
+    assert request.await_args_list[0].kwargs["payload"]["onboard_codex_lb"] is True
+    assert "sms_links" not in request.await_args_list[0].kwargs["payload"]
+    assert request.await_args_list[1].args == ("POST", "/sms/links")
+
+
+@pytest.mark.asyncio
+async def test_autologin_adds_links_without_account_import(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"added": 2, "found": 2})
+    response = await async_client.post("/api/autologin/sms-links", json={
+        "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json() == {"added": 2, "found": 2}
+    request.assert_awaited_once_with("POST", "/sms/links", payload={
+        "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+    })
+
+
+@pytest.mark.asyncio
+async def test_autologin_delete_uses_existing_direct_connector(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"deleted": 295})
+    response = await async_client.delete("/api/autologin/295")
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    request.assert_awaited_once_with("DELETE", "/accounts/295")
+
+
+@pytest.mark.asyncio
+async def test_autologin_click_forwards_scaled_browser_input(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"ok": True})
+    response = await async_client.post(
+        "/api/autologin/7/input",
+        json={"kind": "click", "x": 213, "y": 336},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    request.assert_awaited_once_with(
+        "POST",
+        "/accounts/7/input",
+        payload={"input": {"kind": "click", "x": 213, "y": 336}},
+    )

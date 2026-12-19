@@ -1,0 +1,147 @@
+## ADDED Requirements
+
+### Requirement: Server-side connector authentication
+
+The autologin dashboard API SHALL authenticate the existing admin dashboard session and require write access for every mutation. The connector bearer token SHALL be read from server-only configuration or a server-only token file and SHALL NOT be returned to the browser, written to logs, or included in upstream error messages. An unconfigured adapter SHALL return an explicit service-unavailable response without attempting a network request.
+
+#### Scenario: Connector is not configured
+
+- **WHEN** an operator opens the autologin page without connector configuration
+- **THEN** the page reports that the connector is unavailable
+- **AND** no credential or connector secret is exposed
+
+#### Scenario: Unauthorized mutation
+
+- **WHEN** a caller without dashboard write access submits import or an account action
+- **THEN** the existing permission response is returned
+- **AND** the connector is not called
+
+### Requirement: Bounded batch import
+
+`POST /api/autologin/import` SHALL accept at most 64 KiB of batch text and optional independent record, email/password, and password/TOTP separators. It SHALL forward those separators unchanged to the existing connector. An optional `keepProfiles` flag SHALL apply the connector's explicit persistent-profile marker before an account can enter the login queue; omitted flag SHALL retain the default temporary-profile behavior.
+
+#### Scenario: Custom batch format
+
+- **WHEN** an operator supplies a batch and explicit separators
+- **THEN** each record is parsed with those separators
+- **AND** parser errors are returned without passwords or TOTP secrets
+
+### Requirement: Sign-in queue and browser controls
+
+The dashboard SHALL expose account state and queue metadata from the connector. For an account with a live browser it SHALL expose the connector-provided screenshot and non-secret current-step metadata. Authorized operators SHALL be able to retry or cancel autologin, submit a phone number or replacement, submit an SMS code, reload or go back, and click the screenshot at scaled browser coordinates.
+
+#### Scenario: Country follows the issued number
+
+- **WHEN** a phone or replacement number is submitted
+- **THEN** it is sent to the connector with its explicitly supplied country only when available
+- **AND** the dashboard does not substitute Vietnam, the United States, or another default country
+
+#### Scenario: Connector failure
+
+- **WHEN** the connector rejects an action or is unreachable
+- **THEN** the dashboard returns a bounded sanitized error
+- **AND** it does not invent a successful account state
+
+### Requirement: Isolated direct codex-lb sign-in
+
+Every batch submitted through the codex-lb autologin page SHALL use a separate account registry, credential store, login queue, browser namespace, and SMS state. The connector SHALL import OAuth data directly into codex-lb after automatic sign-in. It SHALL NOT create the account in the legacy account list, set legacy readiness, change legacy deployments, or detach the account from legacy routing.
+
+#### Scenario: Automatic sign-in adds only a codex-lb account
+
+- **WHEN** an account from the codex-lb queue finishes automatic sign-in
+- **THEN** its OAuth data is imported directly into codex-lb without a manual export
+- **AND** no account or deployment is created in the legacy pool
+
+#### Scenario: Legacy and codex-lb queues operate independently
+
+- **WHEN** the codex-lb autologin queue is started, stopped, or modified
+- **THEN** the legacy account registry and its queue remain unchanged
+
+#### Scenario: Direct import failure
+
+- **WHEN** codex-lb rejects the imported OAuth data
+- **THEN** the isolated account retains a non-secret failed onboarding marker for retry
+- **AND** the legacy pool is not modified
+
+#### Scenario: Operator deletes a direct sign-in account
+
+- **WHEN** an authorized operator confirms deletion of the selected account
+- **THEN** the dashboard deletes that account through the existing direct connector
+- **AND** no other account or its sign-in process is changed
+
+#### Scenario: Retry uses an existing codex-lb account
+
+- **WHEN** a direct account already has an onboarding account ID
+- **THEN** retry reactivates that account without importing a duplicate
+- **AND** the legacy pool is not modified
+
+#### Scenario: Repeated batch preserves completed onboarding
+
+- **WHEN** a batch includes an account whose direct onboarding is already done
+- **THEN** its marker remains done and no duplicate import is scheduled
+
+### Requirement: SMS provider and operator controls
+
+The autologin page SHALL expose manual, cdkfast, and onlinesim provider settings, an optional onlinesim API key and country code, cdkfast link counts, and a dedicated links field. The onlinesim key SHALL NOT be returned by any API response.
+
+#### Scenario: Links are added without an account batch
+
+- **WHEN** an operator supplies cdkfast links while the account batch is empty
+- **THEN** the dedicated add-links action is enabled
+- **AND** the dashboard forwards the links without calling account import or creating an account
+
+#### Scenario: Provider settings preserve secrets
+
+- **WHEN** an operator reads or updates provider settings
+- **THEN** the response reports only whether the onlinesim key is configured
+- **AND** the stored key is never returned
+
+### Requirement: Automatic Cloudflare checkbox handling
+
+When automatic sign-in shows Cloudflare human verification, the browser worker SHALL attempt up to three clicks inside the displayed checkbox before requesting operator help. It SHALL use the visible iframe position when available and the known checkbox position in the fixed browser viewport otherwise. An unresolved attempt SHALL retain the live browser window and expose the existing help state.
+
+#### Scenario: Cloudflare checkbox resolves automatically
+
+- **WHEN** the Cloudflare verification remains visible after the initial waiting interval
+- **THEN** the worker clicks the displayed checkbox once
+- **AND** the existing sign-in flow resumes when the challenge clears
+
+#### Scenario: Cloudflare checkbox remains unresolved
+
+- **WHEN** the iframe is unavailable or the challenge remains unresolved after the automatic click
+- **THEN** the worker uses the fixed-viewport checkbox position when needed
+- **AND** preserves the browser window before requesting operator help without restarting the sign-in
+
+### Requirement: Durable SMS operator commands
+
+The page SHALL provide durable commands to request a new number, advance to the next cdkfast link, and resume autopilot without killing its process. Number and link commands SHALL require a matching active SMS attempt.
+
+#### Scenario: Operator replaces a WhatsApp-switched number
+
+- **WHEN** OpenAI switches a number from SMS to WhatsApp
+- **THEN** the operator can submit another international number and request replacement with SMS selected
+- **AND** the connector selects the browser country from the issued number rather than a fixed default
+
+#### Scenario: Operator clicks the live browser screenshot
+
+- **WHEN** an authorized operator clicks a point on the screenshot
+- **THEN** the dashboard scales the point to the browser viewport
+- **AND** forwards one click to the existing connector input endpoint
+
+#### Scenario: Rejected number moves immediately to another link
+
+- **WHEN** an operator requests a new number after OpenAI rejected the current cdkfast number
+- **THEN** the autopilot selects the next available link without waiting for the old lease to expire
+- **AND** the sign-in process remains running
+
+#### Scenario: Provider has no available numbers
+
+- **WHEN** cdkfast rejects two number claims with HTTP 422
+- **THEN** the autopilot rotates the carrier without releasing the account
+- **AND** after a full carrier cycle it selects the next available link
+
+#### Scenario: Provider rate limit
+
+- **WHEN** cdkfast returns HTTP 429
+- **THEN** the autopilot waits before retrying without consuming a claim attempt
+- **AND** after two consecutive rate limits it selects the next available link

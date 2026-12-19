@@ -6,7 +6,9 @@ Topics
 python oauth sqlalchemy dashboard load-balancer openai rate-limit api-proxy codex fastapi usage-tracking chatgpt opencode
 -->
 
-# codex-lb
+# Metis
+
+Metis is a fork of [codex-lb](https://github.com/Soju06/codex-lb), developed at [itkadr-git/metis](https://github.com/itkadr-git/metis).
 
 ![codex-lb](docs/screenshots/banner.jpg)
 

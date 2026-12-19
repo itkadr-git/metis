@@ -22,6 +22,12 @@ import { getSettings } from "@/features/settings/api";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
 
+export const AUTOLOGIN_NAV_ITEM = {
+  to: "/autologin",
+  labelKey: "nav.autologin",
+  requires: "conversations:read",
+} as const;
+
 export type AppHeaderProps = {
   onLogout: () => void;
   onAdminLogin?: () => void;
@@ -48,7 +54,9 @@ export function AppHeader({
   // so the indicator is a sibling of the chip, not an item inside its menu.
   const breakGlassSession = useAuthStore((state) => state.breakGlassSession);
   const coreNavItems = CORE_NAV_ITEMS.filter((item) => hasPermission(permissions, item.requires));
-  const advancedNavItems = ADVANCED_NAV_ITEMS.filter((item) => hasPermission(permissions, item.requires));
+  const advancedNavItems = [...ADVANCED_NAV_ITEMS, AUTOLOGIN_NAV_ITEM].filter(
+    (item) => hasPermission(permissions, item.requires),
+  );
   // Individual installs keep today's Logout button; from the team tier the
   // signed-in account gets the avatar chip and its menu instead (desktop; the
   // mobile sheet keeps its Logout entry on every tier).
@@ -102,7 +110,7 @@ export function AppHeader({
             <CodexLogo size={20} className="text-primary" />
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold tracking-tight">Codex LB</p>
+            <p className="truncate text-sm font-semibold tracking-tight">Metis</p>
           </div>
         </Link>
 
@@ -218,7 +226,7 @@ export function AppHeader({
                   <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10">
                     <CodexLogo size={16} className="text-primary" />
                   </div>
-                  <span className="text-sm font-semibold">Codex LB</span>
+                  <span className="text-sm font-semibold">Metis</span>
                 </SheetTitle>
               </SheetHeader>
               <nav className="flex flex-col gap-0.5 px-4 pt-2">

@@ -216,6 +216,12 @@ class AccountRoutingObservationResponse(DashboardModel):
     burst_backoff_until: datetime | None
 
 
+class AccountCredentialRefreshResponse(DashboardModel):
+    status: str
+    account_id: str
+    last_refresh: datetime | None = None
+
+
 class AccountProbeRequest(DashboardModel):
     mode: Literal["wakeup", "completion"] = "wakeup"
     model: str | None = Field(

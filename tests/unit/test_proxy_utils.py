@@ -11401,8 +11401,8 @@ async def test_stream_responses_websocket_rejects_oversized_response_create_befo
 
 
 @pytest.mark.asyncio
-async def test_stream_responses_websocket_oversize_error_names_hosted_screenshot(monkeypatch):
-    """Slimming leaves a hosted computer screenshot in place, so the 400 names it (#1950)."""
+async def test_stream_responses_websocket_residual_oversize_error_omits_slimmed_screenshot(monkeypatch):
+    """The request still exceeds the byte limit after the screenshot is replaced."""
 
     class Settings:
         upstream_base_url = "https://chatgpt.com/backend-api"
@@ -11450,7 +11450,7 @@ async def test_stream_responses_websocket_oversize_error_names_hosted_screenshot
     assert error["code"] == "payload_too_large"
     assert error["param"] == "input"
     assert "response.create is too large for upstream websocket" in error["message"]
-    assert openai_requests_module.hosted_computer_screenshot_note(1, slimmer="codex-lb") in error["message"]
+    assert "computer_screenshot" not in error["message"]
     assert session.ws_calls == []
 
 
@@ -18878,7 +18878,7 @@ async def test_stream_with_retry_retries_account_model_rejection_on_another_acco
             raise proxy_module.ProxyResponseError(
                 400,
                 proxy_module.openai_error(
-                    "invalid_request_error",
+                    "model_not_found",
                     "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.",
                     error_type="invalid_request_error",
                 ),
@@ -19351,6 +19351,67 @@ async def test_compact_excludes_the_account_after_an_ordinary_500(monkeypatch):
     assert selection_exclusions[-1] == {_WALK_500_SATURATED_ACCOUNT_ID}
     assert compact_accounts[-1] == _WALK_500_SIBLING_ACCOUNT_ID
     assert isinstance(outcome, CompactResponsePayload)
+
+
+@pytest.mark.asyncio
+async def test_stream_with_retry_uses_remaining_attempts_after_repeated_account_model_rejection(monkeypatch):
+    settings = _make_proxy_settings()
+    service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
+    rejected = _make_account("acc_stream_model_rejected")
+    rejected_second = _make_account("acc_stream_model_rejected_second")
+    supported = _make_account("acc_stream_model_supported")
+    stream_accounts: list[str] = []
+
+    monkeypatch.setattr(proxy_service, "get_settings_cache", lambda: _SettingsCache(settings))
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: settings)
+
+    async def select_account(_deadline: float, **kwargs: object) -> AccountSelection:
+        excluded = set(cast(set[str], kwargs["exclude_account_ids"]))
+        if rejected.id not in excluded:
+            account = rejected
+        elif rejected_second.id not in excluded:
+            account = rejected_second
+        else:
+            account = supported
+        return AccountSelection(account=account, error_message=None)
+
+    async def fake_stream_once(account: Account, *_args: object, **_kwargs: object):
+        stream_accounts.append(account.id)
+        if account.id != supported.id:
+            raise proxy_module.ProxyResponseError(
+                400,
+                proxy_module.openai_error(
+                    "model_not_found",
+                    "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.",
+                    error_type="invalid_request_error",
+                ),
+            )
+        yield 'data: {"type":"response.completed","response":{"id":"resp_model_supported"}}\n\n'
+
+    monkeypatch.setattr(service, "_select_account_with_budget_compatible", select_account)
+    monkeypatch.setattr(service, "_ensure_fresh_with_budget", AsyncMock(side_effect=lambda account, **_kwargs: account))
+    monkeypatch.setattr(service, "_stream_once", fake_stream_once)
+    monkeypatch.setattr(service, "_handle_stream_error", AsyncMock())
+
+    payload = ResponsesRequest.model_validate({"model": "gpt-5.6-sol", "instructions": "hi", "input": [], "stream": True})
+    chunks = [
+        chunk
+        async for chunk in service._stream_with_retry(
+            payload,
+            {"session_id": "sid-account-model-retry-three"},
+            codex_session_affinity=False,
+            propagate_http_errors=False,
+            openai_cache_affinity=False,
+            api_key=None,
+            api_key_reservation=None,
+            suppress_text_done_events=False,
+            request_transport="http",
+            upstream_stream_transport_override="http",
+        )
+    ]
+
+    assert json.loads(chunks[-1].split("data: ", 1)[1])["type"] == "response.completed"
+    assert stream_accounts == [rejected.id, rejected_second.id, supported.id]
 
 
 @pytest.mark.asyncio
@@ -65974,3 +66035,37 @@ async def test_stream_with_retry_preserves_http_500_when_remaining_accounts_hit_
         failed_error = cast(dict[str, Any], failed["response"])["error"]
         assert failed_error["code"] == "server_error"
         assert failed_error["type"] == "server_error"
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_websocket_response_create_elides_hosted_screenshot_and_preserves_user_image(monkeypatch, historical):
+    monkeypatch.setattr(proxy_module, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    current_user_image = {"type": "input_image", "image_url": "data:image/png;base64,CURRENT"}
+    user = {"role": "user", "content": [{"type": "input_text", "text": "continue"}, current_user_image]}
+    call = {"type": "computer_call", "call_id": "call-screenshot", "action": {"type": "screenshot"}}
+    output = {
+        "type": "computer_call_output",
+        "call_id": "call-screenshot",
+        "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64," + "A" * 2048},
+    }
+    items = [call, output, user] if historical else [user, call, output]
+
+    prepared, size = proxy_module._prepare_websocket_response_create_payload({"model": "gpt-5.6-sol", "input": items})
+
+    prepared_items = prepared["input"]
+    assert isinstance(prepared_items, list)
+    if historical:
+        prepared_call, prepared_output, prepared_user = prepared_items
+    else:
+        prepared_user, prepared_call, prepared_output = prepared_items
+    assert prepared_user == user
+    assert prepared_call == call
+    assert prepared_output == {
+        "type": "computer_call_output",
+        "call_id": call["call_id"],
+        "output": {
+            "type": "computer_screenshot",
+            "image_url": openai_requests_module._HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER,
+        },
+    }
+    assert size <= 1024

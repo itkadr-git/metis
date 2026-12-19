@@ -617,3 +617,62 @@ async def test_warmed_version_reaches_the_non_native_upstream_fingerprint(monkey
         assert warm["originator"] == "codex_cli_rs"
     finally:
         await cache.invalidate()
+
+
+@pytest.mark.asyncio
+async def test_request_refresh_wakes_periodic_wait_and_coalesces(monkeypatch: pytest.MonkeyPatch) -> None:
+    second_pass = asyncio.Event()
+    calls = 0
+
+    async def _refresh(_self) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            second_pass.set()
+
+    scheduler = scheduler_module.ModelRefreshScheduler(interval_seconds=3600, enabled=True)
+    monkeypatch.setattr(scheduler_module.ModelRefreshScheduler, "_refresh_once", _refresh)
+    monkeypatch.setattr(scheduler_module, "_warm_codex_version_cache", AsyncMock())
+    await scheduler.start()
+    try:
+        while calls < 1:
+            await asyncio.sleep(0)
+        for _ in range(5):
+            scheduler.request_refresh()
+        await asyncio.wait_for(second_pass.wait(), timeout=1)
+        assert calls == 2
+    finally:
+        await scheduler.stop()
+    assert scheduler._task is None
+
+
+@pytest.mark.asyncio
+async def test_request_refresh_during_active_pass_requests_one_followup(monkeypatch: pytest.MonkeyPatch) -> None:
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    second_pass = asyncio.Event()
+    calls = 0
+
+    async def _refresh(_self) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_started.set()
+            await release_first.wait()
+        elif calls == 2:
+            second_pass.set()
+
+    scheduler = scheduler_module.ModelRefreshScheduler(interval_seconds=3600, enabled=True)
+    monkeypatch.setattr(scheduler_module.ModelRefreshScheduler, "_refresh_once", _refresh)
+    monkeypatch.setattr(scheduler_module, "_warm_codex_version_cache", AsyncMock())
+    await scheduler.start()
+    try:
+        await asyncio.wait_for(first_started.wait(), timeout=1)
+        for _ in range(5):
+            scheduler.request_refresh()
+        release_first.set()
+        await asyncio.wait_for(second_pass.wait(), timeout=1)
+        await asyncio.sleep(0.02)
+        assert calls == 2
+    finally:
+        await scheduler.stop()

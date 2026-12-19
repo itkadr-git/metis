@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import (
     _ESTIMATED_CHARS_PER_TOKEN,
+    _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER,
     _MAX_COMPACT_UPSTREAM_ESTIMATED_TOKENS,
     _UNSUPPORTED_UPSTREAM_FIELDS,
     ResponsesCompactRequest,
@@ -127,6 +128,37 @@ def test_known_unsupported_upstream_fields_are_stripped():
     assert "truncation" not in dumped
     assert "user" not in dumped
     assert dumped["custom_field"] == "kept"
+
+
+def test_responses_tool_schema_drops_only_unsupported_lookaround_patterns():
+    request = ResponsesRequest.model_validate({
+        "model": "gpt-5.1",
+        "instructions": "hi",
+        "input": [],
+        "tools": [{
+            "type": "function",
+            "name": "create_host",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "anyOf": [{
+                            "type": "string",
+                            "format": "hostname",
+                            "pattern": r"^(?=.{1,253}\.?$)[a-z0-9.-]+$",
+                        }],
+                    },
+                    "login": {"type": "string", "pattern": r"^[\w.-]+$"},
+                },
+                "additionalProperties": False,
+            },
+        }],
+    })
+
+    schema = request.to_payload()["tools"][0]["parameters"]
+    assert "pattern" not in schema["properties"]["host"]["anyOf"][0]
+    assert schema["properties"]["host"]["anyOf"][0]["format"] == "hostname"
+    assert schema["properties"]["login"]["pattern"] == r"^[\w.-]+$"
 
 
 @given(json_arrays)
@@ -2125,7 +2157,7 @@ def test_compact_trimming_keeps_accepted_file_reference_while_eliding_inline_ima
     assert "data:image/png;base64" not in json.dumps(dumped_input)
 
 
-def test_compact_trimming_keeps_hosted_computer_screenshot_fail_closed():
+def test_compact_trimming_elides_hosted_computer_screenshot_with_valid_placeholder():
     payload = {
         "model": "gpt-5.6-sol",
         "instructions": "",
@@ -2146,15 +2178,18 @@ def test_compact_trimming_keeps_hosted_computer_screenshot_fail_closed():
         ],
     }
 
-    with pytest.raises(ClientPayloadError) as raised:
-        ResponsesCompactRequest.model_validate(payload).to_payload()
+    dumped_input = ResponsesCompactRequest.model_validate(payload).to_payload()["input"]
 
-    assert raised.value.code == "responses_compact_input_too_large"
-    assert raised.value.param == "input"
-    # The error names the item compaction cannot slim, instead of only the generic size failure (#1950).
-    message = str(raised.value)
-    assert "cannot be trimmed without removing required state anchors" in message
-    assert hosted_computer_screenshot_note(1, slimmer="compaction") in message
+    assert isinstance(dumped_input, list)
+    call, output = cast(tuple[Mapping[str, object], Mapping[str, object]], tuple(dumped_input))
+    assert call["type"] == "computer_call"
+    assert output["type"] == "computer_call_output"
+    assert output["call_id"] == call["call_id"] == "call-computer"
+    assert output["output"] == {
+        "type": "computer_screenshot",
+        "image_url": _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER,
+    }
+    assert "A" * 500_000 not in json.dumps(dumped_input)
 
 
 def test_compact_fail_closed_error_without_hosted_screenshot_keeps_generic_message():

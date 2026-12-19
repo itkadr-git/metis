@@ -602,7 +602,6 @@ class _StreamingRetryMixin:
         last_account_model_rejection: ProxyResponseError | None = None
         last_account_model_rejection_account_id: str | None = None
         account_model_replacement_account_id: str | None = None
-        account_model_replay_attempted = False
         current_account_lease: AccountLease | None = None
         last_security_work_retry_error: _RetryableStreamError | None = None
         excluded_account_ids: set[str] = set()
@@ -1439,7 +1438,6 @@ class _StreamingRetryMixin:
                 settlement.model_rejection_retry_allowed = (
                     can_try_other_account
                     and resilience.deterministic_failover_enabled
-                    and not account_model_replay_attempted
                     and not _stream_owner_bound_to(account)
                     and not _authorize_payload_dispatch(account)
                 )
@@ -1701,16 +1699,12 @@ class _StreamingRetryMixin:
             outcome: str,
         ) -> bool | None:
             nonlocal affinity, current_account_lease
-            nonlocal account_model_replay_attempted
             nonlocal last_account_model_rejection, last_account_model_rejection_account_id
             error = _parse_openai_error(exc.payload)
             error_code = _normalize_error_code(
                 error.code if error else None,
                 error.type if error else None,
             )
-            if account_model_replay_attempted and error_code == "model_not_found":
-                # HTTP and SSE model rejections share one replacement account.
-                return False
             if not _is_account_model_unsupported_error(
                 code=error_code,
                 message=error.message if error else None,
@@ -1723,8 +1717,7 @@ class _StreamingRetryMixin:
                 and verified_fresh_replay_payload is not None
             )
             can_try_other_account = bool(
-                not account_model_replay_attempted
-                and proxy._remaining_budget_seconds(deadline) > 0
+                proxy._remaining_budget_seconds(deadline) > 0
                 and not _stream_owner_bound_to(account)
                 and attempt < max_attempts - 1
                 and (
@@ -1742,7 +1735,6 @@ class _StreamingRetryMixin:
                 outcome,
                 _ACCOUNT_MODEL_UNSUPPORTED_ERROR_CODE,
             )
-            account_model_replay_attempted = True
             last_account_model_rejection = exc
             last_account_model_rejection_account_id = account.id
             await _release_tracked_stream_lease(current_account_lease)
@@ -2835,7 +2827,6 @@ class _StreamingRetryMixin:
                                 model_rejection_retry_allowed=(
                                     resilience.deterministic_failover_enabled
                                     and allow_retry_flag
-                                    and not account_model_replay_attempted
                                     and not _stream_owner_bound_to(account)
                                     and not register_payload_owner
                                 ),
@@ -3343,8 +3334,6 @@ class _StreamingRetryMixin:
                                     # Budget spent during the wait: surface the
                                     # original rejection below (one health write).
                                 if action == "failover_next":
-                                    if code == "model_not_found":
-                                        account_model_replay_attempted = True
                                     keep_account_in_walk = keeps_account_in_the_walk(classified)
                                     # Health and walk-exclusion are separate
                                     # decisions: the classified health result is
@@ -3586,7 +3575,6 @@ class _StreamingRetryMixin:
                         extra_capacity_errors=transient_capacity_retry_errors,
                     )
                     if exc.code == "model_not_found":
-                        account_model_replay_attempted = True
                         last_transient_exc = None
                         last_pre_dispatch_transport_error = None
                     _record_retryable_stream_error(
@@ -3990,7 +3978,6 @@ class _StreamingRetryMixin:
                             excluded_account_ids.add(account.id)
                             if proxy._remaining_budget_seconds(deadline) <= 0:
                                 break
-                            account_model_replay_attempted = True
                             continue
                         except ProxyResponseError as retry_exc:
                             if _must_abort_native_transport_failure(
@@ -4270,8 +4257,6 @@ class _StreamingRetryMixin:
                                 # Budget spent during the wait: surface the
                                 # original rejection below (one health write).
                             if action == "failover_next":
-                                if current_error_code == "model_not_found":
-                                    account_model_replay_attempted = True
                                 # No model-capacity carve-out here: a capacity
                                 # rejection cannot reach this decision. The
                                 # post-refresh dispatch turns one into a

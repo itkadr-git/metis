@@ -5,9 +5,10 @@ import { initReactI18next } from "react-i18next";
 import en from "./locales/en.json";
 import ja from "./locales/ja.json";
 import ko from "./locales/ko.json";
+import ru from "./locales/ru.json";
 import zhCN from "./locales/zh-CN.json";
 
-export const SUPPORTED_LANGUAGES = ["en", "zh-CN", "ko", "ja"] as const;
+export const SUPPORTED_LANGUAGES = ["en", "zh-CN", "ko", "ja", "ru"] as const;
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 export const LANGUAGE_STORAGE_KEY = "codex-lb-language";
@@ -16,7 +17,8 @@ const resources = {
   en: { translation: en },
   "zh-CN": { translation: zhCN },
   ko: { translation: ko },
-  ja: { translation: ja },
+  ja: { translation: { ...ja, "auth.appTitle": en["auth.appTitle"] } },
+  ru: { translation: ru },
 } as const;
 
 export function normalizeSupportedLanguage(lng: string | null | undefined): SupportedLanguage {
@@ -39,6 +41,9 @@ export function normalizeSupportedLanguage(lng: string | null | undefined): Supp
   }
   if (baseLanguage === "ja") {
     return "ja";
+  }
+  if (baseLanguage === "ru") {
+    return "ru";
   }
   return "en";
 }

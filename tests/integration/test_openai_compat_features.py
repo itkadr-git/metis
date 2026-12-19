@@ -77,6 +77,43 @@ async def test_v1_responses_forwards_input_file_url(async_client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_public_routes_drop_unsupported_tool_lookaround_patterns(async_client, monkeypatch):
+    await _import_account(async_client, "acc_tool_regex", "tool-regex@example.com")
+    seen = []
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
+        seen.append(payload)
+        yield _completed_event("resp_tool_regex")
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    hostname = {
+        "type": "string",
+        "format": "hostname",
+        "pattern": r"^(?=.{1,253}\.?$)[a-z0-9.-]+$",
+    }
+    requests = [
+        ("/v1/responses", {
+            "model": "gpt-5.2",
+            "input": "Create a host",
+            "tools": [{"type": "function", "name": "create_host", "parameters": {"type": "object", "properties": {"host": hostname}}}],
+        }),
+        ("/v1/chat/completions", {
+            "model": "gpt-5.2",
+            "messages": [{"role": "user", "content": "Create a host"}],
+            "tools": [{"type": "function", "function": {"name": "create_host", "parameters": {"type": "object", "properties": {"host": hostname}}}}],
+        }),
+    ]
+    for path, payload in requests:
+        response = await async_client.post(path, json=payload)
+        assert response.status_code == 200
+
+    assert len(seen) == 2
+    for payload in seen:
+        forwarded = payload.to_payload()["tools"][0]["parameters"]["properties"]["host"]
+        assert forwarded == {"type": "string", "format": "hostname"}
+
+
+@pytest.mark.asyncio
 async def test_v1_responses_forwards_input_file_id(async_client, monkeypatch):
     """`input_file.file_id` was previously rejected because uploads via
     `POST /backend-api/files` were not supported. With the file upload

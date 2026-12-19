@@ -438,7 +438,7 @@
   "apis.trend.series.cost": "비용",
   "apis.trend.series.tokens": "Tokens",
   "auth.appSubtitle": "API Load Balancer",
-  "auth.appTitle": "Codex LB",
+  "auth.appTitle": "Metis",
   "auth.bootstrap.body": "나머지 관리자 UI를 열기 전에 아래 비밀번호 설정 흐름으로 Dashboard 접근을 초기화하세요.",
   "auth.bootstrap.subtitle": "관리자 비밀번호가 설정될 때까지 원격 Dashboard 접근은 잠깁니다.",
   "auth.bootstrap.title": "원격 설정 완료",

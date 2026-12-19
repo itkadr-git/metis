@@ -4,6 +4,8 @@ import base64
 import json
 from copy import copy
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -731,3 +733,128 @@ async def test_list_accounts_flags_email_duplicates(async_client):
     assert accounts_by_id["placeholder-b"]["isEmailDuplicate"] is False
     assert accounts_by_id["blank-a"]["isEmailDuplicate"] is False
     assert accounts_by_id["blank-b"]["isEmailDuplicate"] is False
+
+
+@pytest.mark.asyncio
+async def test_import_and_reactivation_wake_model_refresh(async_client, app_instance):
+    scheduler = SimpleNamespace(request_refresh=Mock())
+    app_instance.state.model_scheduler = scheduler
+    email = "model-wakeup@example.com"
+    raw_account_id = "acc_model_wakeup"
+    auth_json = {
+        "tokens": {
+            "idToken": _encode_jwt(
+                {
+                    "email": email,
+                    "chatgpt_account_id": raw_account_id,
+                    "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+                }
+            ),
+            "accessToken": "access-model-wakeup",
+            "refreshToken": "refresh-model-wakeup",
+            "accountId": raw_account_id,
+        },
+    }
+    files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
+    response = await async_client.post("/api/accounts/import", files=files)
+    assert response.status_code == 200, response.text
+    account_id = response.json()["accountId"]
+    scheduler.request_refresh.assert_called_once_with()
+
+    assert (await async_client.post(f"/api/accounts/{account_id}/pause")).status_code == 200
+    scheduler.request_refresh.reset_mock()
+    response = await async_client.post(f"/api/accounts/{account_id}/reactivate")
+    assert response.status_code == 200, response.text
+    scheduler.request_refresh.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_uses_forced_oauth_path_without_exposing_tokens(async_client, monkeypatch):
+    from app.core.utils.time import utcnow
+    from app.modules.accounts.auth_manager import AuthManager
+    from app.modules.accounts.repository import AccountsRepository
+
+    encryptor = TokenEncryptor()
+    account_id = "acc-forced-refresh"
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(
+            Account(
+                id=account_id,
+                chatgpt_account_id="chatgpt-forced-refresh",
+                email="forced-refresh@example.com",
+                plan_type="plus",
+                access_token_encrypted=encryptor.encrypt("sensitive-access"),
+                refresh_token_encrypted=encryptor.encrypt("sensitive-refresh"),
+                id_token_encrypted=encryptor.encrypt("sensitive-id"),
+                last_refresh=utcnow(),
+                status=AccountStatus.ACTIVE,
+                deactivation_reason=None,
+            )
+        )
+
+    calls = []
+
+    async def _ensure_fresh(self, account, *, force=False):
+        calls.append((account.id, force))
+        account.last_refresh = datetime(2026, 12, 18, 1, 2, 3)
+        return account
+
+    monkeypatch.setattr(AuthManager, "ensure_fresh", _ensure_fresh)
+    response = await async_client.post(f"/api/accounts/{account_id}/refresh")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {
+        "status": "refreshed",
+        "accountId": account_id,
+        "lastRefresh": "2026-12-18T01:02:03Z",
+    }
+    assert calls == [(account_id, True)]
+    assert "sensitive" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_missing_account_returns_404(async_client):
+    response = await async_client.post("/api/accounts/missing/refresh")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "account_not_found"
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_failure_returns_structured_409(async_client, monkeypatch):
+    from app.core.auth.refresh import RefreshError
+    from app.modules.accounts.service import AccountsService
+
+    async def _fail_refresh(self, account_id):
+        raise RefreshError(code="invalid_grant", message="refresh token revoked", is_permanent=True)
+
+    monkeypatch.setattr(AccountsService, "refresh_account_credentials", _fail_refresh)
+    response = await async_client.post("/api/accounts/acc-refresh-failed/refresh")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "account_refresh_failed"
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_rejects_non_admin_without_calling_service(
+    async_client,
+    app_instance,
+    monkeypatch,
+):
+    from app.core.auth.dependencies import require_dashboard_admin_access
+    from app.core.exceptions import DashboardPermissionError
+    from app.modules.accounts.service import AccountsService
+
+    async def _deny_admin():
+        raise DashboardPermissionError("Admin dashboard access is required", code="admin_access_required")
+
+    async def _must_not_refresh(self, account_id):
+        raise AssertionError("refresh must not run without admin access")
+
+    app_instance.dependency_overrides[require_dashboard_admin_access] = _deny_admin
+    monkeypatch.setattr(AccountsService, "refresh_account_credentials", _must_not_refresh)
+    try:
+        response = await async_client.post("/api/accounts/acc-forbidden/refresh")
+    finally:
+        app_instance.dependency_overrides.pop(require_dashboard_admin_access, None)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "admin_access_required"

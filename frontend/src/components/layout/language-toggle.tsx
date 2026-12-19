@@ -15,6 +15,7 @@ const LANGUAGE_LABEL_KEY: Record<SupportedLanguage, string> = {
   "zh-CN": "common.chinese",
   ko: "common.korean",
   ja: "common.japanese",
+  ru: "common.russian",
 };
 
 export function LanguageToggle() {

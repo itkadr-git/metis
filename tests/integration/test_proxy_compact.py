@@ -562,8 +562,20 @@ async def test_proxy_compact_rejects_untrimmable_lite_prelude_before_account_sel
 
 
 @pytest.mark.asyncio
-async def test_proxy_compact_names_untrimmable_hosted_screenshot_before_account_selection(async_client):
-    """Compaction cannot slim a hosted computer screenshot, so its error names the item (#1950)."""
+async def test_proxy_compact_elides_hosted_screenshot_before_upstream(async_client, monkeypatch):
+    await _import_account(
+        async_client,
+        email="compact-hosted-screenshot@example.com",
+        raw_account_id="acc_compact_hosted_screenshot",
+    )
+    seen_payloads: list[dict[str, object]] = []
+
+    async def fake_compact(payload, headers, access_token, account_id):
+        del headers, access_token, account_id
+        seen_payloads.append(cast(dict[str, object], payload.to_payload()))
+        return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
+
+    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
     payload = {
         "model": "gpt-5.6-sol",
         "instructions": "",
@@ -579,12 +591,12 @@ async def test_proxy_compact_names_untrimmable_hosted_screenshot_before_account_
 
     response = await async_client.post("/backend-api/codex/responses/compact", json=payload)
 
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["code"] == "responses_compact_input_too_large"
-    assert error["param"] == "input"
-    assert "computer_call_output with a computer_screenshot output" in error["message"]
-    assert "that compaction cannot slim; remove the screenshot or start a new thread." in error["message"]
+    assert response.status_code == 200, response.text
+    output = seen_payloads[0]["input"][1]["output"]
+    assert output["type"] == "computer_screenshot"
+    assert output["image_url"].startswith("data:image/png;base64,")
+    assert len(output["image_url"]) < 200
+    assert "A" * 500_000 not in json.dumps(seen_payloads[0])
 
 
 @pytest.mark.asyncio
@@ -1512,6 +1524,79 @@ async def test_proxy_compact_retry_uses_refreshed_account_id(async_client, monke
     assert response.status_code == 200
     assert response.json()["output"] == []
     assert captured_account_ids == ["acc_compact_retry_old", "acc_compact_retry_new"]
+
+
+@pytest.mark.asyncio
+async def test_proxy_compact_model_rejection_fails_over_to_other_account(async_client, monkeypatch):
+    await _import_account(async_client, email="compact-model-a@example.com", raw_account_id="acc_compact_model_a")
+    await _import_account(async_client, email="compact-model-b@example.com", raw_account_id="acc_compact_model_b")
+    calls: list[str | None] = []
+
+    async def fake_compact(payload, headers, access_token, account_id):
+        del payload, headers, access_token
+        calls.append(account_id)
+        if len(calls) == 1:
+            raise ProxyResponseError(
+                400,
+                openai_error(
+                    "model_not_found",
+                    "The 'gpt-5.1' model is not supported when using Codex with a ChatGPT account.",
+                ),
+            )
+        return OpenAIResponsePayload.model_validate({"output": []})
+
+    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses/compact",
+        json={"model": "gpt-5.1", "instructions": "hi", "input": []},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    assert calls[0] != calls[1]
+
+
+@pytest.mark.asyncio
+async def test_proxy_compact_model_rejection_stays_previous_response_owner_bound(async_client, monkeypatch):
+    owner_account_id = await _import_account(
+        async_client,
+        email="compact-model-owner@example.com",
+        raw_account_id="acc_compact_model_owner",
+    )
+    await _import_account(
+        async_client,
+        email="compact-model-owner-alt@example.com",
+        raw_account_id="acc_compact_model_owner_alt",
+    )
+    _pin_previous_response_owner(monkeypatch, owner_account_id)
+    calls: list[str | None] = []
+
+    async def fake_compact(payload, headers, access_token, account_id):
+        del payload, headers, access_token
+        calls.append(account_id)
+        raise ProxyResponseError(
+            400,
+            openai_error(
+                "model_not_found",
+                "The 'gpt-5.1' model is not supported when using Codex with a ChatGPT account.",
+            ),
+        )
+
+    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses/compact",
+        json={
+            "model": "gpt-5.1",
+            "instructions": "hi",
+            "input": _NEUTRAL_FULL_RESEND_INPUT,
+            "previous_response_id": "resp_compact_model_anchor",
+        },
+    )
+
+    assert response.status_code == 400
+    assert calls == ["acc_compact_model_owner"]
 
 
 @pytest.mark.asyncio

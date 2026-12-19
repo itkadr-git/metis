@@ -700,7 +700,7 @@ The following values MUST be fixed at their previously documented defaults:
 - Live-usage write coalescing (minimum write interval and queue size).
 - The request-log count-cache TTL.
 - Circuit-breaker tuning (failure threshold and recovery timeout).
-- The images-route internals (internal host model and partial-images cap).
+- The images-route partial-images cap (3).
 - The PostgreSQL pool checkout timeout (30 seconds) and pooled-connection
   recycle window (1800 seconds).
 - The soft-drain/probe thresholds (primary drain threshold 85%, secondary
@@ -729,6 +729,10 @@ The following values MUST be fixed at their previously documented defaults:
 
 The following values MUST be derived rather than configured:
 
+- The Images internal host model: `_images_host_model` MUST derive it from
+  the current registry using API-enabled models with image input and eligible
+  account coverage. The host model MUST NOT be exposed to Images clients.
+  `CODEX_LB_IMAGES_HOST_MODEL` remains a removed setting.
 - The memory-pressure warning threshold: 80% of the configurable reject
   threshold (`CODEX_LB_MEMORY_REJECT_THRESHOLD_MB`), with both disabled
   when the reject threshold is 0.
@@ -801,10 +805,10 @@ warning list in the next minor release.
 
 - **GIVEN** a deployment whose environment still sets names removed in an
   earlier batch, such as `CODEX_LB_AUTH_BASE_URL`,
-  `CODEX_LB_QUOTA_PLANNER_TICK_SECONDS`, or
+  `CODEX_LB_QUOTA_PLANNER_TICK_SECONDS`, `CODEX_LB_IMAGES_HOST_MODEL`, or
   `CODEX_LB_DATABASE_POOL_RECYCLE_SECONDS`
 - **WHEN** the application starts
-- **THEN** startup succeeds, the fixed built-in values are used
+- **THEN** startup succeeds with built-in constants and registry-derived Images routing
 - **AND** no removed-settings warning is logged for those names
 
 #### Scenario: Trace channels default to off

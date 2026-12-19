@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
@@ -100,6 +100,7 @@ from app.modules.api_keys.last_used_coalescer import build_api_key_last_used_flu
 from app.modules.api_keys.reset_scheduler import build_api_key_limit_reset_scheduler
 from app.modules.audit import api as audit_api
 from app.modules.auth_providers import api as auth_providers_api
+from app.modules.autologin import api as autologin_api
 from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
@@ -852,6 +853,7 @@ async def lifespan(app: FastAPI):
     api_key_limit_reset_scheduler = build_api_key_limit_reset_scheduler()
     api_key_last_used_flush_scheduler = build_api_key_last_used_flush_scheduler()
     model_scheduler = build_model_refresh_scheduler()
+    app.state.model_scheduler = model_scheduler
     sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
     quota_planner_scheduler = build_quota_planner_scheduler()
     auth_guardian_scheduler = build_auth_guardian_scheduler()
@@ -1280,6 +1282,7 @@ def create_app() -> FastAPI:
     app.include_router(sticky_sessions_api.router)
     app.include_router(cache_isolation_probe_api.router)
     app.include_router(automations_api.router)
+    app.include_router(autologin_api.router, dependencies=[Depends(accounts_api.require_preset_admin)])
     app.include_router(api_keys_api.router)
     app.include_router(model_sources_api.router)
     app.include_router(health_api.router)

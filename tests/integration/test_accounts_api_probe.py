@@ -360,6 +360,8 @@ async def test_force_probe_settlement_keeps_health_guard_after_real_session_expi
         assert account_snapshot is not None
         if newer_observation == "failure":
             await balancer.record_error(account_snapshot)
+            observed_failure = (runtime.error_count, runtime.last_error_at)
+            assert observed_failure[0] > 0
         else:
             lease = await balancer.acquire_account_lease(account_id, kind="stream")
             await balancer.release_account_lease(lease)
@@ -370,9 +372,7 @@ async def test_force_probe_settlement_keeps_health_guard_after_real_session_expi
     assert response.status_code == 200, response.text
     assert runtime.health_tier == HEALTH_TIER_PROBING
     if newer_observation == "failure":
-        assert runtime.error_count == 3
-        assert runtime.last_error_at is not None
-        assert runtime.last_error_at > 1.0
+        assert (runtime.error_count, runtime.last_error_at) == observed_failure
         assert runtime.probe_success_streak == 0
     else:
         assert runtime.error_count == 0
@@ -531,7 +531,13 @@ async def test_probe_active_account_returns_snapshot(
 async def test_probe_route_omits_unsupported_output_limit(async_client, monkeypatch):
     captured: dict[str, Any] = {}
 
+    class _Content:
+        async def iter_chunked(self, _size):
+            yield b'data: {"type":"response.completed"}\n\n'
+
     class _Response:
+        content = _Content()
+
         def __init__(self, status: int) -> None:
             self.status = status
 
@@ -559,7 +565,7 @@ async def test_probe_route_omits_unsupported_output_limit(async_client, monkeypa
 
     record_probe_result = AsyncMock()
     proxy_service = type("_ProbeRecorder", (), {"record_account_probe_result": record_probe_result})()
-    monkeypatch.setattr("app.core.clients.usage_probe.lease_http_session", lambda: _Lease())
+    monkeypatch.setattr("app.modules.accounts.service.lease_http_session", lambda: _Lease())
     monkeypatch.setattr(UsageUpdater, "force_refresh_result", _force_refresh_fetches_without_writing)
     monkeypatch.setattr(accounts_api, "get_proxy_service_for_app", lambda app: proxy_service)
 
@@ -577,6 +583,30 @@ async def test_probe_route_omits_unsupported_output_limit(async_client, monkeypa
     assert captured["payload"]["store"] is False
     assert "max_output_tokens" not in captured["payload"]
     record_probe_result.assert_awaited_once_with(account_id=account_id, http_status=200)
+
+
+@pytest.mark.asyncio
+async def test_probe_settlement_uses_loaded_account_snapshot(async_client, monkeypatch, caplog):
+    async def _fake_probe(self, *, access_token, chatgpt_account_id, model, route=None):  # noqa: ARG001
+        return 200
+
+    async def _force_refresh(self, account, *, ignore_refresh_disabled=False):  # noqa: ARG001
+        return AccountRefreshResult(usage_written=False, fetch_succeeded=True)
+
+    monkeypatch.setattr(AccountsService, "_send_probe_request", _fake_probe)
+    monkeypatch.setattr(UsageUpdater, "force_refresh_result", _force_refresh)
+    caplog.set_level("ERROR", logger="app.modules.accounts.api")
+
+    account_id = await _import_test_account(
+        async_client,
+        email="probe-attached@example.com",
+        account_id="acc_probe_attached",
+    )
+    response = await async_client.post(f"/api/accounts/{account_id}/probe")
+
+    assert response.status_code == 200, response.text
+    assert "Force Probe advisory settlement failed" not in caplog.text
+    assert "DetachedInstanceError" not in caplog.text
 
 
 @pytest.mark.asyncio

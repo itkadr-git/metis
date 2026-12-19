@@ -1997,12 +1997,6 @@ class LoadBalancer:
                 primary_entry=primary_entry,
             )
             primary_entry = usage_core.current_primary_usage(primary_entry, effective_secondary_entry)
-            # Repository teardown rolls back reads and expires ORM rows. Keep
-            # loaded snapshots for normalization after the session has closed.
-            account = _clone_account(account)
-            primary_entry = clone_row(primary_entry) if primary_entry is not None else None
-            secondary_entry = clone_row(secondary_entry) if secondary_entry is not None else None
-            effective_secondary_entry = clone_row(effective_secondary_entry) if effective_secondary_entry else None
             now = self._clock.time()
             normalized_usage = normalize_usage_inputs(
                 account=account,
@@ -2015,65 +2009,65 @@ class LoadBalancer:
                 primary_used=normalized_usage.primary_used,
             )
             routing_policy = _normalize_account_routing_policy(account.routing_policy)
-        # C2-3 resilience toggles: one dashboard snapshot before the lock.
-        resilience = resolve_resilience_toggles(await get_settings_cache().get())
+            # C2-3 resilience toggles: one dashboard snapshot before the lock.
+            resilience = resolve_resilience_toggles(await get_settings_cache().get())
 
-        # C2-2 routing/overload: resolved before the lock, the knobs selection uses.
-        tunables = self.current_routing_tunables()
-        async with lock:
-            runtime = self._runtime.setdefault(account_id, RuntimeState())
-            # Treat settlement as a local CAS: the newer runtime health
-            # observation wins, and a later probe can retry with a fresh usage
-            # snapshot. Lease-only version bumps must not drop Force Probe.
-            if runtime.health_version != expected_health_version:
-                return
+            # C2-2 routing/overload: resolved before the lock, the knobs selection uses.
+            tunables = self.current_routing_tunables()
+            async with lock:
+                runtime = self._runtime.setdefault(account_id, RuntimeState())
+                # Treat settlement as a local CAS: the newer runtime health
+                # observation wins, and a later probe can retry with a fresh usage
+                # snapshot. Lease-only version bumps must not drop Force Probe.
+                if runtime.health_version != expected_health_version:
+                    return
 
-            normalized_state = _state_from_account(
-                account=account,
-                primary_entry=primary_entry,
-                secondary_entry=effective_secondary_entry,
-                latest_secondary_entry=secondary_entry,
-                runtime=replace(runtime),
-                routing_tunables=tunables,
-                now=now,
-                soft_drain_enabled=resilience.soft_drain_enabled,
-            )
-            account_status = normalized_state.status
-            if account_status not in (AccountStatus.ACTIVE, AccountStatus.REAUTH_REQUIRED):
-                return
+                normalized_state = _state_from_account(
+                    account=account,
+                    primary_entry=primary_entry,
+                    secondary_entry=effective_secondary_entry,
+                    latest_secondary_entry=secondary_entry,
+                    runtime=replace(runtime),
+                    routing_tunables=tunables,
+                    now=now,
+                    soft_drain_enabled=resilience.soft_drain_enabled,
+                )
+                account_status = normalized_state.status
+                if account_status not in (AccountStatus.ACTIVE, AccountStatus.REAUTH_REQUIRED):
+                    return
 
-            was_probe_eligible = runtime.health_tier == HEALTH_TIER_PROBING
-            if was_probe_eligible and (runtime.error_count > 0 or runtime.last_error_at is not None):
-                quota_recovery.clear_error_history(runtime, bump_versions=True)
+                was_probe_eligible = runtime.health_tier == HEALTH_TIER_PROBING
+                if was_probe_eligible and (runtime.error_count > 0 or runtime.last_error_at is not None):
+                    quota_recovery.clear_error_history(runtime, bump_versions=True)
 
-            sync_runtime_health_tier(
-                account_id=account_id,
-                status=account_status,
-                used_percent=health_primary_used,
-                secondary_used_percent=normalized_usage.secondary_used,
-                routing_policy=routing_policy,
-                runtime=runtime,
-                now=now,
-                soft_drain_enabled=resilience.soft_drain_enabled,
-            )
-            if runtime.health_tier != HEALTH_TIER_PROBING:
-                return
-            if not was_probe_eligible and (runtime.error_count > 0 or runtime.last_error_at is not None):
-                quota_recovery.clear_error_history(runtime, bump_versions=True)
+                sync_runtime_health_tier(
+                    account_id=account_id,
+                    status=account_status,
+                    used_percent=health_primary_used,
+                    secondary_used_percent=normalized_usage.secondary_used,
+                    routing_policy=routing_policy,
+                    runtime=runtime,
+                    now=now,
+                    soft_drain_enabled=resilience.soft_drain_enabled,
+                )
+                if runtime.health_tier != HEALTH_TIER_PROBING:
+                    return
+                if not was_probe_eligible and (runtime.error_count > 0 or runtime.last_error_at is not None):
+                    quota_recovery.clear_error_history(runtime, bump_versions=True)
 
-            runtime.probe_success_streak += 1
-            runtime.version += 1
-            runtime.health_version += 1
-            sync_runtime_health_tier(
-                account_id=account_id,
-                status=account_status,
-                used_percent=health_primary_used,
-                secondary_used_percent=normalized_usage.secondary_used,
-                routing_policy=routing_policy,
-                runtime=runtime,
-                now=now,
-                soft_drain_enabled=resilience.soft_drain_enabled,
-            )
+                runtime.probe_success_streak += 1
+                runtime.version += 1
+                runtime.health_version += 1
+                sync_runtime_health_tier(
+                    account_id=account_id,
+                    status=account_status,
+                    used_percent=health_primary_used,
+                    secondary_used_percent=normalized_usage.secondary_used,
+                    routing_policy=routing_policy,
+                    runtime=runtime,
+                    now=now,
+                    soft_drain_enabled=resilience.soft_drain_enabled,
+                )
 
     def _state_for(self, account: Account) -> AccountState:
         runtime = self._runtime.setdefault(account.id, RuntimeState())

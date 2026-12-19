@@ -5,8 +5,9 @@ import logging
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
-from app.core.auth.dashboard_access import DashboardPrincipal, Permission
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission, PresetRoleSlug
 from app.core.auth.dependencies import (
+    require_dashboard_admin_access,
     require_dashboard_permission,
     set_dashboard_error_format,
     validate_dashboard_session,
@@ -17,6 +18,7 @@ from app.core.exceptions import (
     DashboardBadRequestError,
     DashboardConflictError,
     DashboardNotFoundError,
+    DashboardPermissionError,
     DashboardUpstreamError,
 )
 from app.core.middleware.multipart_content_encoding import raise_for_unsupported_multipart_content_encoding
@@ -29,6 +31,7 @@ from app.modules.accounts.schemas import (
     AccountAliasRequest,
     AccountAliasResponse,
     AccountAuthExportResponse,
+    AccountCredentialRefreshResponse,
     AccountDeleteResponse,
     AccountImportResponse,
     AccountLimitWarmupUpdateRequest,
@@ -65,6 +68,20 @@ router = APIRouter(
     tags=["dashboard"],
     dependencies=[Depends(validate_dashboard_session), Depends(set_dashboard_error_format)],
 )
+
+
+def require_preset_admin(
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+) -> None:
+    if principal.role_slug not in (None, PresetRoleSlug.ADMIN.value):
+        raise DashboardPermissionError("Admin dashboard access is required", code="admin_access_required")
+
+
+def _request_model_refresh(request: Request) -> None:
+    request_refresh = getattr(getattr(request.app.state, "model_scheduler", None), "request_refresh", None)
+    if request_refresh is not None:
+        request_refresh()
+
 
 _ACCOUNT_IMPORT_OPENAPI_EXTRA = {
     "requestBody": {
@@ -265,6 +282,7 @@ async def import_account(
         )
     try:
         response = await context.service.import_account(raw)
+        _request_model_refresh(request)
         AuditService.log_async(
             "account_created",
             actor_ip=request.client.host if request.client else None,
@@ -281,6 +299,7 @@ async def import_account(
 
 @router.post("/{account_id}/reactivate", response_model=AccountReactivateResponse)
 async def reactivate_account(
+    request: Request,
     account_id: str,
     _write_access=Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
     context: AccountsContext = Depends(get_accounts_context),
@@ -291,7 +310,38 @@ async def reactivate_account(
         raise DashboardConflictError(str(exc), code="account_state_transition_invalid") from exc
     if not success:
         raise DashboardNotFoundError("Account not found", code="account_not_found")
+    _request_model_refresh(request)
     return AccountReactivateResponse(status="reactivated")
+
+
+@router.post(
+    "/{account_id}/refresh",
+    response_model=AccountCredentialRefreshResponse,
+    dependencies=[Depends(require_preset_admin)],
+)
+async def refresh_account_credentials(
+    request: Request,
+    account_id: str,
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
+    context: AccountsContext = Depends(get_accounts_context),
+) -> AccountCredentialRefreshResponse:
+    try:
+        result = await context.service.refresh_account_credentials(account_id)
+    except RefreshError as exc:
+        raise DashboardConflictError(
+            f"Account credentials could not be refreshed: {exc.message}",
+            code="account_refresh_failed",
+        ) from exc
+    if result is None:
+        raise DashboardNotFoundError("Account not found", code="account_not_found")
+    AuditService.log_async(
+        "account_credentials_refreshed",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("account", result.account_id),
+        details={"account_id": result.account_id},
+    )
+    return result
 
 
 @router.patch("/{account_id}", response_model=AccountUpdateResponse)

@@ -89,6 +89,7 @@ from app.modules.proxy.continuity import (
 from app.modules.proxy.durable_bridge_coordinator import DurableBridgeLookup
 from app.modules.proxy.helpers import (
     _header_account_id,
+    _is_account_model_unsupported_error,
     _normalize_error_code,
     _parse_openai_error,
     classify_upstream_failure,
@@ -2140,6 +2141,25 @@ class _CompactMixin:
                         if exc.retryable_same_contract and safe_retry_budget > 0:
                             safe_retry_budget -= 1
                             continue
+                        if (
+                            preferred_account_id is None
+                            and _account_attempt < _compact_max_account_attempts() - 1
+                            and _is_account_model_unsupported_error(
+                                code=code,
+                                message=error_message,
+                                model=payload.model,
+                            )
+                        ):
+                            last_exc = exc
+                            excluded_account_ids.add(account.id)
+                            transient_exhausted = True
+                            logger.info(
+                                "Retrying compact after account/model rejection request_id=%s account_id=%s model=%s",
+                                request_id,
+                                account.id,
+                                payload.model,
+                            )
+                            break
                         if _is_security_work_authorization_required_error(code, error_message):
                             if (
                                 not account.security_work_authorized

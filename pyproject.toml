@@ -1,7 +1,7 @@
 [project]
 name = "codex-lb"
 version = "1.25.0-beta.9"
-description = "Codex load balancer and proxy for ChatGPT accounts with usage dashboard"
+description = "Metis load balancer and proxy for ChatGPT accounts with automated sign-in and usage dashboard"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Soju06", email = "qlskssk@gmail.com" }]

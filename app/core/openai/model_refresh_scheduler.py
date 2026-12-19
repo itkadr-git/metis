@@ -75,6 +75,11 @@ class ModelRefreshScheduler:
     enabled: bool
     _task: asyncio.Task[None] | None = None
     _stop: asyncio.Event = field(default_factory=asyncio.Event)
+    _wake: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def request_refresh(self) -> None:
+        if self.enabled:
+            self._wake.set()
 
     async def start(self) -> None:
         if not self.enabled:
@@ -93,12 +98,21 @@ class ModelRefreshScheduler:
 
     async def _run_loop(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
             await _warm_codex_version_cache()
             await self._refresh_once()
+            wake_task = asyncio.create_task(self._wake.wait())
+            stop_task = asyncio.create_task(self._stop.wait())
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=self.interval_seconds)
-            except asyncio.TimeoutError:
-                continue
+                await asyncio.wait(
+                    (wake_task, stop_task),
+                    timeout=self.interval_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for task in (wake_task, stop_task):
+                    task.cancel()
+                await asyncio.gather(wake_task, stop_task, return_exceptions=True)
 
     async def _refresh_once(self) -> None:
         ran_as_leader = await _get_leader_election().run_if_leader(self._refresh_as_leader)

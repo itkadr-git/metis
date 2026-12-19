@@ -89,6 +89,7 @@ from app.core.openai.parsing import (
     parse_error_payload,
 )
 from app.core.openai.requests import (
+    _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER,
     ResponsesCompactRequest,
     ResponsesRequest,
     hosted_computer_screenshot_count,
@@ -495,7 +496,7 @@ _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE = (
 )
 _RESPONSE_CREATE_IMAGE_OMISSION_NOTICE = "[codex-lb omitted historical inline image to fit upstream websocket budget]"
 _SLIMMABLE_TOOL_CALL_OUTPUT_ITEM_TYPES = frozenset(
-    {"function_call_output", "custom_tool_call_output", "apply_patch_call_output"}
+    {"function_call_output", "custom_tool_call_output", "apply_patch_call_output", "computer_call_output"}
 )
 _AGENT_CONTROL_TOOL_NAMESPACES = frozenset({"collaboration", "multi_agent_v1"})
 _AGENT_CONTROL_OUTPUT_TYPE_BY_CALL_TYPE = {
@@ -3678,11 +3679,25 @@ def _slim_response_create_payload_for_upstream(
         images_slimmed += item_images_slimmed
         slimmed_historical.append(slimmed_item)
 
+    slimmed_recent: list[JsonValue] = []
+    for item in recent:
+        if is_json_mapping(item) and item.get("type") == "computer_call_output":
+            slimmed_item, item_tool_outputs_slimmed, item_images_slimmed = _slim_historical_response_input_item(
+                item,
+                protected_agent_control_output_occurrences=protected_agent_control_output_occurrences,
+                agent_control_output_counts=agent_control_output_counts,
+            )
+            tool_outputs_slimmed += item_tool_outputs_slimmed
+            images_slimmed += item_images_slimmed
+            slimmed_recent.append(slimmed_item)
+        else:
+            slimmed_recent.append(item)
+
     if tool_outputs_slimmed == 0 and images_slimmed == 0:
         return payload, None
 
     candidate_payload = dict(payload)
-    candidate_payload["input"] = slimmed_historical + recent
+    candidate_payload["input"] = slimmed_historical + slimmed_recent
     return candidate_payload, {
         "historical_tool_outputs_slimmed": tool_outputs_slimmed,
         "historical_images_slimmed": images_slimmed,
@@ -3816,6 +3831,10 @@ def _slim_historical_response_content_part(part: JsonValue) -> tuple[JsonValue, 
     part_type = part_mapping.get("type")
     if part_type == "input_image" and _is_inline_image_reference(part_mapping.get("image_url")):
         return _response_create_inline_image_notice_part(), 1
+
+    if part_type == "computer_screenshot" and _is_inline_image_reference(part_mapping.get("image_url")):
+        part_mapping["image_url"] = _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER
+        return part_mapping, 1
 
     if part_type == "image_url":
         image_url_value = part_mapping.get("image_url")

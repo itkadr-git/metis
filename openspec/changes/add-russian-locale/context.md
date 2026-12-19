@@ -1,0 +1,1 @@
+Alex requested Russian on 18.12.2026 after deploying codex-lb 1.24.0. The change intentionally stays on source commit `84fde5a1ed5e0d5a58ccb3ec4b82938b059bf8c5`; no unrelated upstream upgrade is included. Russian is an additional operator-selected locale and does not change the existing default-language or fallback behavior.

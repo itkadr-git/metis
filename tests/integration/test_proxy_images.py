@@ -15,6 +15,8 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -373,6 +375,29 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
         del self, kwargs
         return account
 
+    base_model = next(iter(proxy_api_module.get_model_registry().get_models_with_fallback().values()))
+    legacy_model = replace(
+        base_model,
+        slug="gpt-5.5",
+        priority=99,
+        input_modalities=("text", "image"),
+        supported_in_api=True,
+    )
+    current_model = replace(
+        base_model,
+        slug="gpt-6.3-astra",
+        priority=1,
+        input_modalities=("text", "image"),
+        supported_in_api=True,
+    )
+    registry = SimpleNamespace(
+        get_models_with_fallback=lambda: {legacy_model.slug: legacy_model, current_model.slug: current_model},
+        plan_types_for_model=lambda _slug: frozenset({"plus"}),
+        account_ids_for_model=lambda _slug: frozenset({"acc_images_basic"}),
+        is_suppressed_model=lambda _slug: False,
+        get_snapshot=lambda: object(),
+    )
+    monkeypatch.setattr(proxy_api_module, "get_model_registry", lambda: registry)
     monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
     monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fake_ensure_fresh)
 
@@ -395,7 +420,7 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
     assert body["usage"] == {"input_tokens": 7, "output_tokens": 13, "total_tokens": 20}
 
     # The host model is hidden from clients but appears in the upstream call.
-    assert captured["model"] == "gpt-5.6-sol"
+    assert captured["model"] == "gpt-6.3-astra"
     tools = cast(list[Any], captured["tools"])
     image_tool = cast(dict[str, Any], tools[0])
     assert image_tool["type"] == "image_generation"
@@ -406,6 +431,22 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
         "images_route_complete route=generations model=gpt-image-2 stream=false status=200 outcome=success"
         in caplog.text
     )
+
+
+def test_images_host_model_respects_assigned_accounts(monkeypatch):
+    base_model = next(iter(proxy_api_module.get_model_registry().get_models_with_fallback().values()))
+    current_model = replace(base_model, slug="gpt-6.3-astra", priority=1, input_modalities=("text", "image"))
+    legacy_model = replace(base_model, slug="gpt-5.5", priority=99, input_modalities=("text", "image"))
+    coverage = {"gpt-6.3-astra": frozenset({"other"}), "gpt-5.5": frozenset({"assigned"})}
+    registry = SimpleNamespace(
+        get_models_with_fallback=lambda: {current_model.slug: current_model, legacy_model.slug: legacy_model},
+        plan_types_for_model=lambda _slug: frozenset({"plus"}),
+        account_ids_for_model=lambda slug: coverage[slug],
+        is_suppressed_model=lambda _slug: False,
+        get_snapshot=lambda: object(),
+    )
+    monkeypatch.setattr(proxy_api_module, "get_model_registry", lambda: registry)
+    assert proxy_api_module._image_host_candidates(["assigned"]) == ["gpt-5.5"]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -75,6 +76,49 @@ def _build_service(
     )
     service._usage_updater = usage_updater
     return service
+
+
+def _patch_probe_stream(monkeypatch, chunks: list[bytes]) -> None:
+    class _Content:
+        def __init__(self) -> None:
+            self._chunks = iter(chunks)
+
+        def iter_chunked(self, _size: int):
+            return self
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> bytes:
+            try:
+                return next(self._chunks)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    class _Response:
+        status = 200
+
+        def __init__(self) -> None:
+            self.content = _Content()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _Session:
+        def post(self, *_args: Any, **_kwargs: Any):
+            return _Response()
+
+    class _Lease:
+        async def __aenter__(self):
+            return _Session()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr("app.modules.accounts.service.lease_http_session", lambda: _Lease())
 
 
 @pytest.mark.asyncio
@@ -360,7 +404,7 @@ async def test_send_probe_request_uses_shared_http_client(monkeypatch):
             captured["released"] = True
             return False
 
-    monkeypatch.setattr("app.core.clients.usage_probe.lease_http_session", lambda: _Lease())
+    monkeypatch.setattr("app.modules.accounts.service.lease_http_session", lambda: _Lease())
 
     status = await service._send_probe_request(
         access_token=_PROBE_TOKEN_PLAINTEXT,
@@ -368,7 +412,7 @@ async def test_send_probe_request_uses_shared_http_client(monkeypatch):
         model="gpt-5.5-test",
     )
 
-    assert status == 204
+    assert status == 502  # HTTP 204 cannot contain response.completed.
     assert captured["leased"] is True
     assert captured["released"] is True
     assert captured["url"].endswith("/backend-api/codex/responses")
@@ -530,3 +574,91 @@ async def test_routed_probe_bounds_stalled_cleanup(monkeypatch, stalled_cleanup,
         await asyncio.gather(task, return_exceptions=True)
 
     assert cleanup_order == ["response_release", "client_close"]
+
+
+@pytest.mark.asyncio
+async def test_send_probe_request_rejects_terminal_model_not_found(monkeypatch):
+    service = _build_service(account=_make_account())
+    failed = json.dumps(
+        {
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "model_not_found",
+                    "message": "The requested model is not supported for this ChatGPT account.",
+                }
+            },
+        }
+    ).encode()
+    _patch_probe_stream(
+        monkeypatch,
+        [
+            b'event: response.created\ndata: {"type":"response.created"}\n\n',
+            b"event: response.failed\ndata: " + failed[:29],
+            failed[29:] + b"\n\n",
+        ],
+    )
+
+    status = await service._send_probe_request(
+        access_token=_PROBE_TOKEN_PLAINTEXT,
+        chatgpt_account_id=_CHATGPT_ACCOUNT_ID,
+        model="gpt-6.3-astra",
+    )
+
+    assert status == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routed", [False, True])
+async def test_send_probe_request_accepts_response_completed(monkeypatch, routed):
+    service = _build_service(account=_make_account())
+    chunks = [
+        b'event: response.created\ndata: {"type":"response.created"}\n\n',
+        b'event: response.completed\ndata: {"type":"response.completed","response":{}}\n\n',
+    ]
+    route = _probe_route() if routed else None
+    if routed:
+        release = AsyncMock()
+        response = SimpleNamespace(status_code=200, content=b"".join(chunks), aclose=release)
+        client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
+        monkeypatch.setattr("app.modules.accounts.service.CodexClient", lambda _session: client)
+        monkeypatch.setattr("app.modules.accounts.service.create_codex_session", lambda: None)
+    else:
+        _patch_probe_stream(monkeypatch, chunks)
+
+    status = await service._send_probe_request(
+        access_token=_PROBE_TOKEN_PLAINTEXT,
+        chatgpt_account_id=_CHATGPT_ACCOUNT_ID,
+        model="gpt-6.3-astra",
+        route=route,
+    )
+
+    assert status == 200
+    if routed:
+        assert client.request.await_args.kwargs["route"] is route
+        assert client.request.await_args.kwargs["buffer_response"] is False
+        release.assert_awaited_once()
+        client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b'event: response.incomplete\ndata: {"type":"response.incomplete","response":{}}\n\n'],
+        [b'event: error\ndata: {"type":"error","error":{"code":"server_error"}}\n\n'],
+        [b'event: response.created\ndata: {"type":"response.created"}\n\n'],
+    ],
+    ids=["incomplete", "error", "eof"],
+)
+async def test_send_probe_request_rejects_unsuccessful_streams(monkeypatch, chunks):
+    service = _build_service(account=_make_account())
+    _patch_probe_stream(monkeypatch, chunks)
+
+    status = await service._send_probe_request(
+        access_token=_PROBE_TOKEN_PLAINTEXT,
+        chatgpt_account_id=_CHATGPT_ACCOUNT_ID,
+        model="gpt-6.3-astra",
+    )
+
+    assert status == 502

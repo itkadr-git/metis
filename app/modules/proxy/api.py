@@ -152,7 +152,10 @@ from app.core.openai.chat_responses import (
     stream_chat_chunks,
 )
 from app.core.openai.exceptions import ClientPayloadError
-from app.core.openai.host_models import resolve_image_host_model, resolve_image_host_model_async
+from app.core.openai.host_models import (
+    _IMAGE_HOST_MODEL_CANDIDATES,
+    _is_image_host_eligible_for_scope,
+)
 from app.core.openai.images import (
     DEFAULT_PUBLIC_IMAGE_MODEL,
     V1ImageResponse,
@@ -3551,6 +3554,29 @@ async def _prime_upstream_stream(
     return _replay(), None
 
 
+def _image_host_candidates(account_ids: Collection[str] | None = None) -> list[str]:
+    registry = get_model_registry()
+    preferred = {slug: index for index, slug in enumerate(_IMAGE_HOST_MODEL_CANDIDATES)}
+    bootstrap_only = registry.get_snapshot() is None
+    candidates = []
+    for model in registry.get_models_with_fallback().values():
+        slug = model.slug
+        if (
+            not model.supported_in_api
+            or "image" not in model.input_modalities
+            or not registry.plan_types_for_model(slug)
+            or registry.is_suppressed_model(slug)
+        ):
+            continue
+        coverage = registry.account_ids_for_model(slug)
+        if coverage is not None and (not coverage or (account_ids is not None and coverage.isdisjoint(account_ids))):
+            continue
+        catalog_rank = preferred.get(slug, len(preferred))
+        rank = (catalog_rank, model.priority) if bootstrap_only else (model.priority, catalog_rank)
+        candidates.append((*rank, slug))
+    return [slug for _, _, slug in sorted(candidates)]
+
+
 async def _resolve_image_host_model_for_api_key(
     api_key: ApiKeyData | None,
     *,
@@ -3560,18 +3586,19 @@ async def _resolve_image_host_model_for_api_key(
     bypass_quota_exceeded_account_ids: Collection[str] | None = None,
 ) -> str:
     if api_key is None or not api_key.account_assignment_scope_enabled:
-        return resolve_image_host_model()
+        return next(iter(_image_host_candidates()), _IMAGE_HOST_MODEL_CANDIDATES[0])
     assigned_ids = list(dict.fromkeys(account_id for account_id in api_key.assigned_account_ids if account_id))
     if not assigned_ids:
-        return resolve_image_host_model(scoped_account_plans={})
+        return _IMAGE_HOST_MODEL_CANDIDATES[0]
     traffic_class: TrafficClass = (
         TRAFFIC_CLASS_OPPORTUNISTIC
         if api_key.traffic_class == TRAFFIC_CLASS_OPPORTUNISTIC
         else TRAFFIC_CLASS_FOREGROUND
     )
+    candidates = _image_host_candidates(assigned_ids)
     if load_balancer is not None:
-        return await resolve_image_host_model_async(
-            is_eligible=lambda slug: has_selectable_account_for_image_host(
+        for slug in candidates:
+            if await has_selectable_account_for_image_host(
                 load_balancer,
                 model=slug,
                 account_ids=assigned_ids,
@@ -3579,8 +3606,9 @@ async def _resolve_image_host_model_for_api_key(
                 ignore_standard_quota=ignore_standard_quota,
                 bypass_quota_exceeded=bypass_quota_exceeded,
                 bypass_quota_exceeded_account_ids=bypass_quota_exceeded_account_ids,
-            )
-        )
+            ):
+                return slug
+        return _IMAGE_HOST_MODEL_CANDIDATES[0]
     async with get_background_session() as session:
         accounts = await ApiKeysRepository(session).list_accounts_by_ids(assigned_ids)
         detach_session_objects(session)
@@ -3601,13 +3629,19 @@ async def _resolve_image_host_model_for_api_key(
         )
         for account in accounts
     ]
-    return resolve_image_host_model(
-        scoped_account_states=scoped_account_states,
-        traffic_class=traffic_class,
-        ignore_standard_quota=ignore_standard_quota,
-        bypass_quota_exceeded=bypass_quota_exceeded,
-        bypass_quota_exceeded_account_ids=bypass_quota_exceeded_account_ids,
-    )
+    registry = get_model_registry()
+    for slug in candidates:
+        if _is_image_host_eligible_for_scope(
+            registry,
+            slug,
+            scoped_account_states=scoped_account_states,
+            traffic_class=traffic_class,
+            ignore_standard_quota=ignore_standard_quota,
+            bypass_quota_exceeded=bypass_quota_exceeded,
+            bypass_quota_exceeded_account_ids=bypass_quota_exceeded_account_ids,
+        ):
+            return slug
+    return _IMAGE_HOST_MODEL_CANDIDATES[0]
 
 
 async def _native_image_request(

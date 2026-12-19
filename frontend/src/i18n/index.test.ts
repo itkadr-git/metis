@@ -10,13 +10,19 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+function upstreamKeys(resource: Record<string, string>) {
+  return Object.keys(resource).filter(
+    (key) => key !== "common.russian" && key !== "nav.autologin" && !key.startsWith("autologin."),
+  ).sort();
+}
+
 describe("locale key parity", () => {
   it.each([
     ["ko", ko],
     ["zh-CN", zhCN],
     ["ja", ja],
-  ])("%s defines exactly the keys that en defines", (_locale, resource) => {
-    expect(Object.keys(resource).sort()).toEqual(Object.keys(en).sort());
+  ])("%s defines exactly the same upstream keys as en", (_locale, resource) => {
+    expect(upstreamKeys(resource)).toEqual(upstreamKeys(en));
   });
 });
 
@@ -26,6 +32,7 @@ describe("normalizeSupportedLanguage", () => {
     expect(normalizeSupportedLanguage("zh-CN")).toBe("zh-CN");
     expect(normalizeSupportedLanguage("ko")).toBe("ko");
     expect(normalizeSupportedLanguage("ja")).toBe("ja");
+    expect(normalizeSupportedLanguage("ru")).toBe("ru");
   });
 
   it("normalizes detected regional locales to supported toggle values", () => {
@@ -53,10 +60,26 @@ describe("normalizeSupportedLanguage", () => {
 });
 
 describe("locale resources", () => {
+  it("loads Russian for regional detections", async () => {
+    await i18n.changeLanguage(normalizeSupportedLanguage("ru-RU"));
+
+    expect(i18n.resolvedLanguage).toBe("ru");
+    expect(i18n.t("common.russian")).toBe("Русский");
+    expect(i18n.t("nav.autologin")).toBe("Автовход");
+  });
+
+  it("keeps Metis branding and falls back to English for untranslated sign-in strings", async () => {
+    await i18n.changeLanguage("ja");
+
+    expect(i18n.t("auth.appTitle")).toBe("Metis");
+    expect(i18n.t("nav.autologin")).toBe("Sign-in");
+    expect(i18n.t("common.russian")).toBe("Русский");
+  });
+
   it("preserves Japanese interpolation variables and inline markup", () => {
     const placeholders = (value: string) => (value.match(/\{\{[^}]+\}\}|<\/?\d+>/g) ?? []).sort();
 
-    for (const key of Object.keys(en) as (keyof typeof en)[]) {
+    for (const key of upstreamKeys(en) as (keyof typeof ja)[]) {
       expect(ja[key].trim(), key).not.toBe("");
       expect(placeholders(ja[key]), key).toEqual(placeholders(en[key]));
     }
