@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import TokenEncryptor
@@ -152,6 +152,50 @@ class ProviderAccountRepository:
             .execution_options(synchronize_session=False)
         )
         if deleted.scalar_one_or_none() is None:
+            await self._session.rollback()
+            return False
+        await self._session.commit()
+        return True
+
+    async def mark_reauth_required_if_unchanged(
+        self,
+        provider_key: ProviderKey | str,
+        account_key: str,
+        *,
+        expected_access_token_encrypted: bytes,
+        expected_last_refresh: datetime | None = None,
+    ) -> bool:
+        """Conditionally move one account ACTIVE -> REAUTH_REQUIRED.
+
+        The declared lifecycle move for an upstream 401/403 verdict applies
+        only when the row still holds the expected credential ciphertext --
+        and, when `expected_last_refresh` is given, the expected last-refresh.
+        A fresher reimport or an operator pause therefore wins: the call then
+        writes nothing, returns `False`, and the row keeps its current state.
+        The guards are the stored bytes and timestamp themselves -- no
+        plaintext is accepted, nothing is re-encrypted, and no error carries
+        credential material.
+        """
+
+        provider_value = self._resolve_provider_key(provider_key)
+        stmt = (
+            update(ProviderAccount)
+            .where(ProviderAccount.provider_key == provider_value)
+            .where(ProviderAccount.account_key == account_key)
+            .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
+            .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
+        )
+        if expected_last_refresh is not None:
+            stmt = stmt.where(ProviderAccount.last_refresh == expected_last_refresh)
+        result = await self._session.execute(
+            stmt.values(state=ProviderAccountState.REAUTH_REQUIRED.value)
+            .returning(ProviderAccount.account_key)
+            # "fetch" syncs the session's identity map from RETURNING, so a
+            # caller reusing the session reads the applied state, not a
+            # cached pre-transition row.
+            .execution_options(synchronize_session="fetch")
+        )
+        if result.scalar_one_or_none() is None:
             await self._session.rollback()
             return False
         await self._session.commit()
