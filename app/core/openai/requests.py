@@ -88,8 +88,7 @@ _COMPACT_SIDE_EFFECT_TOOL_ITEM_TYPES = frozenset({"apply_patch_call", "apply_pat
 _TOOL_CALL_ITEM_TYPES = frozenset(_COMPACT_TOOL_CALL_TYPE_BY_OUTPUT_TYPE.values())
 _COMPACT_INLINE_IMAGE_DATA_URL_RE = re.compile(r"""data:image/[^,\s]+,[^\s"'<>]+""")
 _HOSTED_COMPUTER_SCREENSHOT_PLACEHOLDER = (
-    "data:image/png;base64,"
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
 _GOAL_CONTINUATION_CONTEXT_PREFIX = '<codex_internal_context source="goal">'
 _PLAN_MODE_CONTEXT_PREFIX = "<collaboration_mode># Plan Mode"
@@ -150,15 +149,22 @@ _UNSUPPORTED_UPSTREAM_REGEX_MARKERS = ("(?=", "(?!", "(?<=", "(?<!")
 def _drop_unsupported_tool_regex_patterns(value: JsonValue) -> JsonValue:
     if is_json_mapping(value):
         normalized: dict[str, JsonValue] = {}
+        changed = False
         for key, item in value.items():
-            if key == "pattern" and isinstance(item, str) and any(
-                marker in item for marker in _UNSUPPORTED_UPSTREAM_REGEX_MARKERS
+            if (
+                key == "pattern"
+                and isinstance(item, str)
+                and any(marker in item for marker in _UNSUPPORTED_UPSTREAM_REGEX_MARKERS)
             ):
+                changed = True
                 continue
-            normalized[key] = _drop_unsupported_tool_regex_patterns(item)
-        return normalized
+            normalized_item = _drop_unsupported_tool_regex_patterns(item)
+            normalized[key] = normalized_item
+            changed = changed or normalized_item is not item
+        return normalized if changed else value
     if is_json_list(value):
-        return [_drop_unsupported_tool_regex_patterns(item) for item in value]
+        normalized = [_drop_unsupported_tool_regex_patterns(item) for item in value]
+        return normalized if any(item is not original for item, original in zip(normalized, value)) else value
     return value
 
 
