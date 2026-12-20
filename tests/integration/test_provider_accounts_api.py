@@ -26,6 +26,9 @@ from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardPermissionError
 from app.db.models import AuditLog, ProviderAccount
 from app.db.session import SessionLocal
+from app.modules.account_providers.activations import ProviderActivationRepository
+from app.modules.account_providers.descriptors import ActivationProgram
+from app.modules.account_providers.states import ProviderActivationState
 
 pytestmark = pytest.mark.integration
 
@@ -151,6 +154,39 @@ async def test_onboard_create_list_and_provider_filter(async_client: AsyncClient
     assert antigravity_only.status_code == 200, antigravity_only.text
     assert len(antigravity_only.json()["accounts"]) == 1
     assert antigravity_only.json()["accounts"][0]["state"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_activation_list_is_scoped_without_credentials(async_client: AsyncClient):
+    created = await async_client.post(
+        ONBOARD_URL,
+        json=_onboard_payload(provider="antigravity", identitySubject=SUBJECT, idToken=None),
+    )
+    assert created.status_code == 200, created.text
+    async with SessionLocal() as session:
+        activations = ProviderActivationRepository(session)
+        await activations.set_state(
+            "antigravity",
+            GEMINI_ACCOUNT_KEY,
+            ActivationProgram.ANTIGRAVITY_ACCOUNT_ACTIVATION,
+            ProviderActivationState.ACTIVATED,
+        )
+        await activations.set_state(
+            "antigravity",
+            GEMINI_ACCOUNT_KEY,
+            ActivationProgram.ANTIGRAVITY_PROMO,
+            ProviderActivationState.PENDING,
+        )
+
+    response = await async_client.get("/api/provider-accounts/activations", params={"provider": "antigravity"})
+
+    assert response.status_code == 200, response.text
+    assert [(row["program"], row["state"]) for row in response.json()["activations"]] == [
+        ("antigravity_account_activation", "activated"),
+        ("antigravity_promo", "pending"),
+    ]
+    for token in PLAINTEXT_TOKENS:
+        assert token not in response.text
 
 
 @pytest.mark.asyncio

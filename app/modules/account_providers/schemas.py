@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
-from app.modules.account_providers.states import ProviderAccountState
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.shared.schemas import DashboardModel
 
 _TOKEN_FIELD_MAX_LENGTH = 64 * 1024
@@ -104,6 +104,19 @@ class ProviderAccountStateResponse(DashboardModel):
     account: ProviderAccountView
     previous_state: ProviderAccountState
     changed: bool
+
+
+class ProviderActivationView(DashboardModel):
+    provider: str
+    account_key: str
+    program: str
+    state: ProviderActivationState
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ProviderActivationsResponse(DashboardModel):
+    activations: list[ProviderActivationView] = Field(default_factory=list)
 
 
 class GrokDeviceStartResponse(DashboardModel):

@@ -47,6 +47,7 @@ from app.core.exceptions import (
 )
 from app.db.models import ProviderAccount
 from app.db.session import get_session
+from app.modules.account_providers.activations import ProviderActivationRepository
 from app.modules.account_providers.errors import (
     AccountProviderError,
     InvalidAccountIdentityError,
@@ -68,7 +69,10 @@ from app.modules.account_providers.schemas import (
     ProviderAccountStateRequest,
     ProviderAccountStateResponse,
     ProviderAccountView,
+    ProviderActivationsResponse,
+    ProviderActivationView,
 )
+from app.modules.account_providers.states import ProviderActivationState
 
 router = APIRouter(
     prefix="/api/provider-accounts",
@@ -146,6 +150,32 @@ async def list_provider_accounts(
     except AccountProviderError as exc:
         raise _dashboard_error(exc) from exc
     return ProviderAccountsResponse(accounts=[_view(context.repository, row) for row in rows])
+
+
+@router.get("/activations", response_model=ProviderActivationsResponse)
+async def list_provider_activations(
+    provider: str | None = Query(default=None, min_length=1, max_length=64),
+    account_key: str | None = Query(default=None, alias="accountKey", min_length=1, max_length=512),
+    _admin_access: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderActivationsResponse:
+    try:
+        rows = await ProviderActivationRepository(context.session).list(provider, account_key=account_key)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    return ProviderActivationsResponse(
+        activations=[
+            ProviderActivationView(
+                provider=row.provider_key,
+                account_key=row.account_key,
+                program=row.program,
+                state=ProviderActivationState(row.state),
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
+            for row in rows
+        ]
+    )
 
 
 @router.post("/onboard", response_model=ProviderAccountOnboardResponse)

@@ -800,6 +800,22 @@ Provider account rows SHALL offer active→pause and paused/reauth→resume acti
 - **WHEN** the principal lacks write access or the row is banned/retired
 - **THEN** no lifecycle mutation can be started from that row
 
+### Requirement: Activation state is readable without credentials
+
+`GET /api/provider-accounts/activations` SHALL return activation identity,
+program, declared state and timestamps, with optional provider/account filters.
+The route SHALL require dashboard admin access and SHALL NOT expose credentials
+or provider response contents.
+
+#### Scenario: Activation programs are listed independently
+
+- **WHEN** an Antigravity account has activated account activation and pending promo
+- **THEN** the route returns both records with their own states and no credential field
+
+#### Scenario: Unknown provider is refused
+
+- **WHEN** the filter names an unregistered provider
+- **THEN** the route returns the safe unknown-provider error
 ### Requirement: Optional credential metadata stays serving-scoped
 
 A provider account MAY store access expiry and a provider project id as non-secret serving metadata. A replacing import SHALL write or clear both values. The selected lease SHALL carry them without rendering them; the project id SHALL NOT appear on dashboard/API views. Backup version 1 SHALL preserve them while accepting historical rows without either field.
