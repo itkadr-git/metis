@@ -7,7 +7,9 @@ queue-start gaps, the halt/failure budget, and the single-active-attempt rule
 stay owned by :meth:`LocalAutologinStore.claim_attempt` and the browser
 supervisor.
 
-This module is intentionally not wired into the app lifespan yet.
+The supervisor's relogin loop drives ``tick`` plus its bounded queue drain
+while the internal autologin backend is enabled; this module itself stays
+strictly enqueue-only.
 """
 
 from __future__ import annotations
@@ -231,5 +233,5 @@ class AutoReloginScheduler:
 
 
 def build_auto_relogin_scheduler() -> AutoReloginScheduler:
-    """Build the scheduler for future lifespan wiring (not wired yet)."""
+    """Build the scheduler owned by the supervisor's relogin loop (internal backend only)."""
     return AutoReloginScheduler(LocalAutologinStore.from_settings())

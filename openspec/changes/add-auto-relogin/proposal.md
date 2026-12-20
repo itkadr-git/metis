@@ -8,7 +8,8 @@ Metis accounts that enter `reauth_required` stay unroutable until an operator no
 - Enqueue only eligible records: `reauth_required` accounts whose mapped record has complete credentials, no halt, no exhausted failure budget, no cooldown, no active attempt, and no existing queue entry.
 - Respect the existing claim ownership boundary: the tick only enqueues into the durable queue. Claiming attempts, the retry and queue-start gaps, the halt/failure budget, and the single-active-attempt rule remain owned by `LocalAutologinStore.claim_attempt`; the scheduler never starts a browser.
 - Bound every tick (fixed scan and enqueue budgets) and keep the tick report and logs free of emails, passwords, TOTP secrets, and tokens.
-- Leave the scheduler dormant: it is not started in the app lifespan in this change; wiring (and the queue drainer that turns entries into attempts) is a follow-up.
+- Add a bounded supervisor queue-drainer: `LocalAutologinSupervisor.drain_queue()` claims at most one queued record per call through `LocalAutologinStore.claim_attempt` with `manual=False` and starts its own worker; entries a claim gate bounces stay queued for the next drain. The manual start path (`manual=True`) and the SMS autopilot loop keep their current behavior.
+- Wire the scheduler into the Metis lifecycle: while `AUTOLOGIN_BACKEND=internal` is enabled, the app lifespan starts one owned relogin loop that runs the scheduler tick followed by the bounded queue drain (fixed cadence, no new settings); shutdown cancels and awaits the loop together with the SMS autopilot and every attempt worker. Other backends keep the scheduler dormant.
 
 ## Capabilities
 
@@ -18,4 +19,4 @@ Metis accounts that enter `reauth_required` stay unroutable until an operator no
 
 ## Impact
 
-New autologin scheduler module and unit tests only. No API, schema, CLI, dashboard, routing, or compatibility changes; no lifespan wiring; no new settings. Existing autologin queue, attempt, and onboarding state are reused unchanged.
+New autologin scheduler module, a bounded supervisor queue-drainer, the internal-backend lifespan loop, and unit tests. No API, schema, CLI, dashboard, routing, or compatibility changes; no new settings. Existing autologin queue, attempt, and onboarding state are reused unchanged.

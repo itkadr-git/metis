@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 
 _BROWSER_CLOSE_TIMEOUT_SECONDS = 2.0
 _WORKER_STOP_TIMEOUT_SECONDS = 5.0
+# One drain claims at most one queued record and examines at most this many
+# queue entries (PRINCIPLES.md P2), so a long queue cannot turn a drain into an
+# unbounded batch; gate-bounced entries stay queued for the next drain.
+_DRAIN_MAX_EXAMINED = 25
+# Auto-relogin loop cadence. The manual=False claim's own queue-start gap (90 s)
+# bounds the actual attempt rate regardless of this interval.
+_RELOGIN_TICK_SECONDS = 60.0
 
 
 class BrowserWindowNotFound(LookupError):
@@ -56,12 +63,28 @@ class AttemptWorker(Protocol):
     async def run(self) -> None: ...
 
 
+class ReloginScheduler(Protocol):
+    """The enqueue-side auto-relogin scheduler core driven by the relogin loop."""
+
+    async def tick(self) -> Any: ...
+
+
 @dataclass(slots=True)
 class _Attempt:
     n: int
     attempt_id: str
     task: asyncio.Task[None] | None = None
     browser: BrowserHandle | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class QueueDrainReport:
+    """Outcome of one bounded queue drain: record numbers and counts only."""
+
+    claimed_n: int | None
+    attempt_started: bool
+    examined: int
+    blocked_n: tuple[int, ...] = ()
 
 
 class LocalAutologinSupervisor:
@@ -79,6 +102,7 @@ class LocalAutologinSupervisor:
             sms_pilot if sms_pilot is not None else Autopilot(LocalAccountPort(store), LocalSmsStore(store))
         )
         self._sms_task: asyncio.Task[None] | None = None
+        self._relogin_task: asyncio.Task[None] | None = None
         self._attempts: dict[int, _Attempt] = {}
         self._lock = asyncio.Lock()
         self._accepting = True
@@ -87,13 +111,16 @@ class LocalAutologinSupervisor:
         if not self._accepting or self._browser_factory is None:
             raise LocalAutologinConflictError("Internal browser worker is not available")
         claimed = self.store.claim_attempt(n, manual=True)
+        self._spawn(n, claimed)
+        return claimed
+
+    def _spawn(self, n: int, claimed: dict[str, Any]) -> None:
         attempt = _Attempt(n=n, attempt_id=claimed["attempt_id"])
         self._attempts[n] = attempt
         attempt.task = asyncio.create_task(
             self._run(attempt),
             name=f"local-autologin-{n}-{claimed['attempt_id']}",
         )
-        return claimed
 
     async def _run(self, attempt: _Attempt) -> None:
         browser: BrowserHandle | None = None
@@ -181,6 +208,82 @@ class LocalAutologinSupervisor:
         except TimeoutError as exc:
             raise BrowserControlError("Browser worker did not stop in time") from exc
 
+    async def drain_queue(self, *, now: float | None = None) -> QueueDrainReport:
+        """Claim at most one queued record through the manual=False claim gates.
+
+        The claim is made by :meth:`LocalAutologinStore.claim_attempt` with
+        ``manual=False``, so the halt/failure budget, the retry gap, the
+        queue-start gap, and the single-active-attempt rule are enforced by the
+        store — never re-implemented or bypassed here. Entries a gate bounces
+        stay queued and are retried on the next drain; only a claimed record
+        leaves the queue and gets this supervisor's own worker started.
+        """
+        if not self._accepting or self._browser_factory is None:
+            raise LocalAutologinConflictError("Internal browser worker is not available")
+        if self.store.current_attempt(now) is not None:
+            # Single-active-attempt gate: while any attempt runs, no claim can
+            # pass, so skip the scan instead of bouncing every entry.
+            return QueueDrainReport(claimed_n=None, attempt_started=False, examined=0)
+        blocked: list[int] = []
+        examined = 0
+        for item in self.store.queue_items():
+            if examined >= _DRAIN_MAX_EXAMINED:
+                break
+            examined += 1
+            n = int(item["n"])
+            try:
+                claimed = self.store.claim_attempt(n, manual=False, now=now)
+            except (LocalAutologinConflictError, LookupError, ValueError):
+                blocked.append(n)
+                continue
+            self._spawn(n, claimed)
+            logger.info("Auto-relogin queue started autologin record %d", n)
+            return QueueDrainReport(
+                claimed_n=n,
+                attempt_started=True,
+                examined=examined,
+                blocked_n=tuple(blocked),
+            )
+        return QueueDrainReport(
+            claimed_n=None,
+            attempt_started=False,
+            examined=examined,
+            blocked_n=tuple(blocked),
+        )
+
+    def start_relogin_scheduler(
+        self,
+        scheduler: ReloginScheduler,
+        *,
+        interval: float = _RELOGIN_TICK_SECONDS,
+    ) -> bool:
+        """Own the single auto-relogin loop (scheduler tick + queue drain).
+
+        Returns ``False`` — without starting anything — when this supervisor
+        cannot run browsers at all; the loop then only ever bounce on the
+        missing factory.
+        """
+        if self._browser_factory is None:
+            logger.info("Auto-relogin loop disabled: internal browser factory is not configured")
+            return False
+        if self._relogin_task is None or self._relogin_task.done():
+            self._relogin_task = asyncio.create_task(
+                self._run_relogin(scheduler, interval),
+                name="local-autologin-relogin-scheduler",
+            )
+        return True
+
+    async def _run_relogin(self, scheduler: ReloginScheduler, interval: float) -> None:
+        while True:
+            try:
+                await scheduler.tick()
+                await self.drain_queue()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Auto-relogin tick failed: %s", type(exc).__name__)
+            await asyncio.sleep(interval)
+
     def has_browser(self, n: int) -> bool:
         attempt = self._attempts.get(n)
         return bool(attempt and attempt.browser is not None and attempt.task is not None and not attempt.task.done())
@@ -244,6 +347,12 @@ class LocalAutologinSupervisor:
 
     async def close(self) -> None:
         self._accepting = False
+        # Stop the auto-relogin loop first: a queued drain must not race the
+        # SMS loop stop or the worker cancellation below.
+        if self._relogin_task is not None:
+            self._relogin_task.cancel()
+            await asyncio.gather(self._relogin_task, return_exceptions=True)
+            self._relogin_task = None
         if self._sms_task is not None:
             self._sms_task.cancel()
             await asyncio.gather(self._sms_task, return_exceptions=True)

@@ -76,11 +76,69 @@ The tick result and scheduler logs SHALL contain only autologin record numbers, 
 - **WHEN** a tick maps accounts holding stored credentials
 - **THEN** the tick result and every log line contain no credential or email values
 
-### Requirement: Dormant until wired
+### Requirement: Queue-draining attempt launcher
 
-The scheduler core SHALL be a library surface with an async tick and SHALL NOT be started by the application lifespan in this change.
+The supervisor SHALL provide a bounded queue-draining call that claims at most one queued record per call through `LocalAutologinStore.claim_attempt` with `manual=False` and starts only its own worker for a claimed record. It SHALL NOT re-implement or bypass the claim gates: entries a gate bounces SHALL stay queued and be retried by a later drain, and each drain SHALL examine no more than a fixed number of queue entries in queue order.
 
-#### Scenario: Import has no side effects
+#### Scenario: Oldest queued record is claimed first
 
-- **WHEN** the application starts with this change applied
-- **THEN** no scheduler task is created and the autologin queue is modified only by explicit tick calls
+- **WHEN** the queue holds more than one eligible record
+- **THEN** the drain claims the oldest queued record and leaves the rest queued in order
+
+#### Scenario: Gate-bounced entries stay queued
+
+- **WHEN** the first queued entries are bounced by a claim gate (halt, exhausted failure budget, or incomplete credentials) while a later entry passes
+- **THEN** the drain keeps the bounced entries queued in order, starts the passing record's worker, and reports the bounced record numbers
+
+#### Scenario: Drain is suppressed while an attempt is active
+
+- **WHEN** any sign-in attempt is currently active
+- **THEN** the drain claims nothing, starts nothing, and leaves the queue unchanged until the active attempt ends
+
+#### Scenario: Bounded candidate scan
+
+- **WHEN** more queue entries than the fixed per-drain candidate budget are bounced
+- **THEN** the drain examines only that fixed number of entries and leaves the rest untouched for the next drain
+
+#### Scenario: Drained attempts use the automatic claim gates
+
+- **WHEN** the drain claims a record whose halt flag or failure budget would stop an automatic attempt
+- **THEN** the record is bounced exactly as a manual=False claim requires and no worker is started for it
+
+### Requirement: Single owned relogin loop
+
+While the internal autologin backend is enabled, the application lifespan SHALL run the scheduler tick and the bounded queue drain as one owned loop task with a fixed cadence and SHALL NOT start a second loop for either work item. When no internal browser factory is configured, the lifespan SHALL start no loop at all.
+
+#### Scenario: Internal backend starts one owned loop
+
+- **WHEN** the application starts with the internal autologin backend enabled
+- **THEN** exactly one owned task runs the scheduler tick and the bounded queue drain
+
+#### Scenario: Repeated start calls create no second loop
+
+- **WHEN** the loop start is invoked again while the owned loop task is alive
+- **THEN** no second loop task is created
+
+#### Scenario: Half-configured internal backend starts no loop
+
+- **WHEN** the internal backend is enabled but no internal browser factory is configured
+- **THEN** no relogin loop task is created and queue drains are rejected
+
+### Requirement: Shutdown and backend gating
+
+On shutdown the application SHALL cancel and await the relogin loop, the SMS autopilot loop, and every attempt worker, and SHALL reject new starts afterward. When the internal backend is not enabled, the lifespan SHALL NOT create the relogin loop or modify the autologin queue, and the manual start path SHALL keep claiming with `manual=True`.
+
+#### Scenario: Shutdown cancels and awaits owned tasks
+
+- **WHEN** the application shuts down
+- **THEN** the relogin loop, the SMS autopilot loop, and every attempt worker are cancelled and awaited, and new starts are rejected
+
+#### Scenario: Other backends stay dormant
+
+- **WHEN** the application starts with any other autologin backend
+- **THEN** no relogin loop task is created and the autologin queue is modified only by explicit operator actions
+
+#### Scenario: Manual start behavior is unchanged
+
+- **WHEN** an operator starts a sign-in attempt for a record
+- **THEN** the claim uses `manual=True` (resetting the failure budget and halt flag) and the SMS autopilot keeps its single-owner loop

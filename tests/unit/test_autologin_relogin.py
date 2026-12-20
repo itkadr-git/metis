@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import cast
 
@@ -9,6 +10,7 @@ from cryptography.fernet import Fernet
 from app.core.crypto import TokenEncryptor
 from app.db.models import AccountStatus
 from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.supervisor import LocalAutologinSupervisor
 from app.modules.autologin.relogin import (
     AutologinRecordSnapshot,
     AutoReloginScheduler,
@@ -328,3 +330,69 @@ def test_plan_skips_ineligible_records_without_store_access() -> None:
 
     assert plan == [("acc-4", 4)]
     assert skipped == {"already_queued": 1, "halted": 1, "cooldown": 1}
+
+
+class _DrainBrowser:
+    async def screen(self, width: int) -> dict[str, object]:
+        return {"w": width}
+
+    async def click(self, x: int, y: int) -> None:
+        return None
+
+    async def reload(self) -> None:
+        return None
+
+    async def back(self) -> None:
+        return None
+
+    async def wait(self) -> None:
+        await asyncio.Event().wait()
+
+    async def close(self) -> None:
+        return None
+
+
+class _DrainFactory:
+    def __init__(self) -> None:
+        self.browser = _DrainBrowser()
+
+    async def start(self, n: int, attempt_id: str, profile_dir) -> _DrainBrowser:
+        return self.browser
+
+
+class _DoneWorker:
+    def __init__(self, store: LocalAutologinStore, n: int, attempt_id: str) -> None:
+        self.store = store
+        self.n = n
+        self.attempt_id = attempt_id
+
+    async def run(self) -> None:
+        self.store.finish_attempt(self.n, self.attempt_id, status="done")
+
+
+async def test_scheduler_tick_feeds_supervisor_queue_drain(tmp_path) -> None:
+    store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    n = _record(store, "seat@example.org", account_id="acc-1")
+    scheduler = _scheduler(store, [_view("seat@example.org", "acc-1")])
+    supervisor = LocalAutologinSupervisor(
+        store,
+        _DrainFactory(),
+        worker_factory=lambda n, attempt_id, browser: _DoneWorker(store, n, attempt_id),
+    )
+    try:
+        enqueued = await scheduler.tick()
+        assert enqueued.enqueued_records == (n,)
+
+        drained = await supervisor.drain_queue()
+
+        assert drained.claimed_n == n
+        assert drained.attempt_started is True
+        assert store.queue_items() == []
+        for _ in range(100):
+            if store.load_state(n).get("state") == "done":
+                break
+            await asyncio.sleep(0.01)
+        assert store.load_state(n)["state"] == "done"
+        assert store.current_attempt() is None
+    finally:
+        await supervisor.close()
