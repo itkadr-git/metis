@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 
 from app.core.crypto import TokenEncryptor
 from app.modules.autologin.local import screens
-from app.modules.autologin.local.driver import AttemptFailed, AttemptParked, LocalSignInDriver
+from app.modules.autologin.local.driver import AttemptFailed, AttemptParked, LocalSignInDriver, clear_phone_in_browser
 from app.modules.autologin.local.screens import FrameSnapshot, InputSnapshot, PageSnapshot, SwitchSnapshot
 from app.modules.autologin.local.store import LocalAutologinStore
 from app.modules.autologin.local.totp import totp
@@ -18,6 +18,8 @@ LOGIN = PageSnapshot(url=screens.LOGIN_URL)
 EMAIL = replace(LOGIN, inputs=(InputSnapshot(type="email"),))
 PASSWORD = replace(LOGIN, inputs=(InputSnapshot(type="password"),))
 TOTP = replace(LOGIN, text="Enter the code from your authenticator app", inputs=(InputSnapshot(ac="one-time-code"),))
+PHONE = replace(LOGIN, inputs=(InputSnapshot(type="tel"),))
+SMS = replace(LOGIN, text="We sent a text message", inputs=(InputSnapshot(name="code"),))
 DEVICE = PageSnapshot(
     url=screens.DEVICE_URL,
     inputs=tuple(InputSnapshot(name=f"character_{n}") for n in range(1, 10)),
@@ -44,6 +46,9 @@ class FakeBrowser:
         self.keys = []
         self.goto_urls = []
         self.switches = []
+        self.countries = []
+        self.submit_calls = 0
+        self.channel = {"found": True, "checked": True}
 
     async def snapshot(self):
         return next(self.pages)
@@ -65,7 +70,18 @@ class FakeBrowser:
         self.typed.append(text)
 
     async def submit(self):
+        self.submit_calls += 1
         return True
+
+    async def back(self):
+        self.goto_urls.append("back")
+
+    async def phone_country(self, info):
+        self.countries.append(info)
+        return {"ok": True}
+
+    async def sms_channel(self):
+        return self.channel
 
     async def key(self, key):
         self.keys.append(key)
@@ -197,3 +213,63 @@ async def test_owner_wait_parks_without_closing_browser_or_spending_work_budget(
     assert state["step"] == "unknown_screen"
     assert store.current_attempt() == {"n": n, "attempt_id": attempt_id}
     assert store.finish_attempt(n, attempt_id, status="parked")
+
+
+@pytest.mark.asyncio
+async def test_phone_and_sms_fallback_uses_one_shot_encrypted_input(tmp_path) -> None:
+    store, n, attempt_id = _store(tmp_path)
+    store.put_inbox(n, "phone", "+26771234567")
+    store.put_inbox(n, "country", "BW")
+    store.put_inbox(n, "sms_code", "123456")
+    browser = FakeBrowser([PHONE, SMS, DONE])
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    await LocalSignInDriver(store, n, attempt_id, browser, "CODE", clock=lambda: now, sleep=sleep).run()
+
+    assert browser.typed == ["71234567", "123456"]
+    assert browser.countries[0]["iso"] == "BW"
+    assert browser.submit_calls == 2
+    assert store.take_inbox(n, "phone") is None
+    assert store.take_inbox(n, "sms_code") is None
+    assert b"+26771234567" not in (store.root / "inbox" / f"acc{n}.enc").read_bytes()
+    assert store.finish_attempt(n, attempt_id, status="done")
+
+
+@pytest.mark.asyncio
+async def test_filled_phone_field_is_not_overwritten_or_consumed(tmp_path) -> None:
+    store, n, attempt_id = _store(tmp_path)
+    store.put_inbox(n, "phone", "+26771234567")
+    filled = replace(PHONE, inputs=(InputSnapshot(type="tel", filled=True),))
+    browser = FakeBrowser([filled, DONE])
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    await LocalSignInDriver(store, n, attempt_id, browser, "CODE", clock=lambda: now, sleep=sleep).run()
+
+    assert browser.typed == []
+    assert store.take_inbox(n, "phone") == "+26771234567"
+    assert store.finish_attempt(n, attempt_id, status="done")
+
+
+@pytest.mark.asyncio
+async def test_clear_phone_returns_to_phone_page_and_verifies_empty_input() -> None:
+    browser = FakeBrowser([SMS, PHONE, PHONE])
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    cleared = await clear_phone_in_browser(browser, clock=lambda: now, sleep=sleep)
+
+    assert cleared is True
+    assert browser.goto_urls == ["back"]
+    assert browser.keys[-2:] == ["ctrl+a", "BackSpace"]
+    assert browser.typed == []

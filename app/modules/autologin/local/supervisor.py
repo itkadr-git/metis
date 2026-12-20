@@ -5,9 +5,14 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
-from app.modules.autologin.local.driver import AttemptFailed, AttemptParked
+from app.modules.autologin.local.driver import (
+    AttemptFailed,
+    AttemptParked,
+    BrowserAutomation,
+    clear_phone_in_browser,
+)
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 
 logger = logging.getLogger(__name__)
@@ -198,6 +203,14 @@ class LocalAutologinSupervisor:
 
     async def back(self, n: int) -> None:
         await self._control(n, "back")
+
+    async def clear_phone(self, n: int) -> None:
+        try:
+            await clear_phone_in_browser(cast(BrowserAutomation, self._browser(n)))
+        except BrowserWindowNotFound:
+            raise
+        except Exception as exc:
+            raise BrowserControlError("Browser clear phone failed") from exc
 
     async def _control(self, n: int, operation: str, *args: int) -> None:
         try:

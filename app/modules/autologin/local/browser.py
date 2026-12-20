@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import time
 from typing import Any
@@ -116,6 +116,34 @@ class BrowserAgentClient:
         if not _valid_text(match, 160):
             raise ValueError("Invalid browser switch match")
         return await self._post_result("/clickswitch", {"match": match})
+
+    async def phone_country(self, info: Mapping[str, str]) -> dict[str, bool] | None:
+        iso, dial = info.get("iso"), info.get("dial")
+        name, name_ru = info.get("name"), info.get("name_ru", "")
+        if (
+            not isinstance(iso, str)
+            or not re.fullmatch(r"[A-Z]{2}", iso)
+            or not isinstance(dial, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", dial)
+            or not isinstance(name, str)
+            or not _valid_text(name, 128)
+            or (name_ru != "" and not _valid_text(name_ru, 128))
+        ):
+            raise ValueError("Invalid browser phone country")
+        try:
+            ok = await self._post_result(
+                "/phone_country", {"iso": iso, "dial": dial, "name": name, "name_ru": name_ru}, timeout=40
+            )
+        except _EndpointNotFound:
+            return None
+        return {"ok": ok}
+
+    async def sms_channel(self) -> dict[str, bool]:
+        result = _json_object(await self._request("POST", "/sms_channel", payload={}, timeout=20))
+        found, checked = result.get("found"), result.get("checked")
+        if not isinstance(found, bool) or not isinstance(checked, bool):
+            raise BrowserControlError("Browser agent returned an invalid SMS channel result")
+        return {"found": found, "checked": checked}
 
     async def screen(self, width: int) -> dict[str, Any]:
         if type(width) is not int or not _MIN_SHOT_W <= width <= _SCREEN_W:
@@ -328,6 +356,7 @@ def _input_snapshot(value: object) -> InputSnapshot:
         ph=_snapshot_text(item.get("ph", ""), 256),
         aria=_snapshot_text(item.get("aria", ""), 256),
         disabled=_snapshot_bool(item.get("disabled", False)),
+        filled=_snapshot_bool(item.get("filled", False)),
     )
 
 

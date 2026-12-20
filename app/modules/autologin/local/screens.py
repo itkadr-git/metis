@@ -20,6 +20,7 @@ class InputSnapshot:
     ph: str = ""
     aria: str = ""
     disabled: bool = False
+    filled: bool = False
 
 
 @dataclass(frozen=True, slots=True)

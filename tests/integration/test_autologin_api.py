@@ -325,6 +325,17 @@ async def test_internal_autologin_api_import_list_delete(async_client, app_insta
     assert (await async_client.post("/api/autologin/1/reload")).status_code == 200
     assert (await async_client.post("/api/autologin/1/back")).status_code == 200
 
+    store.save_state(1, state="need_phone", step="phone")
+    phone = await async_client.post("/api/autologin/1/phone", json={"phone": "+267 71 234 567"})
+    assert phone.status_code == 200, phone.text
+    assert phone.json()["country"]["iso"] == "BW"
+    store.save_state(1, state="need_sms_code", step="sms_code")
+    sms = await async_client.post("/api/autologin/1/sms", json={"code": "123456"})
+    assert sms.status_code == 200, sms.text
+    inbox_raw = (store.root / "inbox" / "acc1.enc").read_bytes()
+    assert b"+26771234567" not in inbox_raw
+    assert b"123456" not in inbox_raw
+
     links = await async_client.post(
         "/api/autologin/sms-links",
         json={"text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222"},

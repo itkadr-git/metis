@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from app.modules.autologin.local import screens
+from app.modules.autologin.local.countries import parse_phone
 from app.modules.autologin.local.screens import Action, PageSnapshot
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.local.totp import seconds_left, totp
@@ -51,6 +52,12 @@ class BrowserAutomation(Protocol):
     async def click(self, x: int, y: int) -> None: ...
 
     async def captcha_click(self, x: int, y: int) -> bool: ...
+
+    async def back(self) -> None: ...
+
+    async def phone_country(self, info: dict[str, str]) -> dict[str, bool] | None: ...
+
+    async def sms_channel(self) -> dict[str, bool]: ...
 
 
 class LocalSignInDriver:
@@ -111,7 +118,10 @@ class LocalSignInDriver:
                 owner_waiting = True
                 if waiting_since is None:
                     waiting_since = now
-                await self._owner_wait(action, now, waiting_since)
+                continued = await self._owner_wait(action, page, now, waiting_since)
+                if continued:
+                    owner_waiting = False
+                    waiting_since = None
                 continue
             if owner_waiting:
                 self._heartbeat(status="running", step="resumed", clear_error=True)
@@ -121,7 +131,7 @@ class LocalSignInDriver:
             if kind == "await_token":
                 return
 
-    async def _owner_wait(self, action: Action, now: float, waiting_since: float) -> None:
+    async def _owner_wait(self, action: Action, page: PageSnapshot, now: float, waiting_since: float) -> bool:
         elapsed = now - waiting_since
         if elapsed > _OWNER_WAIT_SECONDS + _PARK_AFTER_SECONDS:
             raise AttemptParked
@@ -138,7 +148,95 @@ class LocalSignInDriver:
             status = "waiting_owner"
             error = None
         self._heartbeat(status=status, step=step, error=error, clear_error=error is None)
+        if action["do"] == "need" and await self._consume_owner_input(action, page, now):
+            return True
         await self._sleep(2)
+        return False
+
+    async def _consume_owner_input(self, action: Action, page: PageSnapshot, now: float) -> bool:
+        what = action.get("what", "phone")
+        page_kind = screens.classify(page)
+        if page_kind not in {"phone", "sms"}:
+            return False
+        replacement = self._store.take_inbox(self._n, "phone_replace")
+        if replacement:
+            country = self._store.take_inbox(self._n, "country")
+            if await self._enter_phone(replacement, country, replace=page_kind != "phone"):
+                self._flow.mark("phone", now)
+                return True
+            return False
+        if any(item.filled for item in page.inputs):
+            return False
+        if what == "phone" and page_kind == "phone":
+            phone = self._store.take_inbox(self._n, "phone")
+            if phone:
+                country = self._store.take_inbox(self._n, "country")
+                if await self._enter_phone(phone, country, replace=False):
+                    self._flow.mark("phone", now)
+                    return True
+        if what == "sms_code" and page_kind == "sms":
+            code = self._store.take_inbox(self._n, "sms_code")
+            if code:
+                self._heartbeat(status="running", step="sms_code_entered", clear_error=True)
+                if await self._type_and_submit("code", code):
+                    self._flow.mark("sms", now)
+                    return True
+        return False
+
+    async def _enter_phone(self, raw: str, country: str | None, *, replace: bool) -> bool:
+        try:
+            info = parse_phone(raw, country)
+        except ValueError:
+            return False
+        if replace and not await to_phone_page(self._browser):
+            self._heartbeat(
+                status="need_help",
+                step="phone_page_not_reached",
+                error=screens.HELP_RU["phone_page_not_reached"],
+            )
+            return False
+        self._heartbeat(status="running", step="phone_country", clear_error=True)
+        selected = await self._browser.phone_country(info)
+        if selected is not None and not selected.get("ok"):
+            self._heartbeat(
+                status="need_help",
+                step="country_not_set",
+                error=screens.HELP_RU["country_not_set"].replace("{c}", f"{info['name_ru']} (+{info['dial']})"),
+            )
+            return False
+        value = info["national"] if selected is not None else info["e164"]
+        self._heartbeat(status="running", step="phone_entered", clear_error=True)
+        if not await self._type_value("phone", value):
+            return False
+        channel = await self._browser.sms_channel()
+        if channel.get("found") and not channel.get("checked"):
+            self._heartbeat(
+                status="need_help",
+                step="sms_channel_not_set",
+                error=screens.HELP_RU["sms_channel_not_set"],
+            )
+            return False
+        await self._sleep(0.6)
+        if not await self._browser.submit():
+            await self._browser.key("Return")
+        return True
+
+    async def _type_value(self, kind: str, value: str) -> bool:
+        await self._browser.wait_ready()
+        if not await self._browser.focus(kind):
+            return False
+        await self._browser.key("ctrl+a")
+        await self._browser.key("BackSpace")
+        await self._browser.type_text(value)
+        return True
+
+    async def _type_and_submit(self, kind: str, value: str) -> bool:
+        if not await self._type_value(kind, value):
+            return False
+        await self._sleep(0.6)
+        if not await self._browser.submit():
+            await self._browser.key("Return")
+        return True
 
     async def _perform(self, action: Action, page: PageSnapshot) -> None:
         kind = action["do"]
@@ -207,14 +305,10 @@ class LocalSignInDriver:
         if secret == "device_code" and len(page.inputs) > 1:
             value = value.replace("-", "")
             field = "first"
-        await self._browser.wait_ready()
-        if not await self._browser.focus(field):
+        if not await self._type_value(field, value):
             self._flow.sub = None
             await self._sleep(2)
             return
-        await self._browser.key("ctrl+a")
-        await self._browser.key("BackSpace")
-        await self._browser.type_text(value)
         if action.get("submit", True):
             await self._sleep(0.6)
             submitted = False
@@ -236,3 +330,45 @@ class LocalSignInDriver:
                     await self._sleep(left + 1)
             return totp(str(self._credentials.get("totp_secret") or ""), self._wall_clock())
         return str(self._credentials.get(secret) or "")
+
+
+async def to_phone_page(
+    browser: BrowserAutomation,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    wait_seconds: float = 15,
+) -> bool:
+    if screens.classify(await browser.snapshot()) == "phone":
+        return True
+    started = clock()
+    opened_directly = False
+    await browser.back()
+    while clock() - started < wait_seconds:
+        await sleep(1)
+        try:
+            if screens.classify(await browser.snapshot()) == "phone":
+                return True
+        except Exception:
+            pass
+        if not opened_directly and clock() - started >= wait_seconds / 2:
+            opened_directly = True
+            await browser.goto("https://auth.openai.com/add-phone")
+    return False
+
+
+async def clear_phone_in_browser(
+    browser: BrowserAutomation,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> bool:
+    if not await to_phone_page(browser, clock=clock, sleep=sleep):
+        raise RuntimeError("Phone page not reached")
+    await browser.wait_ready()
+    if not await browser.focus("phone"):
+        raise RuntimeError("Phone field not found")
+    await browser.key("ctrl+a")
+    await browser.key("BackSpace")
+    page = await browser.snapshot()
+    return not any(item.filled for item in page.inputs)

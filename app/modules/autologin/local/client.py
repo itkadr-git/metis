@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from app.modules.accounts.service import AccountsService
+from app.modules.autologin.local.countries import parse_phone
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
@@ -58,6 +59,37 @@ class LocalAutologinClient(AutologinClient):
                     password_totp_separator=data.get("password_totp_separator"),
                     keep_profiles=bool(data.get("keep_profiles")),
                 )
+            input_action = re.fullmatch(r"/accounts/(\d+)/(phone|phone_replace|phone_clear|sms_code)", path)
+            if method == "POST" and input_action is not None:
+                n = int(input_action.group(1))
+                operation = input_action.group(2)
+                if self._store.get_account(n) is None:
+                    raise LookupError("Autologin account not found")
+                state = self._store.load_state(n)
+                current = state.get("state")
+                if operation == "phone" and current != "need_phone":
+                    raise LocalAutologinConflictError("Сейчас это поле не запрашивается")
+                if operation == "phone_replace" and current not in {"need_phone", "need_sms_code"}:
+                    raise LocalAutologinConflictError("Сейчас шаг телефона не идёт")
+                if operation == "sms_code" and current != "need_sms_code":
+                    raise LocalAutologinConflictError("Сейчас это поле не запрашивается")
+                if operation in {"phone", "phone_replace"}:
+                    info = parse_phone(str((payload or {})["phone"]), (payload or {}).get("country"))
+                    self._store.put_inbox(n, operation, info["e164"])
+                    self._store.put_inbox(n, "country", info["iso"])
+                    return {
+                        "ok": True,
+                        "country": {"iso": info["iso"], "name_ru": info["name_ru"], "dial": info["dial"]},
+                    }
+                if operation == "sms_code":
+                    self._store.put_inbox(n, operation, str((payload or {})["code"]))
+                    return {"ok": True}
+                if self._supervisor is None:
+                    raise LocalAutologinConflictError("Internal browser worker is not available")
+                if current not in {"need_phone", "need_sms_code"}:
+                    raise LocalAutologinConflictError("Сейчас шаг телефона не идёт")
+                await self._supervisor.clear_phone(n)
+                return {"ok": True}
             action = re.fullmatch(r"/accounts/(\d+)/(autologin/cancel|autologin|screen|input|reload|back)", path)
             if action is not None and self._supervisor is not None:
                 n = int(action.group(1))

@@ -305,7 +305,9 @@ async def test_snapshot_maps_legacy_page_fields() -> None:
         title="Sign in",
         text="Welcome\nSign in",
         inputs=(
-            InputSnapshot("password", "pass", "p", "current-password", "text", "Password", "Enter password", True),
+            InputSnapshot(
+                "password", "pass", "p", "current-password", "text", "Password", "Enter password", True, filled=True
+            ),
         ),
         switches=(SwitchSnapshot("Device sign-in", True),),
         frames=(FrameSnapshot("https://example.invalid/frame"),),
@@ -326,6 +328,7 @@ async def test_snapshot_maps_legacy_page_fields() -> None:
         {"url": 42},
         {"inputs": {}},
         {"inputs": [{"disabled": "false"}]},
+        {"inputs": [{"filled": "false"}]},
         {"switches": [{}]},
         {"frames": [False]},
         {"buttons": [None]},
@@ -453,3 +456,46 @@ async def test_captcha_click_uses_agent_and_coordinate_fallback() -> None:
     assert await _client(fallback).captcha_click(213, 336) is True
     assert [call[1] for call in fallback.calls] == ["/captcha_click", "/click"]
     assert fallback.calls[1][2]["json"] == {"x": 213, "y": 336}
+
+
+@pytest.mark.asyncio
+async def test_phone_country_filters_payload_and_response_and_supports_old_agent() -> None:
+    info = {"iso": "VN", "dial": "84", "name": "Vietnam", "name_ru": "Вьетнам"}
+    old_agent = _json({"error": _TOKEN}, 404)
+    session = _Session(_json({"ok": True, "shown": _TOKEN}), _json({"ok": False, "method": _TOKEN}), old_agent)
+    client = _client(session)
+    for expected in ({"ok": True}, {"ok": False}, None):
+        assert await client.phone_country({**info, "extra": _TOKEN}) == expected
+    assert [(method, path, kw["json"]) for method, path, kw in session.calls] == [("POST", "/phone_country", info)] * 3
+    assert old_agent.content.offset == 0
+
+
+@pytest.mark.asyncio
+async def test_phone_country_rejects_bad_input_and_does_not_fall_back_on_other_errors() -> None:
+    info = {"iso": "VN", "dial": "84", "name": "Vietnam"}
+    session = _Session(_json({"error": _TOKEN}, 503), _json({"ok": _TOKEN}))
+    client = _client(session)
+    with pytest.raises(ValueError, match="^Invalid browser phone country$"):
+        await client.phone_country({**info, "dial": _TOKEN})
+    assert session.calls == []
+    with pytest.raises(BrowserControlError, match="^Browser agent rejected the request$"):
+        await client.phone_country(info)
+    with pytest.raises(BrowserControlError, match="^Browser agent returned an invalid action result$"):
+        await client.phone_country(info)
+
+
+@pytest.mark.asyncio
+async def test_sms_channel_returns_only_strict_boolean_fields() -> None:
+    session = _Session(
+        _json({"found": True, "checked": False, "extra": _TOKEN}),
+        _json({"found": False, "checked": False}),
+        _json({"found": 1, "checked": _TOKEN}),
+        _json({"found": True}),
+    )
+    client = _client(session)
+    assert await client.sms_channel() == {"found": True, "checked": False}
+    assert await client.sms_channel() == {"found": False, "checked": False}
+    for _ in range(2):
+        with pytest.raises(BrowserControlError, match="^Browser agent returned an invalid SMS channel result$"):
+            await client.sms_channel()
+    assert [(method, path, kw["json"]) for method, path, kw in session.calls] == [("POST", "/sms_channel", {})] * 4

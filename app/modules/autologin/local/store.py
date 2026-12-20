@@ -24,6 +24,7 @@ _CDK_LINK_RE = re.compile(r"https?://phone\.cdkfast\.com/cdk/([A-Za-z0-9]+)", re
 _RETRY_GAP_SECONDS = 30 * 60
 _QUEUE_START_GAP_SECONDS = 90
 _MAX_FAILURES = 3
+_INBOX_KINDS = frozenset({"phone", "phone_replace", "sms_code", "country"})
 
 
 class LocalAutologinConflictError(Exception):
@@ -340,6 +341,7 @@ class LocalAutologinStore:
             if halt is not None:
                 fields["halt"] = halt
             self._update_state(n, fields, timestamp)
+            self.clear_inbox(n)
             (self.root / "attempt.json").unlink(missing_ok=True)
         return True
 
@@ -406,6 +408,38 @@ class LocalAutologinStore:
             )
             self._write_json(self._path("onboarding", n), marker)
         return self.view_onboarding(n) or {}
+
+    def put_inbox(self, n: int, kind: str, value: str) -> None:
+        if kind not in _INBOX_KINDS:
+            raise ValueError("Unsupported autologin input")
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > 128 or any(ord(character) < 32 for character in cleaned):
+            raise ValueError("Invalid autologin input")
+        if kind == "sms_code" and not re.fullmatch(r"\d{4,10}", cleaned):
+            raise ValueError("Invalid SMS code")
+        if kind == "country" and not re.fullmatch(r"[A-Z]{2}", cleaned):
+            raise ValueError("Invalid phone country")
+        with self._locked():
+            if self.get_account(n) is None:
+                raise LookupError("Autologin account not found")
+            inbox = self._read_encrypted_json(self._path("inbox", n, ".enc"), "Autologin inbox")
+            inbox[kind] = cleaned
+            self._write_encrypted_json(self._path("inbox", n, ".enc"), inbox)
+
+    def take_inbox(self, n: int, kind: str) -> str | None:
+        if kind not in _INBOX_KINDS:
+            raise ValueError("Unsupported autologin input")
+        with self._locked():
+            path = self._path("inbox", n, ".enc")
+            inbox = self._read_encrypted_json(path, "Autologin inbox")
+            value = inbox.pop(kind, None)
+            if value is None:
+                return None
+            self._write_encrypted_json(path, inbox)
+            return str(value)
+
+    def clear_inbox(self, n: int) -> None:
+        self._path("inbox", n, ".enc").unlink(missing_ok=True)
 
     def request_onboarding(self, n: int) -> dict[str, Any]:
         current = self.view_onboarding(n)
@@ -545,6 +579,7 @@ class LocalAutologinStore:
                 self._path("credentials", n, ".enc"),
                 self._path("state", n),
                 self._path("onboarding", n),
+                self._path("inbox", n, ".enc"),
             ):
                 path.unlink(missing_ok=True)
             sms_state = self.load_sms_state()
