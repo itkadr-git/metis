@@ -28,6 +28,7 @@ from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.auth.dashboard_session_ttl import DEFAULT_DASHBOARD_SESSION_TTL_SECONDS
+from app.modules.account_providers.states import ProviderAccountState
 
 
 class Base(DeclarativeBase):
@@ -2878,6 +2879,47 @@ class HttpBridgeRetryCircuit(Base):
         nullable=False,
         default=0,
         server_default=text("0"),
+    )
+
+
+class ProviderAccount(Base):
+    """Durable store row for one account on one upstream provider.
+
+    Identity is the (provider_key, account_key) pair -- the same opaque pair
+    the account-provider framework scopes lifecycle state to -- so two
+    providers behind one Google account hold two independent rows. Credentials
+    are stored only as TokenEncryptor ciphertext; the lifecycle `state` column
+    carries the declared lowercase value of the domain `ProviderAccountState`
+    enum, and app.modules.account_providers.repository owns the domain mapping
+    so no undeclared value enters or leaves the store.
+    """
+
+    __tablename__ = "provider_accounts"
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    # Optional identity metadata. The opaque account key is the identity;
+    # email, display name and provider-side subject are descriptive only and
+    # may be absent.
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    identity_subject: Mapped[str | None] = mapped_column(String, nullable=True)
+    state: Mapped[str] = mapped_column(
+        String(32),
+        default=ProviderAccountState.ACTIVE.value,
+        server_default=text("'active'"),
+        nullable=False,
+    )
+    access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    id_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    last_refresh: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 
