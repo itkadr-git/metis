@@ -11,9 +11,11 @@ from cryptography.fernet import Fernet
 
 from app.core.crypto import TokenEncryptor
 from app.modules.accounts.service import AccountsService
+from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
 from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
 pytestmark = pytest.mark.unit
 
@@ -206,3 +208,52 @@ def test_import_batch_preserves_custom_separators_and_sanitizes_errors(store) ->
     assert store.load_credentials(1)["password"] == "pa:ss"
     assert _PASSWORD not in json.dumps(result)
     assert _SECRET not in json.dumps(result)
+
+
+def test_internal_backend_uses_the_local_store(monkeypatch, store) -> None:
+    monkeypatch.setenv("AUTOLOGIN_BACKEND", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+
+    client = AutologinClient.from_settings()
+
+    assert isinstance(client, LocalAutologinClient)
+    assert client._store is store
+
+
+@pytest.mark.asyncio
+async def test_local_client_preserves_list_contract_and_rejects_missing_worker(store) -> None:
+    client = LocalAutologinClient(store)
+    imported = await client.request(
+        "POST",
+        "/accounts/import",
+        payload={"text": f"first@example.org:{_PASSWORD}:{_SECRET}", "onboard_codex_lb": True},
+    )
+
+    assert imported["created"] == 1
+    listed = await client.request("GET", "/accounts")
+    account = listed["accounts"][0]
+    assert account["state"] == "not_logged_in"
+    assert account["auto"]["state"] == "idle"
+    assert account["queue"] == {"pos": 1, "total": 1}
+    assert _PASSWORD not in json.dumps(listed)
+    assert _SECRET not in json.dumps(listed)
+
+    with pytest.raises(AutologinUpstreamError) as error:
+        await client.request("POST", "/accounts/1/autologin")
+    assert error.value.status == 409
+
+
+@pytest.mark.asyncio
+async def test_local_delete_removes_only_the_linked_metis_account(store) -> None:
+    first = store.create_account("first@example.org")
+    second = store.create_account("second@example.org")
+    store.mark_onboarding(first, "done", account_id="account-1")
+    accounts = SimpleNamespace(delete_account=AsyncMock(return_value=True))
+    client = LocalAutologinClient(store)
+
+    result = await client.delete(first, cast(AccountsService, accounts))
+
+    assert result == {"deleted": first}
+    accounts.delete_account.assert_awaited_once_with("account-1")
+    assert store.get_account(first) is None
+    assert store.get_account(second) is not None

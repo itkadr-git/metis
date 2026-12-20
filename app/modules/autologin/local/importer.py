@@ -73,6 +73,7 @@ class LocalAutologinImporter:
         }
         if n is None:
             n = self._store.create_account(record["email"])
+            self._store.set_account_email(n, record["email"])
             self._save_credentials(n, credentials, rearm=True)
             self._prepare_login(n, keep_profiles=keep_profiles)
             result["created"] += 1

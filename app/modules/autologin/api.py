@@ -18,6 +18,8 @@ from app.core.exceptions import (
     DashboardServiceUnavailableError,
     DashboardUpstreamError,
 )
+from app.dependencies import AccountsContext, get_accounts_context
+from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.schemas import (
     AutologinAccount,
     AutologinAccountsResponse,
@@ -166,8 +168,12 @@ async def delete_autologin_account(
     _admin_access=Depends(require_dashboard_admin_access),
     _write_access=Depends(require_dashboard_write_access),
     client: AutologinClient = Depends(AutologinClient.from_settings),
+    context: AccountsContext = Depends(get_accounts_context),
 ) -> dict[str, Any]:
-    await _call(client.request("DELETE", f"/accounts/{n}"))
+    if isinstance(client, LocalAutologinClient):
+        await _call(client.delete(n, context.service))
+    else:
+        await _call(client.request("DELETE", f"/accounts/{n}"))
     return {"ok": True}
 
 
@@ -265,6 +271,4 @@ async def click_autologin(
     _write_access=Depends(require_dashboard_write_access),
     client: AutologinClient = Depends(AutologinClient.from_settings),
 ) -> dict[str, Any]:
-    return await _call(
-        client.request("POST", f"/accounts/{n}/input", payload={"input": payload.model_dump()})
-    )
+    return await _call(client.request("POST", f"/accounts/{n}/input", payload={"input": payload.model_dump()}))

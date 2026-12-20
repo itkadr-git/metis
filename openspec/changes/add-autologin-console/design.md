@@ -7,3 +7,5 @@ The local root is `<data_dir>/autologin`. A numeric registry owns stable account
 Completed OAuth data is passed as bytes to `AccountsService.import_account`. This reuses Metis identity claims, workspace slots, Fernet token storage, proxy-related status rules, cache invalidation, and usage refresh instead of maintaining a second account importer. The local onboarding marker stores only state, account ID, timestamps, and a bounded error type.
 
 Browser workers retain the existing one-account-at-a-time flow and Chromium agent protocol. Their lifecycle is ported separately so the production connector is not stopped before the internal flow passes offline and live acceptance. Docker/host access is confined to the browser lifecycle boundary and is never exposed through the dashboard API.
+
+`AUTOLOGIN_BACKEND=internal` is the server-only rehearsal switch. The internal adapter first serves list, import, and delete; browser and SMS actions return an explicit conflict until their workers are ported. Delete uses the request-scoped Accounts service so a completed onboarding marker removes the linked Metis account through the standard deletion path.

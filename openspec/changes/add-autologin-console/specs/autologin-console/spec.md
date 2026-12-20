@@ -16,6 +16,18 @@ Metis SHALL provide an internal autologin backend with the existing `/api/autolo
 - **THEN** the credential payload is encrypted with the existing Metis key
 - **AND** credential files are accessible only to the Metis runtime user
 
+#### Scenario: Existing console uses the internal registry
+
+- **WHEN** the server-only internal backend switch is enabled
+- **THEN** list, import, and delete use the same dashboard API schemas without calling the legacy connector
+- **AND** deleting a completed record removes its linked account through the existing Accounts service
+
+#### Scenario: Browser worker is not available
+
+- **WHEN** an internal account action requires a browser or SMS worker before that worker is available
+- **THEN** the API returns an explicit conflict
+- **AND** it does not report that a worker started or completed
+
 ### Requirement: Direct account onboarding
 
 After automatic sign-in, the internal backend SHALL pass the resulting auth.json payload directly to the existing Accounts service. It SHALL preserve workspace identity, encrypted token storage, account status rules, and duplicate-slot behavior. Retrying onboarding for an existing identity SHALL update that identity without creating a duplicate account.

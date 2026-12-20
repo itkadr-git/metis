@@ -32,5 +32,6 @@
 - [x] 5.1 Port batch parsing and TOTP without connector or filesystem globals.
 - [x] 5.2 Add the isolated registry, encrypted credentials, non-secret state, and durable queue below the Metis data directory.
 - [x] 5.3 Import completed OAuth payloads through the existing Accounts service and retain retryable non-secret onboarding markers.
-- [ ] 5.4 Serve the existing API contract through the internal backend, then port browser lifecycle and SMS controls.
-- [ ] 5.5 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
+- [x] 5.4 Add the opt-in internal list/import/delete API adapter with explicit unavailable browser/SMS actions.
+- [ ] 5.5 Port browser lifecycle and SMS controls to the internal backend.
+- [ ] 5.6 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
