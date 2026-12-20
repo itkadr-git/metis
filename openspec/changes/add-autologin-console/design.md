@@ -8,4 +8,6 @@ Completed OAuth data is passed as bytes to `AccountsService.import_account`. Thi
 
 Browser workers retain the existing one-account-at-a-time flow and Chromium agent protocol. Their lifecycle is ported separately so the production connector is not stopped before the internal flow passes offline and live acceptance. Docker/host access is confined to the browser lifecycle boundary and is never exposed through the dashboard API.
 
+A shared-lock attempt registry assigns a random ID to each browser run and permits one active run across the local queue. Every heartbeat and terminal write must match that ID; stale workers lose ownership without changing a replacement run. The browser flow requires the same email, password, and TOTP fields as batch import.
+
 `AUTOLOGIN_BACKEND=internal` is the server-only rehearsal switch. The internal adapter serves list, import, delete, SMS provider settings, cdkfast links, and durable operator commands. Browser actions return an explicit conflict until their workers are ported. SMS settings and phone-bearing attempts use authenticated encryption; links and commands contain no account credentials. Delete uses the request-scoped Accounts service so a completed onboarding marker removes the linked Metis account through the standard deletion path.

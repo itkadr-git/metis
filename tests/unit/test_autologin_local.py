@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -308,3 +309,98 @@ def test_sms_commands_require_matching_attempt_and_survive_restart(store) -> Non
     store.purge(first)
     assert store.load_sms_state()["attempt"] is None
     assert [(command["n"], command["action"]) for command in store.take_sms_commands()] == [(second, "retry")]
+
+
+def _complete_credentials(store, n: int) -> None:
+    store.save_credentials(n, email="first@example.org", password=_PASSWORD, totp_secret=_SECRET)
+
+
+def test_browser_credentials_require_the_complete_import_shape(store) -> None:
+    n = store.create_account("first@example.org")
+    store.save_credentials(n, email="first@example.org")
+    assert not store.credentials_complete(n)
+    store.save_credentials(n, password=_PASSWORD)
+    assert not store.credentials_complete(n)
+    store.save_credentials(n, totp_secret=_SECRET)
+    assert store.credentials_complete(n)
+
+
+def test_attempt_ownership_survives_restart_and_rejects_stale_completion(store) -> None:
+    first = store.create_account("first@example.org")
+    second = store.create_account("second@example.org")
+    _complete_credentials(store, first)
+    _complete_credentials(store, second)
+    store.enqueue(first, now=900)
+    store.enqueue(second, now=901)
+
+    claimed = store.claim_attempt(first, manual=True, now=1000)
+    attempt_id = claimed["attempt_id"]
+    assert store.current_attempt(1000) == {"n": first, "attempt_id": attempt_id}
+    assert store.queue_position(first) is None
+    assert store.queue_position(second) == (1, 1)
+    with pytest.raises(LocalAutologinConflictError):
+        store.claim_attempt(second, manual=True, now=1001)
+
+    assert not store.heartbeat_attempt(first, "stale-attempt", now=1002)
+    assert store.heartbeat_attempt(first, attempt_id, status="need_phone", step="phone", now=1003)
+    assert not store.finish_attempt(first, "stale-attempt", status="done", now=1004)
+    assert store.load_state(first)["state"] == "need_phone"
+    assert store.finish_attempt(first, attempt_id, status="done", now=1005)
+    assert store.current_attempt(1005) is None
+
+    replacement = store.claim_attempt(second, manual=True, now=1006)["attempt_id"]
+    restored = LocalAutologinStore(store.root, store._encryptor)
+    assert restored.current_attempt(1006) == {"n": second, "attempt_id": replacement}
+    assert not restored.finish_attempt(second, attempt_id, status="done", now=1007)
+    assert restored.load_state(second)["state"] == "running"
+    assert restored.finish_attempt(second, replacement, status="failed", step="cancelled", now=1008)
+    assert restored.load_state(second)["failures"] == 0
+
+
+def test_automatic_attempt_gates_and_manual_retry(store) -> None:
+    n = store.create_account("first@example.org")
+    _complete_credentials(store, n)
+    attempt = store.claim_attempt(n, now=10_000)["attempt_id"]
+    assert store.finish_attempt(n, attempt, status="failed", error="safe failure", now=10_010)
+    assert store.load_state(n)["failures"] == 1
+
+    with pytest.raises(LocalAutologinConflictError):
+        store.claim_attempt(n, now=10_011)
+    replacement = store.claim_attempt(n, manual=True, now=10_012)["attempt_id"]
+    assert store.load_state(n)["failures"] == 0
+    assert store.finish_attempt(n, replacement, status="failed", now=10_013)
+    store.save_state(n, halt=True)
+    with pytest.raises(LocalAutologinConflictError):
+        store.claim_attempt(n, now=50_000)
+    assert store.claim_attempt(n, manual=True, now=50_001)["attempt_id"]
+
+
+def test_incomplete_credentials_do_not_claim_or_delete_existing_attempts(store) -> None:
+    n = store.create_account("first@example.org")
+    store.save_credentials(n, email="first@example.org")
+    with pytest.raises(ValueError, match="почту, пароль и секрет TOTP"):
+        store.claim_attempt(n, manual=True)
+    assert store.current_attempt() is None
+    assert store.load_state(n) == {}
+
+
+def test_concurrent_claims_have_exactly_one_global_owner(store) -> None:
+    accounts = [store.create_account(f"account-{index}@example.org") for index in range(2)]
+    for n in accounts:
+        _complete_credentials(store, n)
+
+    def claim(n: int):
+        try:
+            return store.claim_attempt(n, manual=True, now=10_000)
+        except LocalAutologinConflictError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(claim, accounts))
+
+    claimed = [result for result in results if result is not None]
+    assert len(claimed) == 1
+    assert store.current_attempt(10_000) == {
+        "n": claimed[0]["n"],
+        "attempt_id": claimed[0]["attempt_id"],
+    }

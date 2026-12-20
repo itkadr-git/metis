@@ -21,6 +21,9 @@ _ACTIVE_STATES = frozenset({"running", "need_phone", "need_sms_code", "need_help
 _SMS_PROVIDERS = frozenset({"manual", "cdkfast", "onlinesim"})
 _SMS_ACTIONS = frozenset({"refresh", "next_link", "retry"})
 _CDK_LINK_RE = re.compile(r"https?://phone\.cdkfast\.com/cdk/([A-Za-z0-9]+)", re.IGNORECASE)
+_RETRY_GAP_SECONDS = 30 * 60
+_QUEUE_START_GAP_SECONDS = 90
+_MAX_FAILURES = 3
 
 
 class LocalAutologinConflictError(Exception):
@@ -194,23 +197,130 @@ class LocalAutologinStore:
 
     def credentials_complete(self, n: int) -> bool:
         credentials = self.load_credentials(n)
-        return any(credentials.get(field) for field in _CREDENTIAL_FIELDS)
+        return all(credentials.get(field) for field in ("email", "password", "totp_secret"))
 
     def load_state(self, n: int) -> dict[str, Any]:
         return self._read_json(self._path("state", n))
 
+    def _update_state(self, n: int, fields: dict[str, Any], now: float) -> dict[str, Any]:
+        state = self.load_state(n)
+        state.update(fields)
+        state["updated"] = now
+        self._write_json(self._path("state", n), state)
+        return state
+
     def save_state(self, n: int, **fields: Any) -> dict[str, Any]:
         with self._locked():
-            state = self.load_state(n)
-            state.update(fields)
-            state["updated"] = time.time()
-            self._write_json(self._path("state", n), state)
-            return state
+            return self._update_state(n, fields, time.time())
 
     def is_active(self, n: int, now: float | None = None) -> bool:
         state = self.load_state(n)
         timestamp = time.time() if now is None else now
         return state.get("state") in _ACTIVE_STATES and timestamp - state.get("updated", 0) < 180
+
+    def current_attempt(self, now: float | None = None) -> dict[str, Any] | None:
+        marker = self._read_json(self.root / "attempt.json")
+        try:
+            n = int(marker["n"])
+            attempt_id = str(marker["attempt_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        state = self.load_state(n)
+        if state.get("attempt_id") != attempt_id or not self.is_active(n, now):
+            return None
+        return {"n": n, "attempt_id": attempt_id}
+
+    def claim_attempt(self, n: int, *, manual: bool = False, now: float | None = None) -> dict[str, Any]:
+        timestamp = time.time() if now is None else now
+        with self._locked():
+            if self.get_account(n) is None:
+                raise LookupError("Autologin account not found")
+            if not self.credentials_complete(n):
+                raise ValueError("Данные входа не заданы: укажите почту, пароль и секрет TOTP")
+            if self.current_attempt(timestamp) is not None or self.is_active(n, timestamp):
+                raise LocalAutologinConflictError("Автоматический вход уже выполняется")
+            state = self.load_state(n)
+            if not manual:
+                if state.get("halt") or int(state.get("failures", 0)) >= _MAX_FAILURES:
+                    raise LocalAutologinConflictError("Автоматические попытки остановлены")
+                if timestamp - float(state.get("last_attempt", 0) or 0) < _RETRY_GAP_SECONDS:
+                    raise LocalAutologinConflictError("Повторная попытка ещё отложена")
+            queue = self._read_json(self.root / "queue.json")
+            queue.setdefault("items", [])
+            queue.setdefault("last_start", 0)
+            if not manual and timestamp - float(queue["last_start"]) < _QUEUE_START_GAP_SECONDS:
+                raise LocalAutologinConflictError("Очередь ещё ожидает интервал запуска")
+            attempt_id = uuid.uuid4().hex
+            fields: dict[str, Any] = {
+                "state": "running",
+                "step": "queued",
+                "attempt_id": attempt_id,
+                "last_attempt": timestamp,
+                "started": timestamp,
+                "error": None,
+            }
+            if manual:
+                fields.update(failures=0, halt=False)
+            self._update_state(n, fields, timestamp)
+            queue["items"] = [item for item in queue["items"] if item["n"] != n]
+            queue["last_start"] = timestamp
+            self._write_json(self.root / "queue.json", queue)
+            self._write_json(self.root / "attempt.json", {"n": n, "attempt_id": attempt_id})
+        return {"n": n, "attempt_id": attempt_id, "started": timestamp}
+
+    def heartbeat_attempt(
+        self,
+        n: int,
+        attempt_id: str,
+        *,
+        status: str | None = None,
+        step: str | None = None,
+        now: float | None = None,
+    ) -> bool:
+        if status is not None and status not in _ACTIVE_STATES:
+            raise ValueError("Invalid active autologin state")
+        timestamp = time.time() if now is None else now
+        with self._locked():
+            if self.current_attempt(timestamp) != {"n": n, "attempt_id": attempt_id}:
+                return False
+            fields: dict[str, Any] = {}
+            if status is not None:
+                fields["state"] = status
+            if step is not None:
+                fields["step"] = step
+            self._update_state(n, fields, timestamp)
+        return True
+
+    def finish_attempt(
+        self,
+        n: int,
+        attempt_id: str,
+        *,
+        status: str,
+        step: str | None = None,
+        error: str | None = None,
+        now: float | None = None,
+    ) -> bool:
+        if status not in {"done", "failed", "parked"}:
+            raise ValueError("Invalid terminal autologin state")
+        timestamp = time.time() if now is None else now
+        with self._locked():
+            if self.current_attempt(timestamp) != {"n": n, "attempt_id": attempt_id}:
+                return False
+            current = self.load_state(n)
+            fields: dict[str, Any] = {
+                "state": status,
+                "step": step,
+                "error": error[:300] if isinstance(error, str) else None,
+                "finished": timestamp,
+            }
+            if status == "done":
+                fields.update(failures=0, halt=False)
+            elif status == "failed" and step != "cancelled":
+                fields["failures"] = int(current.get("failures", 0)) + 1
+            self._update_state(n, fields, timestamp)
+            (self.root / "attempt.json").unlink(missing_ok=True)
+        return True
 
     def keep_profile(self, n: int) -> None:
         profile = self.browser_dir(n) / "profile"
@@ -407,6 +517,9 @@ class LocalAutologinStore:
             queue = self._read_json(self.root / "queue.json")
             queue["items"] = [item for item in queue.get("items", []) if item["n"] != n]
             self._write_json(self.root / "queue.json", queue)
+            attempt = self._read_json(self.root / "attempt.json")
+            if attempt.get("n") == n:
+                (self.root / "attempt.json").unlink(missing_ok=True)
             for path in (
                 self._path("credentials", n, ".enc"),
                 self._path("state", n),

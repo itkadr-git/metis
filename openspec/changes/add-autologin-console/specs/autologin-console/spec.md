@@ -86,6 +86,22 @@ The dashboard SHALL expose account state and queue metadata from the connector. 
 - **THEN** the dashboard returns a bounded sanitized error
 - **AND** it does not invent a successful account state
 
+### Requirement: Atomic internal browser attempts
+
+The internal backend SHALL assign a unique attempt ID under the shared state lock and SHALL allow only one active browser attempt across the local queue. Heartbeat, cancellation, and terminal state changes SHALL require the current attempt ID. A stale worker SHALL NOT alter a replacement attempt. Browser startup SHALL require email, password, and TOTP credentials.
+
+#### Scenario: Stale worker finishes after a retry
+
+- **WHEN** a worker finishes with an attempt ID that no longer owns the account
+- **THEN** the completion is rejected
+- **AND** the current attempt state and ownership remain unchanged
+
+#### Scenario: Incomplete browser credentials
+
+- **WHEN** an account lacks any required email, password, or TOTP field
+- **THEN** browser claim fails with a credential-free validation error
+- **AND** no attempt becomes active
+
 ### Requirement: Isolated direct codex-lb sign-in
 
 Every batch submitted through the codex-lb autologin page SHALL use a separate account registry, credential store, login queue, browser namespace, and SMS state. The connector SHALL import OAuth data directly into codex-lb after automatic sign-in. It SHALL NOT create the account in the legacy account list, set legacy readiness, change legacy deployments, or detach the account from legacy routing.
