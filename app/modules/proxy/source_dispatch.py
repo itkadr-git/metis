@@ -345,6 +345,7 @@ class SourceDispatch:
     settle_reservation: ReservationSettler | None = None
     release_reservation: ReservationReleaser | None = None
     request_id: str | None = None
+    upstream_transport: str = "openai_compatible_http"
     # Outermost body iterator handed to ``SourceStreamingResponse`` (closed by ``finalize_transport``).
     body: AsyncIterator[str] | None = None
     # Non-stream completions carry the source response id in the JSON body
@@ -573,7 +574,7 @@ class SourceDispatch:
                     error_message=error_message,
                     upstream_status_code=upstream_status_code,
                     transport="http",
-                    upstream_transport="openai_compatible_http",
+                    upstream_transport=self.upstream_transport,
                     source=REQUEST_LOG_SOURCE,
                     requested_service_tier=self.requested_service_tier,
                     service_tier=None,

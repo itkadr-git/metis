@@ -118,6 +118,7 @@ from app.modules.api_keys.service import (
 from app.modules.model_sources.selection import (
     ResponsesModelSourceOwnership,
     effective_model_for_api_key,
+    grok_owned_model_candidates,
     resolve_responses_model_source_ownership,
 )
 from app.modules.proxy._service.api_key_usage import (
@@ -3542,6 +3543,32 @@ class _WebSocketMixin:
             # parse failure keeps the source guards active instead of
             # changing that behavior here.
             source_route_excluded = False
+        grok_candidates = grok_owned_model_candidates(responses_payload.model, raw_model=raw_source_model)
+        client_turn_state = _sticky_key_from_turn_state_header(headers)
+        if grok_candidates and (
+            responses_payload.previous_response_id is not None
+            or source_route_excluded
+            or (client_turn_state is not None and not _is_synthesized_turn_state(client_turn_state))
+        ):
+            # A Grok-owned model is served statelessly over HTTP streaming.
+            # A continuity anchor (a previous response, an opaque turn-state
+            # token) or an account-pinned input (uploaded file references, a
+            # compaction trigger) would dispatch the turn to a subscription
+            # account that rejects the ``grok/<slug>`` id outright, so fail
+            # the create with the fixed refusal instead.
+            raise ProxyResponseError(
+                400,
+                openai_error(
+                    "model_source_continuity_unsupported",
+                    (
+                        f"The Grok subscription model '{grok_candidates[0]}' is served statelessly over HTTP "
+                        "streaming: previous responses, uploaded file references and compaction triggers are "
+                        'not supported. Send the full conversation input with "stream": true over the HTTP '
+                        "transport."
+                    ),
+                    error_type="invalid_request_error",
+                ),
+            )
         normalized_payload = responses_payload.to_payload()
         stripped_client_metadata = strip_capability_metadata(normalized_payload.get("client_metadata"))
         if stripped_client_metadata is not normalized_payload.get("client_metadata"):

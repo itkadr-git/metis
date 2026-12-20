@@ -594,6 +594,14 @@ async def test_row_carries_source_attribution_fields(recorder: _Recorder) -> Non
 
 
 @pytest.mark.asyncio
+async def test_row_preserves_provider_specific_upstream_transport(recorder: _Recorder) -> None:
+    owner = _owner(recorder, reservation=None)
+    owner.upstream_transport = "grok_cli_http"
+    await owner.finish(status="success")
+    assert recorder.rows[0]["upstream_transport"] == "grok_cli_http"
+
+
+@pytest.mark.asyncio
 async def test_row_falls_back_to_the_proxy_request_id(recorder: _Recorder) -> None:
     owner = _owner(recorder, reservation=None)
     await owner.finish(status="cancelled", error_code="client_disconnected")

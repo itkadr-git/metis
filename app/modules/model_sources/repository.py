@@ -6,6 +6,10 @@ from sqlalchemy import ColumnElement, and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, selectinload
 
+from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+)
 from app.db.models import ModelSource, ModelSourceModel
 
 # JSON endpoints served only by model sources that opt in, with no
@@ -17,6 +21,14 @@ _ENDPOINT_CAPABILITY_COLUMNS: dict[SourceEndpointCapability, InstrumentedAttribu
     "decisions": ModelSource.supports_decisions,
     "systemone": ModelSource.supports_systemone,
 }
+
+
+# Route shapes served through the OpenAI-compatible forwarding machinery. The
+# Grok subscription kind rides the same Responses query: its rows declare
+# Responses support only, so the capability column keeps every other route
+# shape (chat, audio, embeddings, decisions, system one) gated to
+# ``openai_compatible`` sources alone.
+_RESPONSES_SOURCE_KINDS = (MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION)
 
 
 def _enablement_filter(only_disabled: bool) -> ColumnElement[bool]:
@@ -99,7 +111,7 @@ class ModelSourcesRepository:
             select(ModelSource)
             .options(selectinload(ModelSource.models))
             .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
-            .where(ModelSource.kind == "openai_compatible")
+            .where(ModelSource.kind.in_(_RESPONSES_SOURCE_KINDS))
             .where(ModelSource.supports_responses.is_(True))
             .where(ModelSourceModel.model == model)
             .where(_enablement_filter(only_disabled))
@@ -112,6 +124,30 @@ class ModelSourcesRepository:
             if not allowed_source_ids:
                 return None
             stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def find_grok_subscription_claim_for_model(self, model: str) -> ModelSource | None:
+        """Any ``grok_subscription`` source declaring ``model``, whatever its state.
+
+        The refusal guard's ownership probe: it ignores enablement, per-model
+        enablement, streaming and API-key assignment, so routing can tell
+        "no Grok source declares this model" apart from "a Grok source
+        declares it but this request may not use it". Both answers must stay
+        off the subscription accounts, which reject ``grok/<slug>`` models
+        outright; the caller turns the second answer into its specific
+        denial. The query matches the public exact id only -- the same
+        ``ModelSourceModel.model`` equality the selection query uses.
+        """
+        stmt = (
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
+            .where(ModelSource.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION)
+            .where(ModelSourceModel.model == model)
+            .order_by(ModelSource.name, ModelSource.id)
+            .limit(1)
+        )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 

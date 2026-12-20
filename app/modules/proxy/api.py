@@ -164,6 +164,7 @@ from app.core.openai.images import (
     V1ImageUsage,
 )
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
     is_codex_shell_command_model,
@@ -184,6 +185,7 @@ from app.core.openai.parsing import classify_event_type, parse_response_payload
 from app.core.openai.requests import (
     ResponsesCompactRequest,
     ResponsesRequest,
+    extract_input_file_ids,
     normalize_configuration_update_wire_reasoning_efforts_in_payload,
     normalize_tool_choice,
     normalize_tool_type,
@@ -241,6 +243,7 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    grok_source_upstream_model_id,
     source_model_audio_cost_usd,
     source_model_cost_usd,
     source_model_request_overrides,
@@ -253,6 +256,7 @@ from app.modules.model_sources.forwarding import (
     ModelSourceForwardingError,
     SourceJsonResult,
     SourceResponsesCompletion,
+    SourceResponsesStream,
     SourceTimings,
     SourceUsage,
     SourceUsageHolder,
@@ -283,11 +287,17 @@ from app.modules.model_sources.forwarding import (
 from app.modules.model_sources.forwarding import (
     stream_responses as stream_source_responses,
 )
+from app.modules.model_sources.grok_serving import (
+    GROK_SOURCE_UPSTREAM_TRANSPORT,
+    open_grok_source_stream,
+)
 from app.modules.model_sources.projection import strip_source_telemetry
 from app.modules.model_sources.repository import ModelSourcesRepository, SourceEndpointCapability
 from app.modules.model_sources.selection import (
     allowed_source_ids_for_api_key,
     effective_model_for_api_key,
+    find_grok_subscription_claim,
+    grok_owned_model_candidates,
     select_responses_model_source,
 )
 from app.modules.proxy import affinity as proxy_affinity_module
@@ -1314,6 +1324,13 @@ async def responses(
     if prohibit_fast_mode and _is_fast_mode_model_alias(raw_source_model):
         raw_source_model = responses_payload.model
     validate_model_access(api_key, responses_payload.model)
+    grok_surface_denial = await _grok_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if grok_surface_denial is not None:
+        return grok_surface_denial
     try:
         # Terminal compaction and file pins are structural subscription-only
         # constraints. Previous-response ownership is resolved from continuity
@@ -1394,6 +1411,15 @@ async def responses(
             return _logged_error_json_response(request, exc.status_code, exc.payload)
         if disabled_denial is not None:
             return disabled_denial
+        grok_denial = await _grok_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=not backend_non_streaming_requested,
+        )
+        if grok_denial is not None:
+            return grok_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -1559,6 +1585,13 @@ async def v1_responses(
     if prohibit_fast_mode and _is_fast_mode_model_alias(raw_source_model):
         raw_source_model = responses_payload.model
     validate_model_access(api_key, responses_payload.model)
+    grok_surface_denial = await _grok_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if grok_surface_denial is not None:
+        return grok_surface_denial
     try:
         # Share file-pin exclusions with Codex/WebSocket, but do not treat a
         # terminal compaction_trigger as a source-route exclusion: /v1 has no
@@ -1608,6 +1641,15 @@ async def v1_responses(
             return _logged_error_json_response(request, exc.status_code, exc.payload)
         if disabled_denial is not None:
             return disabled_denial
+        grok_denial = await _grok_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=responses_payload.stream is True,
+        )
+        if grok_denial is not None:
+            return grok_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -4935,6 +4977,20 @@ async def _select_responses_model_source_with_continuity(
     consult the disabled-source denial, because a continuity-suppressed turn
     is owned by the subscription transport, which resolves its continuity.
     """
+    if grok_owned_model_candidates(payload.model, raw_model=raw_model):
+        # A Grok-owned model is served statelessly: the surface guard has
+        # already refused every continuity-bearing shape, so the recorded
+        # subscription anchors below can never apply to it, and the plain
+        # selection alone decides.
+        return (
+            await _select_responses_model_source(
+                payload.model,
+                api_key,
+                raw_model=raw_model,
+                require_streaming=require_streaming,
+            ),
+            False,
+        )
     turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
     source_selection = await _select_responses_model_source(
         payload.model,
@@ -5018,6 +5074,10 @@ async def _select_compact_model_source_with_continuity(
     *,
     raw_model: str | None,
 ) -> tuple[tuple[ModelSource, str] | None, bool]:
+    if grok_owned_model_candidates(payload.model, raw_model=raw_model):
+        # Compact is an unsupported surface for the Grok kind; the compact
+        # route answers with the specific refusal after the disabled probe.
+        return None, False
     if _source_probe_is_guaranteed_miss(api_key, payload.model, raw_model=raw_model):
         return None, False
     selection = await _select_responses_model_source(payload.model, api_key, raw_model=raw_model)
@@ -5208,11 +5268,172 @@ async def _disabled_model_source_denial(
     reason = "is disabled" if not source.is_enabled else "has that model disabled"
     error = openai_error(
         "model_source_disabled",
-        f"The model '{matched_model}' is served by an OpenAI-compatible model source that {reason}. "
+        f"The model '{matched_model}' is served by {_source_kind_label(source)} that {reason}. "
         "Enable the source and its model in codex-lb, or request a different model.",
         error_type="upstream_error",
     )
     return _logged_error_json_response(request, 503, error, headers=headers)
+
+
+# -- Grok-owned Responses guard (opt-in public slice) ------------------------
+
+# Fixed refusal codes for a Grok-owned model this proxy cannot serve. The
+# first public slice serves stateless ``stream: true`` Responses from an
+# enabled, assigned ``grok_subscription`` source only, and the subscription
+# accounts must never see a ``grok/<slug>`` id -- every unsupported shape is
+# answered here, before any account selection can pick it up.
+_GROK_STREAMING_REQUIRED_CODE = "model_source_streaming_required"
+_GROK_CONTINUITY_UNSAFE_CODE = "model_source_continuity_unsupported"
+_GROK_NOT_ASSIGNED_CODE = "model_source_not_assigned"
+_GROK_STREAMING_DISABLED_CODE = "model_source_streaming_disabled"
+
+
+def _source_kind_label(source: ModelSource) -> str:
+    """Operator-facing kind label for a source denial; the name stays private."""
+
+    if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        return "a Grok subscription model source"
+    return "an OpenAI-compatible model source"
+
+
+def _grok_streaming_required_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _GROK_STREAMING_REQUIRED_CODE,
+        f"The Grok subscription model '{model}' supports streaming Responses requests only; send \"stream\": true.",
+        error_type="invalid_request_error",
+    )
+
+
+def _grok_continuity_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _GROK_CONTINUITY_UNSAFE_CODE,
+        f"The Grok subscription model '{model}' is served statelessly: previous responses, uploaded file "
+        "references and subscription continuity anchors are not supported. Send the full conversation input "
+        'with "stream": true.',
+        error_type="invalid_request_error",
+    )
+
+
+def _grok_compaction_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "compaction_unsupported",
+        f"The '{model}' model is served by a Grok subscription model source, which does not support remote "
+        "compaction. Compact locally or select a subscription model.",
+        error_type="invalid_request_error",
+    )
+
+
+def _disabled_grok_source_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "model_source_disabled",
+        f"The model '{model}' is served by a Grok subscription model source that is disabled. Enable the "
+        "source and its model in codex-lb, or request a different model.",
+        error_type="upstream_error",
+    )
+
+
+async def _grok_subscription_surface_denial(
+    request: Request,
+    payload: ResponsesRequest,
+    *,
+    raw_model: str | None,
+) -> JSONResponse | None:
+    """Refuse shapes the Grok slice cannot serve, before any account selection.
+
+    A Grok-owned model -- a candidate carrying the reserved ``grok/<slug>``
+    public id space -- is never subscription-servable, so every shape that
+    would pin the turn to a subscription account or that the Grok chat proxy
+    cannot answer (non-streaming, ``previous_response_id``, uploaded file
+    references, a terminal compaction trigger, an opaque continuity
+    turn-state) is answered here with a fixed envelope. A request without a
+    ``grok/``-prefixed candidate returns ``None`` without touching the
+    database, leaving every other model's path unchanged. A malformed
+    compaction trigger keeps the route's own validation answer: the guard
+    steps aside instead of guessing.
+    """
+    candidates = grok_owned_model_candidates(payload.model, raw_model=raw_model)
+    if not candidates:
+        return None
+    named_model = candidates[0]
+    try:
+        compaction_pinned = strip_terminal_compaction_trigger_input(payload, strip_trigger=False) is not None
+    except ClientPayloadError:
+        return None
+    if compaction_pinned:
+        return _logged_error_json_response(request, 400, _grok_compaction_unsupported_error(named_model))
+    if payload.stream is False:
+        return _logged_error_json_response(request, 400, _grok_streaming_required_error(named_model))
+    if payload.previous_response_id is not None:
+        return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(named_model))
+    if extract_input_file_ids(payload.input):
+        return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(named_model))
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None and not proxy_affinity_module._is_synthesized_turn_state(turn_state):
+        # An opaque client turn-state token may pin the turn to a recorded
+        # subscription account; a Grok-owned model has none, so the honest
+        # answer is the refusal rather than an opaque upstream rejection.
+        return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(named_model))
+    return None
+
+
+async def _grok_owned_model_source_denial(
+    request: Request,
+    model: str,
+    api_key: ApiKeyData | None,
+    *,
+    raw_model: str | None = None,
+    require_streaming: bool = True,
+) -> JSONResponse | None:
+    """Refuse a Grok-owned model that no eligible Grok source may serve.
+
+    Called only after the ordinary selection and the disabled-source denial
+    both missed. The ownership probe ignores enablement, streaming and API-key
+    assignment, so the miss has exactly three honest answers: no Grok source
+    declares the model (``404 model_not_found``), one declares it but the API
+    key's source scope excludes it (``403 model_source_not_assigned``), or the
+    declaring source cannot serve this request's shape (``503``). Each answer
+    keeps the request off the subscription accounts, which reject the
+    ``grok/<slug>`` id outright; a request without a ``grok/``-prefixed
+    candidate returns ``None`` without a query.
+    """
+    candidates = grok_owned_model_candidates(model, raw_model=raw_model)
+    if not candidates:
+        return None
+    assigned_source_ids = allowed_source_ids_for_api_key(api_key)
+    for candidate in candidates:
+        claim = await find_grok_subscription_claim(candidate)
+        if claim is None:
+            continue
+        if assigned_source_ids is not None and claim.id not in assigned_source_ids:
+            error = openai_error(
+                _GROK_NOT_ASSIGNED_CODE,
+                f"This API key is not assigned to the model source serving '{candidate}'.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 403, error)
+        model_row = next((entry for entry in claim.models if entry.model == candidate), None)
+        if not claim.is_enabled or model_row is None or not model_row.is_enabled:
+            # The disabled-source denial normally answers first; kept
+            # fail-closed so a concurrent disable can never reach the
+            # subscription accounts.
+            return _logged_error_json_response(request, 503, _disabled_grok_source_error(candidate))
+        if require_streaming and not model_row.supports_streaming:
+            error = openai_error(
+                _GROK_STREAMING_DISABLED_CODE,
+                f"The model '{candidate}' is served by a Grok subscription model source that does not allow "
+                "streaming. Enable streaming for the model in codex-lb, or request a different model.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        # Enabled, assigned and streaming-capable yet unselected: the
+        # selection query lost a race. Fail closed on the source.
+        return _logged_error_json_response(request, 503, _disabled_grok_source_error(candidate))
+    error = openai_error(
+        "model_not_found",
+        f"The model '{candidates[0]}' is not served by any configured Grok subscription model source.",
+        error_type="invalid_request_error",
+    )
+    return _logged_error_json_response(request, 404, error)
 
 
 async def _select_endpoint_model_source(
@@ -5600,6 +5821,11 @@ async def _source_responses_response(
             clock=clock_for(context.service) if context is not None else REAL_CLOCK,
             settle_reservation=_settle_source_reservation,
             release_reservation=_release_reservation,
+            upstream_transport=(
+                GROK_SOURCE_UPSTREAM_TRANSPORT
+                if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                else "openai_compatible_http"
+            ),
         )
         claims.transfer_to(owner)
     except BaseException:
@@ -5698,13 +5924,48 @@ async def _source_responses_response(
 async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[str, JsonValue]) -> None:
     """Open the source stream for ``owner``; assigning ``owner.stream`` is the coroutine's last statement."""
 
-    stream = await stream_source_responses(
-        owner.source,
-        source_payload,
-        scheduler=owner.scheduler,
-        clock=owner.clock,
-    )
+    if owner.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        stream = await _open_grok_owned_source_stream(owner, source_payload)
+    else:
+        stream = await stream_source_responses(
+            owner.source,
+            source_payload,
+            scheduler=owner.scheduler,
+            clock=owner.clock,
+        )
     owner.stream = stream
+
+
+async def _open_grok_owned_source_stream(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesStream:
+    """Open the Grok relay stream for a Grok-owned dispatch.
+
+    The public model governs policy, settlement and the request-log row; the
+    upstream Grok model id from the source's ``upstream_model`` mapping is
+    substituted into this wire copy only, after the route's source payload
+    shaping, so nothing upstream of the relay sees the public id replaced. A
+    source that lost its mapping fails closed before any account is acquired.
+    """
+    upstream_model = grok_source_upstream_model_id(owner.source, owner.model)
+    if upstream_model is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": (
+                        f"The Grok subscription model '{owner.model}' lost its upstream model mapping; "
+                        "set upstream_model on the source model in codex-lb"
+                    ),
+                    "type": "upstream_error",
+                    "code": "invalid_upstream_response",
+                }
+            },
+        )
+    wire_payload = dict(source_payload)
+    wire_payload["model"] = upstream_model
+    return await open_grok_source_stream(wire_payload, scheduler=owner.scheduler, clock=owner.clock)
 
 
 def _shape_source_responses_payload(
@@ -7598,6 +7859,14 @@ async def _compact_responses(
         )
         if disabled_denial is not None:
             return disabled_denial
+    grok_denial = await _grok_owned_model_source_denial(request, payload.model, api_key, raw_model=raw_source_model)
+    if grok_denial is not None:
+        return grok_denial
+    if grok_owned_model_candidates(payload.model, raw_model=raw_source_model):
+        # A live Grok source claims the model, but compact is an unsupported
+        # surface for the kind: refuse instead of spending the subscription
+        # compact flow on it.
+        return _logged_error_json_response(request, 400, _grok_compaction_unsupported_error(payload.model))
     apply_enforced_service_tier_model_fallback(
         payload,
         service_tier_was_enforced=enforcement.service_tier_was_enforced,
