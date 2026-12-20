@@ -92,6 +92,7 @@ from app.db.session import (
     mark_sqlite_shutdown_clean,
 )
 from app.modules.account_providers import api as account_providers_api
+from app.modules.account_providers import copilot_auth as account_providers_copilot_auth
 from app.modules.account_providers import grok_auth as account_providers_grok_auth
 from app.modules.accounts import api as accounts_api
 from app.modules.accounts.deletion import build_account_deletion_scheduler
@@ -1283,6 +1284,13 @@ def create_app() -> FastAPI:
     # preset-admin; per-route gates add admin+write access.
     app.include_router(
         account_providers_grok_auth.router,
+        dependencies=[Depends(accounts_api.require_preset_admin)],
+    )
+    # Copilot device onboarding carries live device-flow secrets and lands
+    # accounts into the provider store, so the router also sits behind
+    # preset-admin; per-route gates add admin+write access.
+    app.include_router(
+        account_providers_copilot_auth.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],
     )
     # Backup export/restore carry credential ciphertext and sensitive

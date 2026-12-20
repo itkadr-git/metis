@@ -1,0 +1,52 @@
+## 1. Workflow
+
+- [x] 1.1 Add `CopilotDeviceFlowStore`: process-local, in-memory, separate
+  from the OpenAI OAuth flow state and the Grok device-flow store; bounded by
+  pending cap, store cap, terminal retention, lazy expiry, and oldest-first
+  pruning; the device code excluded from `repr` and dropped on terminal.
+- [x] 1.2 Add `CopilotDeviceOnboardingService`: fail-fast blank account-key
+  check, one `request_github_device_code` call per start, one
+  `poll_github_device_token` call per poll with RFC 8628 `slow_down` interval
+  widening and retryable transport failures, then the Copilot session
+  exchange as proof of access and persistence through
+  `ProviderAccountOnboardingService` with the durable GitHub token as
+  `access_token`, `refresh_token=None`, and `identity_subject=None` under the
+  operator-supplied account key.
+- [x] 1.3 Confine the Copilot session token to the proof call: never stored
+  on the flow record, the store, a response schema, a log line, or an audit
+  detail; keep only the expiry instant and refresh hint as safe metadata.
+
+## 2. HTTP surface
+
+- [x] 2.1 Add `POST /api/provider-accounts/copilot/auth/start`,
+  `POST /api/provider-accounts/copilot/auth/poll`, and
+  `GET /api/provider-accounts/copilot/auth/status` behind the dashboard
+  session, admin access, write access, and preset admin; map client failures
+  to the safe upstream envelope, unknown flows to `copilot_flow_not_found`,
+  the pending cap to `copilot_flow_limit_reached`, and refusals through the
+  existing mapping.
+- [x] 2.2 Add the request/response schemas: `accountKey` in at start,
+  `flowId` in at poll/status; offer, pending hint, fixed safe terminals, the
+  stored account view with lifecycle facts, and session expiry/refresh
+  metadata out; no credential field on any response schema.
+- [x] 2.3 Write one `copilot_provider_account_onboarded` audit event per
+  completed onboarding with provider/account-key/created/previous-state
+  details only.
+
+## 3. Tests
+
+- [x] 3.1 Integration over the real routes and database with fake
+  GitHub/Copilot clients: start offer without the device code, pending and
+  slow-down interval widening, success persistence (durable token
+  ciphertext, NULL refresh, absent identity subject, operator account key),
+  session metadata on the success answer, proof-failure atomicity, terminal
+  safety and idempotence, retryable transport failure, unknown/blank ids,
+  bounded store (pending cap, lazy expiry, pruning), concurrency sharing one
+  provider exchange, admin/write gates, and leakage assertions over bodies,
+  logs, ciphertext columns, and audit rows.
+
+## 4. Verification
+
+- [x] 4.1 Run the focused integration suite against an isolated throwaway
+  database; ruff check/format; `ty check`.
+- [x] 4.2 Validate the change in OpenSpec strict mode.

@@ -173,6 +173,76 @@ class GrokDeviceStatusResponse(DashboardModel):
     previous_state: ProviderAccountState | None = None
 
 
+class CopilotDeviceStartRequest(DashboardModel):
+    """One operator Copilot device-onboarding start request.
+
+    The operator supplies the stable opaque account key the account will be
+    stored under; no request field names an identity subject. The account key
+    is never a credential and is never derived from anything the flow sees.
+    """
+
+    account_key: str = Field(min_length=1, max_length=512)
+
+    @field_validator("account_key")
+    @classmethod
+    def _account_key_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("account key must not be blank")
+        return value
+
+
+class CopilotDeviceStartResponse(DashboardModel):
+    """The offer of one started Copilot device flow.
+
+    Carries the operator-facing RFC 8628 facts only: where to authorize, the
+    code to enter, how fast the dashboard may poll and how long the offer
+    lives. The opaque flow id addresses subsequent polls; the device code
+    stays server-side and appears on no response.
+    """
+
+    flow_id: str
+    verification_url: str
+    user_code: str
+    interval_seconds: int
+    expires_in_seconds: int
+
+
+class CopilotDevicePollRequest(DashboardModel):
+    """One poll/status request for a started Copilot device flow."""
+
+    flow_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("flow_id")
+    @classmethod
+    def _flow_id_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("flow id must not be blank")
+        return value
+
+
+class CopilotDeviceStatusResponse(DashboardModel):
+    """Outcome of one Copilot device-flow poll.
+
+    While pending, only the poll-interval hint, the remaining lifetime and a
+    fixed safe transport hint are reported. Terminal `expired`, `denied` and
+    `error` carry a fixed safe message. On success the onboarded account's
+    identity and lifecycle view is returned -- never the durable GitHub
+    token, the device code, or provider response text. The Copilot session
+    token itself has no field on this model; only its safe metadata (the
+    expiry instant and the refresh hint) is rendered.
+    """
+
+    status: Literal["pending", "success", "expired", "denied", "error"]
+    error_message: str | None = None
+    interval_seconds: int | None = None
+    expires_in_seconds: int | None = None
+    account: ProviderAccountView | None = None
+    created: bool | None = None
+    previous_state: ProviderAccountState | None = None
+    session_expires_at: datetime | None = None
+    session_refresh_in_seconds: int | None = None
+
+
 class ProviderAccountPromoCompleteRequest(DashboardModel):
     """One operator promo-completion request for a single Antigravity account.
 
