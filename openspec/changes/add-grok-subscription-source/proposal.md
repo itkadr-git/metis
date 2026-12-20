@@ -62,20 +62,40 @@ against a stable, tested surface.
   relay, virtual clock/scheduler) plus regression tests in
   `tests/unit/test_grok.py`.
 
-Not in this change: routing, selection or account persistence; any public
-API, dashboard or production wiring that constructs the adapter; a
-`ModelSource` kind or activation path. The adapter is inert until a later
-change wires it.
+- **Operator-configurable source kind** (second increment): the
+  model-source create/update service and schemas accept
+  `kind: "grok_subscription"` with fail-closed validation -- the fixed public
+  endpoint `https://cli-chat-proxy.grok.com/v1`, no source API key (Grok
+  credentials live in provider accounts), Responses streaming only (kind
+  defaults on create, explicit contradictions rejected), public exact model
+  ids `grok/<slug>` with a mandatory `upstream_model` mapping in
+  `raw_metadata_json`, an immutable kind, and unknown kinds rejected. The
+  `openai_compatible` default behavior is unchanged for payloads that omit
+  `kind`.
+- **Narrow inert catalog helper**: `grok_source_models_to_upstream_models`
+  and `grok_source_upstream_model_id` map enabled Grok source models through
+  the existing `_to_upstream_model` invariants (override stripping, codex-lb
+  provider) without touching `source_models_to_upstream_models`. The helper
+  is unwired from any route.
+
+Not in this change: routing, selection or request forwarding for the kind --
+selection, the repository queries and the proxy stay gated on
+`openai_compatible`, so an enabled Grok source persists but is never routed;
+any dashboard/frontend surface for the kind; automatic source creation during
+provider onboarding.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `grok-model-source`: the Grok subscription model-source adapter surface --
-  the eager-open contract, the canonical frame and type-agreement rules, the
-  usage-holder observations, the overall deadline, truncation/cancellation
-  semantics, close idempotency, and the credential-safe pre-stream error
-  mapping.
+- `grok-model-source`: the Grok subscription model-source surface -- the
+  adapter contract (eager open, canonical frames and type agreement, usage
+  holder, overall deadline, truncation/cancellation, close idempotency,
+  credential-safe pre-stream errors) plus the operator-configurable
+  `grok_subscription` source kind: the fixed-endpoint, no-API-key,
+  Responses-only config contract with public `grok/<slug>` ids and the
+  mandatory `upstream_model` mapping, the inert catalog helper, and the
+  selection/routing inactivity that keeps the kind config-only.
 
 ### Modified Capabilities
 
@@ -87,9 +107,16 @@ change wires it.
 
 - Code: `app/modules/model_sources/grok.py` (new),
   `app/core/clients/grok.py` (terminal recognition only),
-  `app/modules/model_sources/forwarding.py` (`TimeoutPhase` gains `total`).
+  `app/modules/model_sources/forwarding.py` (`TimeoutPhase` gains `total`),
+  `app/core/openai/model_registry.py` (third source kind constant),
+  `app/modules/model_sources/schemas.py`, `service.py` (kind-aware
+  create/update validation), `catalog.py` (Grok helper constants and
+  mapping).
 - Tests: `tests/unit/test_model_sources_grok.py` (new),
-  `tests/unit/test_grok.py` (terminal regression).
+  `tests/unit/test_grok.py` (terminal regression),
+  `tests/unit/test_model_sources_service.py`,
+  `tests/unit/test_model_sources_catalog.py`,
+  `tests/integration/test_model_source_grok_config.py` (new).
 - OpenSpec: `openspec/changes/add-grok-subscription-source/` (new).
 - No schema migration, no `CODEX_LB_*` settings, no routing or public-API
   wiring, no dashboard surface.

@@ -4,11 +4,16 @@ import json
 
 import pytest
 
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
+from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+)
 from app.core.types import JsonValue
 from app.db.models import ModelSource, ModelSourceModel
 from app.modules.model_sources.catalog import (
     DEFAULT_SOURCE_CONTEXT_WINDOW,
+    grok_source_models_to_upstream_models,
+    grok_source_upstream_model_id,
     source_model_audio_cost_usd,
     source_model_reasoning_levels,
     source_model_request_overrides,
@@ -474,3 +479,92 @@ def test_declared_summaries_imply_the_chat_path_reasoning_opt_in() -> None:
     /v1/models, so declaring it alone must not leave the chat path stripping."""
     summaries_only = _reasoning_source(json.dumps({"supports_reasoning": True, "supports_reasoning_summaries": True}))
     assert source_model_supports_reasoning(summaries_only, "reasoning-model") is True
+
+
+def _grok_source(
+    *,
+    is_enabled: bool = True,
+    model_enabled: bool = True,
+    raw_metadata_json: str | None = None,
+    model: str = "grok/grok-code-fast-1",
+) -> ModelSource:
+    return ModelSource(
+        id="src_grok",
+        name="Grok subscription",
+        kind=MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+        base_url="https://cli-chat-proxy.grok.com/v1",
+        is_enabled=is_enabled,
+        supports_chat_completions=False,
+        supports_responses=True,
+        models=[
+            ModelSourceModel(
+                model=model,
+                display_name="Grok Code Fast",
+                supports_streaming=True,
+                raw_metadata_json=(
+                    raw_metadata_json if raw_metadata_json is not None else '{"upstream_model": "grok-code-fast-1"}'
+                ),
+                is_enabled=model_enabled,
+            )
+        ],
+    )
+
+
+def test_grok_source_models_to_upstream_models_maps_public_ids() -> None:
+    models = grok_source_models_to_upstream_models([_grok_source()])
+
+    assert len(models) == 1
+    model = models[0]
+    assert model.slug == "grok/grok-code-fast-1"
+    assert model.source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+    assert model.source_id == "src_grok"
+    assert model.raw["upstream_model"] == "grok-code-fast-1"
+    assert model.raw["supports_streaming"] is True
+
+
+def test_grok_source_models_to_upstream_models_strips_request_overrides() -> None:
+    source = _grok_source(
+        raw_metadata_json=json.dumps(
+            {
+                "upstream_model": "grok-code-fast-1",
+                "source_request_overrides": {"options": {"reasoning_effort": "high"}},
+            }
+        )
+    )
+
+    models = grok_source_models_to_upstream_models([source])
+
+    assert len(models) == 1
+    assert "source_request_overrides" not in models[0].raw
+    assert models[0].raw["upstream_model"] == "grok-code-fast-1"
+
+
+def test_grok_source_models_to_upstream_models_skips_disabled() -> None:
+    disabled_source = _grok_source(is_enabled=False)
+    source_with_disabled_model = _grok_source(model_enabled=False)
+
+    assert grok_source_models_to_upstream_models([disabled_source]) == []
+    assert grok_source_models_to_upstream_models([source_with_disabled_model]) == []
+
+
+def test_openai_catalog_projection_excludes_grok_sources() -> None:
+    assert source_models_to_upstream_models([_grok_source()]) == []
+
+
+def test_grok_source_upstream_model_id_maps_the_public_id() -> None:
+    source = _grok_source()
+
+    assert grok_source_upstream_model_id(source, "grok/grok-code-fast-1") == "grok-code-fast-1"
+
+
+def test_grok_source_upstream_model_id_fails_closed_without_mapping() -> None:
+    unmapped = _grok_source(raw_metadata_json="{}")
+    blank = _grok_source(raw_metadata_json='{"upstream_model": "  "}')
+    non_string = _grok_source(raw_metadata_json='{"upstream_model": 4}')
+    disabled_model = _grok_source(model_enabled=False)
+
+    assert grok_source_upstream_model_id(unmapped, "grok/grok-code-fast-1") is None
+    assert grok_source_upstream_model_id(blank, "grok/grok-code-fast-1") is None
+    assert grok_source_upstream_model_id(non_string, "grok/grok-code-fast-1") is None
+    assert grok_source_upstream_model_id(disabled_model, "grok/grok-code-fast-1") is None
+    assert grok_source_upstream_model_id(_grok_source(), "grok/grok-4") is None

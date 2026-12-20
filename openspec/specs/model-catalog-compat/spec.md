@@ -1458,3 +1458,29 @@ of client capability metadata and MUST NOT imply support for additional tools.
 - **GIVEN** an eligible source model declares an empty instruction string
 - **WHEN** a client requests its Codex catalog entry
 - **THEN** the entry contains the empty string without substituting bundled instructions
+
+### Requirement: Grok subscription source models stay out of the OpenAI-compatible catalog projection
+
+The OpenAI-compatible source catalog projection MUST keep including only
+`openai_compatible` sources, so an enabled `grok_subscription` source MUST NOT
+be listed by `GET /api/models`, `GET /v1/models`, or
+`GET /backend-api/codex/models` through that projection. The narrow Grok
+helper builds entries only from enabled `grok_subscription` source models --
+the public exact `grok/<slug>` id as the entry slug, the `upstream_model`
+mapping retained in raw metadata, `source_request_overrides` stripped -- and
+stays unwired from catalog routes while Grok routing is unactivated.
+
+#### Scenario: An enabled Grok source is not listed
+
+- **GIVEN** an enabled `grok_subscription` source exposing
+  `grok/grok-code-fast-1` with Responses support
+- **WHEN** a client calls `GET /api/models`
+- **THEN** the response does not include `grok/grok-code-fast-1`
+
+#### Scenario: The Grok helper strips operator-side override config
+
+- **GIVEN** an enabled `grok_subscription` source model whose raw metadata
+  carries `source_request_overrides` and `upstream_model`
+- **WHEN** the Grok catalog helper builds the entry
+- **THEN** the entry slug is the public exact id, raw metadata retains
+  `upstream_model`, and `source_request_overrides` is absent

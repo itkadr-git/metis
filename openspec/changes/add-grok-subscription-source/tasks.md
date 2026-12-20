@@ -52,3 +52,49 @@
 - [x] 4.3 `npx --yes @fission-ai/openspec@1.16.0 validate --type change
   --strict --no-interactive -- add-grok-subscription-source` and
   `validate --specs` stay green.
+
+## 5. Operator-configurable `grok_subscription` kind
+
+- [x] 5.1 Add `MODEL_SOURCE_KIND_GROK_SUBSCRIPTION` next to the existing
+  source-kind constants and accept `kind` on the model-source create (default
+  `openai_compatible`, unchanged) and update (immutable, must equal the
+  stored kind) contracts.
+- [x] 5.2 Add the fail-closed service validation: fixed public endpoint
+  (`GROK_SUBSCRIPTION_SOURCE_BASE_URL`), no source API key stored, kind
+  capability defaults on create (Responses enabled, chat/audio/embeddings/
+  decisions/systemone disabled) with explicit contradictions rejected on
+  create and update, public exact `grok/<slug>` model ids, and a mandatory
+  non-empty `upstream_model` string in `raw_metadata_json`; unknown kinds are
+  rejected.
+- [x] 5.3 Add the narrow inert catalog helpers
+  `grok_source_models_to_upstream_models` and `grok_source_upstream_model_id`
+  (public-id slugs, `upstream_model` mapping, `source_request_overrides`
+  stripped, existing OpenAI-compatible projection untouched).
+
+## 6. Tests
+
+- [x] 6.1 Unit service tests: valid Grok create/update (kind, fixed endpoint,
+  no stored key, capability defaults and contradictions, model ids and
+  mapping), kind immutability, unknown kinds, and the OpenAI-compatible
+  default regression.
+- [x] 6.2 Unit catalog tests: helper mapping for enabled Grok sources,
+  override stripping, disabled-source/model skips, `upstream_model` fail
+  closed, and the existing projection ignoring Grok sources.
+- [x] 6.3 Integration API tests (`tests/integration/
+  test_model_source_grok_config.py`): real create/update/list through
+  `/api/model-sources`, the rejection matrix (kind, endpoint, key,
+  capabilities, ids, mapping), the OpenAI-compatible default regression, and
+  Grok models staying out of the dashboard model list.
+
+## 7. Verification
+
+- [x] 7.1 `uv run pytest tests/unit/test_model_sources_service.py
+  tests/unit/test_model_sources_catalog.py
+  tests/integration/test_model_source_grok_config.py
+  tests/unit/test_model_sources_grok.py` on an isolated SQLite database.
+- [x] 7.2 `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty
+  check` -- green on every touched file; the remaining whole-tree
+  diagnostics come from concurrent in-flight files outside this change.
+- [x] 7.3 `npx --yes @fission-ai/openspec@1.16.0 validate --type change
+  --strict --no-interactive -- add-grok-subscription-source` and
+  `validate --specs` stay green.

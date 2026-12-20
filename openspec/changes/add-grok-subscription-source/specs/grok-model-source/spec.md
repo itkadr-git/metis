@@ -173,3 +173,163 @@ release the relay even when the body was never iterated.
 - **GIVEN** one frame consumed from the body
 - **WHEN** the stream is closed
 - **THEN** the relay is finalized and no further events are pulled
+
+## ADDED Requirements
+
+### Requirement: Operators create a grok_subscription source against the fixed public endpoint
+
+The model-source create contract SHALL accept `kind: "grok_subscription"`. A
+Grok subscription source MUST use the fixed public endpoint
+`https://cli-chat-proxy.grok.com/v1` and MUST NOT require or store a source
+API key -- Grok credentials live in provider accounts. A create payload that
+names another endpoint or carries an API key MUST be rejected with a
+model-source validation error. The default `openai_compatible` behavior MUST
+remain unchanged for payloads that omit `kind`.
+
+#### Scenario: A valid Grok source is created and persisted
+
+- **GIVEN** a create payload with kind `grok_subscription`, the fixed public
+  endpoint, Responses enabled, and one `grok/<slug>` model carrying
+  `upstream_model`
+- **WHEN** the operator creates the source
+- **THEN** the stored source and the API response report kind
+  `grok_subscription`, the fixed endpoint, no stored API key, Responses
+  enabled, and every other route-shape capability disabled
+
+#### Scenario: Another endpoint or an API key is rejected
+
+- **GIVEN** a create payload with kind `grok_subscription` whose endpoint is
+  not the fixed public endpoint, or which carries a source API key
+- **WHEN** the operator creates the source
+- **THEN** the request fails with a model-source validation error and no
+  source is stored
+
+#### Scenario: The OpenAI-compatible default is unchanged
+
+- **GIVEN** a create payload without `kind`
+- **WHEN** the operator creates the source
+- **THEN** the source is created with kind `openai_compatible` and the same
+  fields, defaults and validation as before this kind existed
+
+### Requirement: Grok subscription sources support Responses streaming only
+
+A `grok_subscription` source MUST support Responses and MUST NOT support chat
+completions, audio transcriptions, embeddings, decisions, or system one. On
+create, omitted capability fields MUST take the kind defaults (Responses
+enabled, everything else disabled) instead of the OpenAI-compatible schema
+defaults, and an explicitly contradictory value MUST be rejected. On update,
+a payload that would break the invariant MUST be rejected.
+
+#### Scenario: Omitted capabilities take the kind defaults
+
+- **GIVEN** a create payload with kind `grok_subscription` that omits the
+  capability flags
+- **WHEN** the source is created
+- **THEN** it supports Responses and does not support chat completions, audio
+  transcriptions, embeddings, decisions, or system one
+
+#### Scenario: A contradictory capability is rejected on create and update
+
+- **GIVEN** a payload that sets chat completions, audio transcriptions,
+  embeddings, decisions, or system one to true, or disables Responses
+- **WHEN** the operator creates or updates a `grok_subscription` source with
+  it
+- **THEN** the request fails with a model-source validation error
+
+### Requirement: Grok subscription models use public grok/<slug> ids with a mandatory upstream mapping
+
+Every model of a `grok_subscription` source MUST store the public exact id
+`grok/<slug>` -- one slash, an alphanumeric slug that neither starts nor ends
+with a separator -- and its `raw_metadata_json` MUST carry a non-empty string
+`upstream_model` naming the upstream Grok model id the public id maps to. A
+foreign id, a malformed slug, or a missing, blank, or non-string mapping MUST
+be rejected on create and update.
+
+#### Scenario: A valid model row is stored with its mapping
+
+- **GIVEN** a model `grok/grok-code-fast-1` whose raw metadata sets
+  `"upstream_model": "grok-code-fast-1"`
+- **WHEN** the operator creates or updates the source
+- **THEN** the stored row keeps the public exact id and the canonical JSON
+  mapping, and the Grok catalog helper reads the same key
+
+#### Scenario: A foreign id or missing mapping is rejected
+
+- **GIVEN** a model id without the `grok/` prefix (or with a malformed slug),
+  or raw metadata without a usable `upstream_model` string
+- **WHEN** the operator creates or updates a `grok_subscription` source with
+  it
+- **THEN** the request fails with a model-source validation error
+
+### Requirement: The source kind is immutable after creation
+
+The update contract MUST reject an explicit `kind` that differs from the
+stored kind -- in either direction -- and an omitted `kind` MUST leave the
+stored kind untouched. A kind conversion is never coerced: an operator
+creates a new source instead.
+
+#### Scenario: A kind change is rejected
+
+- **GIVEN** a stored source of either kind
+- **WHEN** the operator updates it with a different explicit `kind`
+- **THEN** the request fails with a model-source validation error and the
+  stored kind is unchanged
+
+### Requirement: Unknown kinds fail closed
+
+The create contract MUST accept exactly the configured kinds
+(`openai_compatible`, `grok_subscription`) and MUST reject any other value
+with a model-source validation error.
+
+#### Scenario: An unknown kind is rejected
+
+- **WHEN** the operator creates a source with an unconfigured kind
+- **THEN** the request fails with a model-source validation error
+
+### Requirement: Grok subscription sources stay outside selection and routing
+
+This change is configuration only: request selection and routing MUST keep
+treating only `openai_compatible` sources as routable, and the model lists
+that selection consults MUST NOT include `grok_subscription` entries. An
+enabled Grok source persists but is never selected, and no request is routed
+to it.
+
+#### Scenario: An enabled Grok source is never selected
+
+- **GIVEN** an enabled `grok_subscription` source declaring Responses support
+  for `grok/<slug>`
+- **WHEN** a client requests that model through a model-source selection path
+- **THEN** no Grok source is selected and the request is not routed to it
+
+#### Scenario: Grok models stay out of the selection-visible model list
+
+- **WHEN** the dashboard model list is built from enabled model sources
+- **THEN** it contains no `grok/<slug>` entries from the Grok source
+
+### Requirement: The Grok catalog helper maps public ids to upstream models
+
+The narrow Grok catalog helper SHALL build catalog entries only from enabled
+`grok_subscription` source models, SHALL use the public exact `grok/<slug>`
+id as the entry slug, SHALL retain the `upstream_model` mapping in the raw
+metadata, and SHALL strip `source_request_overrides` from the client-visible
+raw metadata while reusing the OpenAI-compatible entry invariants.
+
+#### Scenario: The helper maps an enabled Grok source model
+
+- **GIVEN** an enabled `grok_subscription` source model whose raw metadata
+  carries `upstream_model` and `source_request_overrides`
+- **WHEN** the Grok catalog helper builds the entry
+- **THEN** the entry slug is the public exact id, raw metadata retains
+  `upstream_model`, and `source_request_overrides` is absent
+
+### Requirement: The OpenAI-compatible catalog projection stays untouched
+
+`source_models_to_upstream_models` MUST keep projecting only
+`openai_compatible` sources, and the Grok helper MUST stay unwired from
+catalog routes while routing is unactivated.
+
+#### Scenario: The OpenAI-compatible projection ignores Grok sources
+
+- **GIVEN** an enabled `grok_subscription` source
+- **WHEN** the existing OpenAI-compatible catalog projection runs
+- **THEN** it produces no entries for the Grok source

@@ -201,3 +201,26 @@ retirement evidence.
 
 - **WHEN** same-scope durable rows record the token and only one has a live owner
 - **THEN** the bridge preserves the live owner even if the retired row is newer
+
+### Requirement: Grok subscription sources stay outside request selection
+
+The model-source selection paths and the repository queries behind them MUST
+keep matching only `openai_compatible` sources. A persisted
+`grok_subscription` source is operator configuration only: an enabled Grok
+source MUST NOT be selected for any request and MUST NOT appear in the model
+lists that selection consults, until a later change activates Grok routing.
+
+#### Scenario: An enabled Grok source is never selected
+
+- **GIVEN** an enabled `grok_subscription` source declaring Responses support
+  for `grok/grok-code-fast-1`
+- **WHEN** a client requests that model through a model-source selection path
+- **THEN** no Grok source is selected and the request is not routed to it
+
+#### Scenario: Grok models stay out of selection-visible model lists
+
+- **GIVEN** an enabled `grok_subscription` source exposing
+  `grok/grok-code-fast-1`
+- **WHEN** the model lists that selection consults are built from enabled
+  model sources
+- **THEN** they contain no `grok/<slug>` entries from the Grok source

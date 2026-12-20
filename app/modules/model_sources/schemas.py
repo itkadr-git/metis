@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pydantic import Field
 
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
 from app.modules.shared.schemas import DashboardModel
 
 
@@ -32,6 +33,10 @@ class ModelSourceModelResponse(ModelSourceModelInput):
 
 class ModelSourceCreateRequest(DashboardModel):
     name: str = Field(min_length=1, max_length=128)
+    # Defaults to the existing OpenAI-compatible endpoint source; the only
+    # other operator-configurable kind is ``grok_subscription`` (validated
+    # fail-closed in the service). Unknown kinds are rejected, never guessed.
+    kind: str = MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
     base_url: str = Field(min_length=1, max_length=2048)
     api_key: str | None = Field(default=None, min_length=1)
     supports_chat_completions: bool = True
@@ -47,6 +52,9 @@ class ModelSourceCreateRequest(DashboardModel):
 
 class ModelSourceUpdateRequest(DashboardModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    # ``None`` (omitted) leaves the stored kind untouched; the service rejects
+    # any explicit kind that differs from the stored one (kind is immutable).
+    kind: str | None = None
     base_url: str | None = Field(default=None, min_length=1, max_length=2048)
     api_key: str | None = Field(default=None, min_length=1)
     is_enabled: bool | None = None

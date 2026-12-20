@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from typing import Final
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     ReasoningLevel,
     UpstreamModel,
@@ -12,6 +14,13 @@ from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
+
+# Public exact id prefix of a ``grok_subscription`` source model: model rows
+# store ``grok/<slug>`` as the client-visible id, and the upstream Grok model
+# id it maps to lives under ``upstream_model`` in ``raw_metadata_json``
+# (mandatory, enforced by the model-source create/update validation).
+GROK_MODEL_ID_PREFIX: Final[str] = "grok/"
+GROK_UPSTREAM_MODEL_METADATA_KEY: Final[str] = "upstream_model"
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
 # validation normalizes it, but accept both here so operator opt-in covers
@@ -319,3 +328,45 @@ def source_model_supports_vision(source: ModelSource, model: str) -> bool:
 
     entry = _enabled_source_model(source, model)
     return entry is not None and bool(entry.supports_vision)
+
+
+def grok_source_models_to_upstream_models(sources: list[ModelSource]) -> list[UpstreamModel]:
+    """Codex-parseable catalog entries for enabled ``grok_subscription`` source models.
+
+    The narrow Grok counterpart of :func:`source_models_to_upstream_models`,
+    built through the same ``_to_upstream_model`` invariants: conservative
+    client-capability defaults, ``source_request_overrides`` stripped from the
+    client-visible raw metadata, and ``model_provider`` pinned to
+    ``codex-lb``. Model rows of this kind store the public exact id
+    ``grok/<slug>`` (the entry ``slug``) and the upstream mapping under
+    ``upstream_model``. Not wired into any catalog route yet: request
+    selection for the kind stays unactivated, so the OpenAI-compatible
+    catalog projection is untouched.
+    """
+    models: list[UpstreamModel] = []
+    for source in sources:
+        if not source.is_enabled:
+            continue
+        if source.kind != MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+            continue
+        for source_model in source.models:
+            if not source_model.is_enabled:
+                continue
+            models.append(_to_upstream_model(source, source_model))
+    return models
+
+
+def grok_source_upstream_model_id(source: ModelSource, model: str) -> str | None:
+    """The upstream Grok model id a public ``grok/<slug>`` source model maps to.
+
+    Reads ``upstream_model`` from the enabled model row's raw metadata. The
+    create/update validation makes the key mandatory, but a row without a
+    usable string value maps to ``None`` so callers fail closed.
+    """
+    entry = _enabled_source_model(source, model)
+    if entry is None:
+        return None
+    value = _raw_metadata(entry).get(GROK_UPSTREAM_MODEL_METADATA_KEY)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value

@@ -86,3 +86,56 @@ are fixed in `app/core/clients/grok.py` with regression tests proving the old
 behavior wrong first: the payload fallback (typeless `{"error": {...}}`
 included, matching `classify_event_type`) and the stop-at-first-terminal
 return.
+
+## Decisions (increment 2: the operator-configurable kind)
+
+### One validated kind branch in the existing service; the default stays untouched
+
+`ModelSourceCreateRequest` gains `kind` defaulting to `openai_compatible`, and
+`ModelSourceUpdateRequest` gains an optional `kind` that must equal the stored
+one. The create path branches once: the OpenAI-compatible branch keeps the
+exact pre-existing row construction and validation, the `grok_subscription`
+branch runs the fail-closed contract, and every other value is rejected.
+Payloads that omit `kind` therefore behave byte-identically to before.
+
+### Kind defaults, not silent coercion or silent acceptance
+
+The shared schema defaults `supports_chat_completions` to true -- right for
+the OpenAI-compatible kind, wrong for Grok. On create, omitted capability
+fields take the `grok_subscription` kind defaults (Responses enabled, all
+other route shapes disabled); an explicitly contradictory value is rejected
+rather than coerced. On update, only explicitly set fields are validated, so
+omitted fields leave the stored invariant untouched.
+
+### The fixed endpoint and no source API key are structural, not conventions
+
+The Grok subscription free-usage quota lives on the CLI chat-proxy host, and
+Grok credentials live in provider accounts, so the create contract pins the
+endpoint to the relay client's own `GROK_CLI_CHAT_PROXY_BASE_URL` (one source
+of truth, re-exported as `GROK_SUBSCRIPTION_SOURCE_BASE_URL`) and rejects any
+`api_key` field: there is nothing to encrypt or store.
+
+### The public id and the upstream mapping are one convention, introduced here
+
+Model rows store the client-visible exact id `grok/<slug>` (one slash,
+alphanumeric slug, no leading/trailing separator) and map it to the upstream
+Grok model id under the `upstream_model` key in `raw_metadata_json`. The
+validation makes the key mandatory; the catalog helper reads the same key and
+fails closed (returns `None`) on a row that lost it. No prior convention
+existed, so this change defines it in the delta spec.
+
+### The catalog helper reuses the existing projection invariants
+
+`grok_source_models_to_upstream_models` gates on the kind and delegates to
+`_to_upstream_model`, so the conservative client-capability defaults, the
+`source_request_overrides` strip and the `codex-lb` provider pin hold for
+Grok entries too. `source_models_to_upstream_models` keeps its
+`openai_compatible` gate -- the existing catalog is untouched -- and the
+helper is wired into no route while routing is unactivated.
+
+### Selection and routing stay gated on openai_compatible
+
+No repository, selection or proxy change: their existing kind filters are what
+keep a persisted, enabled Grok source unrouted. The delta codifies that
+inactivity as a requirement so a later activation change must relax it
+deliberately.
