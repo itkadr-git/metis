@@ -26,3 +26,11 @@
 - [x] 4.6 Verify confirmed deletion of the selected direct sign-in account.
 - [x] 4.7 Open the existing autologin console from the Accounts add-account chooser and remove its separate navigation entry.
 - [x] 4.8 Verify the chooser path, legacy URL redirect, dialog scrolling, and account-list refresh after closing.
+
+## 5. Internal Metis backend
+
+- [x] 5.1 Port batch parsing and TOTP without connector or filesystem globals.
+- [x] 5.2 Add the isolated registry, encrypted credentials, non-secret state, and durable queue below the Metis data directory.
+- [x] 5.3 Import completed OAuth payloads through the existing Accounts service and retain retryable non-secret onboarding markers.
+- [ ] 5.4 Serve the existing API contract through the internal backend, then port browser lifecycle and SMS controls.
+- [ ] 5.5 Rehearse existing-state migration and prove a real new account enters only the current Metis database.

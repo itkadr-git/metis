@@ -4,7 +4,7 @@ Operators need to import batches with different separators and control the exist
 
 ## What Changes
 
-- Add an authenticated server-side adapter for the existing chatgpt-pool autologin API.
+- Add an authenticated server-side adapter for the existing chatgpt-pool autologin API, then replace it with an internal Metis backend that owns the isolated registry, encrypted sign-in credentials, durable queue, browser workers, SMS state, and direct account onboarding.
 - Add a lazy-loaded automatic sign-in console to the Accounts add-account chooser with batch import, queue/account state, browser screenshot, phone/SMS, cancellation, and retry controls. Redirect the legacy `/autologin` URL to this console without a separate navigation entry.
 - Allow operators to choose record, email/password, and password/TOTP separators per batch.
 - Allow an imported batch to explicitly retain browser profiles; the default remains temporary-profile cleanup after success.

@@ -1,5 +1,37 @@
 ## ADDED Requirements
 
+### Requirement: Internal Metis ownership
+
+Metis SHALL provide an internal autologin backend with the existing `/api/autologin` contract. Its registry, queue, browser profiles, and SMS state SHALL reside below the Metis data directory and SHALL be independent of the legacy pool. Passwords, TOTP secrets, phone numbers, SMS codes, and OAuth tokens SHALL be encrypted with the existing Metis encryption key or passed only as transient worker input; API responses and logs SHALL contain only non-secret state.
+
+#### Scenario: Internal batch import
+
+- **WHEN** an authorized operator imports a batch into the internal backend
+- **THEN** Metis creates or updates its own isolated autologin records and durable queue
+- **AND** no request is made to the legacy connector
+
+#### Scenario: Stored sign-in credentials
+
+- **WHEN** the internal backend persists email, password, and TOTP data
+- **THEN** the credential payload is encrypted with the existing Metis key
+- **AND** credential files are accessible only to the Metis runtime user
+
+### Requirement: Direct account onboarding
+
+After automatic sign-in, the internal backend SHALL pass the resulting auth.json payload directly to the existing Accounts service. It SHALL preserve workspace identity, encrypted token storage, account status rules, and duplicate-slot behavior. Retrying onboarding for an existing identity SHALL update that identity without creating a duplicate account.
+
+#### Scenario: OAuth result enters the current Metis database
+
+- **WHEN** a browser worker obtains a completed auth.json payload
+- **THEN** the internal backend imports it through the Accounts service in the current Metis database
+- **AND** the resulting account ID is stored as a non-secret onboarding marker
+
+#### Scenario: Onboarding failure remains retryable
+
+- **WHEN** the Accounts service rejects or cannot persist an OAuth result
+- **THEN** the autologin record retains a failed onboarding marker without token contents
+- **AND** the legacy pool is not called or modified
+
 ### Requirement: Server-side connector authentication
 
 The autologin dashboard API SHALL authenticate the existing admin dashboard session and require write access for every mutation. The connector bearer token SHALL be read from server-only configuration or a server-only token file and SHALL NOT be returned to the browser, written to logs, or included in upstream error messages. An unconfigured adapter SHALL return an explicit service-unavailable response without attempting a network request.

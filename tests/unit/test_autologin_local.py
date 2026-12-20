@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import json
+import stat
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock
+
+import pytest
+from cryptography.fernet import Fernet
+
+from app.core.crypto import TokenEncryptor
+from app.modules.accounts.service import AccountsService
+from app.modules.autologin.local.importer import LocalAutologinImporter
+from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
+from app.modules.autologin.local.store import LocalAutologinStore
+
+pytestmark = pytest.mark.unit
+
+_SECRET = "JBSWY3DPEHPK3PXP"
+_PASSWORD = "test-password-not-a-real-credential"
+
+
+@pytest.fixture
+def store(tmp_path):
+    return LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+
+
+def test_credentials_are_encrypted_and_registry_ids_are_not_reused(store) -> None:
+    first = store.create_account("first@example.org")
+    store.save_credentials(first, email="first@example.org", password=_PASSWORD, totp_secret=_SECRET)
+
+    credential_path = store.root / "credentials" / f"acc{first}.enc"
+    encrypted = credential_path.read_bytes()
+    assert _PASSWORD.encode() not in encrypted
+    assert _SECRET.encode() not in encrypted
+    assert b"first@example.org" not in encrypted
+    assert stat.S_IMODE(credential_path.stat().st_mode) == 0o600
+    assert store.load_credentials(first)["password"] == _PASSWORD
+
+    store.purge(first)
+    second = store.create_account("second@example.org")
+    assert second == first + 1
+    assert store.load_credentials(first) == {}
+
+
+def test_state_queue_and_profiles_survive_a_new_store_instance(store) -> None:
+    first = store.create_account("first@example.org")
+    second = store.create_account("second@example.org")
+    store.save_state(first, state="need_phone", step="phone", failures=1)
+    assert store.enqueue(first, now=100) == 1
+    assert store.enqueue(second, now=101) == 2
+    assert store.enqueue(first, now=102) == 1
+    store.keep_profile(second)
+
+    restored = LocalAutologinStore(store.root, store._encryptor)
+    updated = restored.load_state(first)["updated"]
+    assert restored.load_state(first)["step"] == "phone"
+    assert restored.is_active(first, now=updated)
+    assert not restored.is_active(first, now=updated + 181)
+    assert restored.queue_position(second) == (2, 2)
+    assert restored.queue_items()[1]["added"] == 101
+    assert restored.browser_dir(second) == restored.root / "browser" / f"acc{second}"
+    assert (restored.browser_dir(second) / "profile").is_dir()
+    assert (restored.browser_dir(second) / ".keep-profile").is_file()
+
+    restored.remove_from_queue(first)
+    assert restored.queue_position(first) is None
+    assert restored.queue_position(second) == (1, 1)
+    restored.purge(first)
+    assert restored.get_account(first) is None
+    restored_second = restored.get_account(second)
+    assert restored_second is not None
+    assert restored_second["n"] == second
+
+
+def test_onboarding_marker_does_not_reset_completed_work(store) -> None:
+    n = store.create_account("first@example.org")
+    assert store.request_onboarding(n)["state"] == "pending"
+    store.mark_onboarding(n, "done", account_id="account-1")
+    assert store.request_onboarding(n)["state"] == "done"
+    assert store.view_onboarding(n) == {
+        "state": "done",
+        "account_id": "account-1",
+        "updated": store.view_onboarding(n)["updated"],
+        "error": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_onboarding_imports_auth_directly_through_accounts_service(store) -> None:
+    n = store.create_account("first@example.org")
+    raw = b'{"tokens":{"access_token":"not-a-real-token"}}'
+    accounts = SimpleNamespace(
+        import_account=AsyncMock(return_value=SimpleNamespace(account_id="account-1", email="imported@example.org"))
+    )
+    onboarding = LocalAutologinOnboarding(store, cast(AccountsService, accounts))
+
+    result = await onboarding.import_auth(n, raw)
+
+    accounts.import_account.assert_awaited_once_with(raw)
+    assert result["state"] == "done"
+    assert result["account_id"] == "account-1"
+    assert store.get_account(n)["email"] == "imported@example.org"
+    marker_raw = (store.root / "onboarding" / f"acc{n}.json").read_bytes()
+    assert b"not-a-real-token" not in marker_raw
+    assert b"access_token" not in marker_raw
+
+
+@pytest.mark.asyncio
+async def test_onboarding_failure_is_retryable_and_contains_only_error_type(store) -> None:
+    n = store.create_account("first@example.org")
+    accounts = SimpleNamespace(import_account=AsyncMock(side_effect=RuntimeError("sensitive details")))
+    onboarding = LocalAutologinOnboarding(store, cast(AccountsService, accounts))
+
+    with pytest.raises(RuntimeError, match="sensitive details"):
+        await onboarding.import_auth(n, b"{}")
+
+    marker = store.view_onboarding(n)
+    assert marker["state"] == "failed"
+    assert marker["error"] == "RuntimeError"
+    assert "sensitive details" not in json.dumps(marker)
+
+
+@pytest.mark.asyncio
+async def test_onboarding_remove_deletes_only_the_linked_metis_account(store) -> None:
+    first = store.create_account("first@example.org")
+    second = store.create_account("second@example.org")
+    store.mark_onboarding(first, "done", account_id="account-1")
+    accounts = SimpleNamespace(delete_account=AsyncMock(return_value=True))
+    onboarding = LocalAutologinOnboarding(store, cast(AccountsService, accounts))
+
+    await onboarding.remove(first)
+
+    accounts.delete_account.assert_awaited_once_with("account-1")
+    assert store.get_account(first) is None
+    assert store.get_account(second)["n"] == second
+
+
+def test_import_batch_creates_isolated_records_without_leaking_input(store) -> None:
+    importer = LocalAutologinImporter(store)
+    result = importer.import_batch(
+        f"first@example.org:{_PASSWORD}:{_SECRET}\nsecond@example.org:{_PASSWORD}:{_SECRET}",
+        keep_profiles=True,
+    )
+
+    assert result["created"] == 2
+    assert result["queued_login"] == 2
+    assert result["queue"] == {"length": 2}
+    assert [item["n"] for item in result["items"]] == [1, 2]
+    assert store.credentials_complete(1)
+    assert store.credentials_complete(2)
+    assert store.view_onboarding(1)["state"] == "pending"
+    assert (store.browser_dir(1) / ".keep-profile").exists()
+    report = json.dumps(result, ensure_ascii=False)
+    assert _PASSWORD not in report
+    assert _SECRET not in report
+    assert "example.org" not in report
+
+
+def test_import_batch_updates_matching_credentials_and_rearms_queue(store) -> None:
+    importer = LocalAutologinImporter(store)
+    importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")
+    store.save_state(1, state="failed", halt=True, failures=3)
+
+    unchanged = importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")
+    assert unchanged["created"] == 0
+    assert unchanged["queued_login"] == 0
+    assert unchanged["skipped"][0]["n"] == 1
+
+    changed = importer.import_batch(f"FIRST@example.org:new-password:{_SECRET}")
+    assert changed["created"] == 0
+    assert changed["queued_login"] == 1
+    assert changed["items"][0]["saved"] is True
+    assert store.load_state(1)["halt"] is False
+    assert store.load_state(1)["failures"] == 0
+    assert store.queue_position(1) == (1, 1)
+    assert store.load_credentials(1)["password"] == "new-password"
+
+
+def test_import_batch_links_completed_account_without_enqueueing(store) -> None:
+    importer = LocalAutologinImporter(store)
+    importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")
+    store.remove_from_queue(1)
+    store.mark_onboarding(1, "done", account_id="account-1")
+
+    result = importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")
+
+    assert result["linked_active"] == 1
+    assert result["queued_login"] == 0
+    assert store.queue_position(1) is None
+    assert store.view_onboarding(1)["state"] == "done"
+
+
+def test_import_batch_preserves_custom_separators_and_sanitizes_errors(store) -> None:
+    importer = LocalAutologinImporter(store)
+    result = importer.import_batch(
+        f"first@example.org@@pa:ss@@{_SECRET}~~invalid",
+        record_separator="~~",
+        email_password_separator="@@",
+        password_totp_separator="@@",
+    )
+
+    assert result["created"] == 1
+    assert result["errors"][0]["line"] == 2
+    assert store.load_credentials(1)["password"] == "pa:ss"
+    assert _PASSWORD not in json.dumps(result)
+    assert _SECRET not in json.dumps(result)
