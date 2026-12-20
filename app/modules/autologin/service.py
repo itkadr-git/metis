@@ -35,9 +35,8 @@ class AutologinClient:
     def from_settings(cls) -> AutologinClient:
         if os.environ.get("AUTOLOGIN_BACKEND") == "internal":
             from app.modules.autologin.local.client import LocalAutologinClient
-            from app.modules.autologin.local.store import LocalAutologinStore
 
-            return LocalAutologinClient(LocalAutologinStore.from_settings())
+            return LocalAutologinClient.from_settings()
         token = os.environ.get("AUTOLOGIN_API_TOKEN")
         token_file = os.environ.get("AUTOLOGIN_API_TOKEN_FILE")
         if token_file:

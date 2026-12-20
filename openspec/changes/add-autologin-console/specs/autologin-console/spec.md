@@ -102,6 +102,18 @@ The internal backend SHALL assign a unique attempt ID under the shared state loc
 - **THEN** browser claim fails with a credential-free validation error
 - **AND** no attempt becomes active
 
+#### Scenario: Controls use the current browser
+
+- **WHEN** an internal attempt has a ready browser
+- **THEN** screenshot, click, reload, and back operate on that attempt's browser handle
+- **AND** coordinates outside the native 1280×800 viewport are rejected before dispatch
+
+#### Scenario: Cancellation and shutdown release ownership
+
+- **WHEN** an operator cancels or deletes an account, or the application shuts down
+- **THEN** the supervisor cancels and awaits the owned worker and closes its browser before releasing attempt ownership
+- **AND** a stale completion cannot overwrite the resulting state
+
 ### Requirement: Isolated direct codex-lb sign-in
 
 Every batch submitted through the codex-lb autologin page SHALL use a separate account registry, credential store, login queue, browser namespace, and SMS state. The connector SHALL import OAuth data directly into codex-lb after automatic sign-in. It SHALL NOT create the account in the legacy account list, set legacy readiness, change legacy deployments, or detach the account from legacy routing.

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
+from app.modules.autologin.local.supervisor import (
+    BrowserControlError,
+    BrowserWindowNotFound,
+    LocalAutologinSupervisor,
+    get_local_autologin_supervisor,
+)
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
 _ACTIVE_STATES = frozenset({"running", "need_phone", "need_sms_code", "need_help", "waiting_owner"})
@@ -20,10 +27,16 @@ _STATE_RU = {
 
 
 class LocalAutologinClient(AutologinClient):
-    def __init__(self, store: LocalAutologinStore) -> None:
+    def __init__(self, store: LocalAutologinStore, supervisor: LocalAutologinSupervisor | None = None) -> None:
         super().__init__(None, None)
         self._store = store
+        self._supervisor = supervisor
         self._importer = LocalAutologinImporter(store)
+
+    @classmethod
+    def from_settings(cls) -> LocalAutologinClient:
+        supervisor = get_local_autologin_supervisor()
+        return cls(supervisor.store, supervisor=supervisor)
 
     async def request(
         self,
@@ -45,6 +58,30 @@ class LocalAutologinClient(AutologinClient):
                     password_totp_separator=data.get("password_totp_separator"),
                     keep_profiles=bool(data.get("keep_profiles")),
                 )
+            action = re.fullmatch(r"/accounts/(\d+)/(autologin/cancel|autologin|screen|input|reload|back)", path)
+            if action is not None and self._supervisor is not None:
+                n = int(action.group(1))
+                operation = action.group(2)
+                if method == "POST" and operation == "autologin":
+                    await self._supervisor.start(n)
+                    return self._account_view(n)
+                if method == "POST" and operation == "autologin/cancel":
+                    await self._supervisor.cancel(n)
+                    return self._account_view(n)
+                if method == "GET" and operation == "screen":
+                    return await self._supervisor.screen(n, (query or {}).get("w", 960))
+                if method == "POST" and operation == "input":
+                    data = (payload or {}).get("input") or {}
+                    if data.get("kind") != "click":
+                        raise ValueError("Unsupported browser input")
+                    await self._supervisor.click(n, int(data["x"]), int(data["y"]))
+                    return {"ok": True}
+                if method == "POST" and operation == "reload":
+                    await self._supervisor.reload(n)
+                    return {"ok": True}
+                if method == "POST" and operation == "back":
+                    await self._supervisor.back(n)
+                    return {"ok": True}
             if method == "POST" and path == "/sms/links":
                 return self._store.add_sms_links(str((payload or {})["text"]))
             if method == "GET" and path == "/sms/settings":
@@ -59,6 +96,10 @@ class LocalAutologinClient(AutologinClient):
             if method == "POST" and path == "/sms/control":
                 data = payload or {}
                 return self._store.request_sms_control(int(data["n"]), str(data["action"]))
+        except BrowserWindowNotFound as exc:
+            raise AutologinUpstreamError(404, "Browser window not available") from exc
+        except BrowserControlError as exc:
+            raise AutologinUpstreamError(503, str(exc)) from exc
         except LookupError as exc:
             raise AutologinUpstreamError(404, "Autologin account not found") from exc
         except LocalAutologinConflictError as exc:
@@ -70,8 +111,19 @@ class LocalAutologinClient(AutologinClient):
     async def delete(self, n: int, accounts: AccountsService) -> dict[str, Any]:
         if self._store.get_account(n) is None:
             raise AutologinUpstreamError(404, "Autologin account not found")
+        if self._supervisor is not None:
+            try:
+                await self._supervisor.cancel(n)
+            except BrowserControlError as exc:
+                raise AutologinUpstreamError(503, str(exc)) from exc
         await LocalAutologinOnboarding(self._store, accounts).remove(n)
         return {"deleted": n}
+
+    def _account_view(self, n: int) -> dict[str, Any]:
+        account = self._store.get_account(n)
+        if account is None:
+            raise LookupError("Autologin account not found")
+        return self._view(account)
 
     def _view(self, account: dict[str, Any]) -> dict[str, Any]:
         n = int(account["n"])
@@ -93,7 +145,12 @@ class LocalAutologinClient(AutologinClient):
                 "failures": int(state.get("failures", 0)),
                 "halt": bool(state.get("halt")),
                 "last_attempt": state.get("last_attempt"),
-                "window": auto_state in _ACTIVE_STATES and active,
+                "window": (
+                    auto_state in _ACTIVE_STATES
+                    and active
+                    and self._supervisor is not None
+                    and self._supervisor.has_browser(n)
+                ),
                 "error": error,
             },
         }

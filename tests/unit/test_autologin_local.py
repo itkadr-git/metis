@@ -16,6 +16,7 @@ from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
+from app.modules.autologin.local.supervisor import close_local_autologin_supervisor
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
 pytestmark = pytest.mark.unit
@@ -211,14 +212,19 @@ def test_import_batch_preserves_custom_separators_and_sanitizes_errors(store) ->
     assert _SECRET not in json.dumps(result)
 
 
-def test_internal_backend_uses_the_local_store(monkeypatch, store) -> None:
+@pytest.mark.asyncio
+async def test_internal_backend_uses_one_shared_supervisor(monkeypatch, store) -> None:
     monkeypatch.setenv("AUTOLOGIN_BACKEND", "internal")
     monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    try:
+        client = AutologinClient.from_settings()
+        second = AutologinClient.from_settings()
 
-    client = AutologinClient.from_settings()
-
-    assert isinstance(client, LocalAutologinClient)
-    assert client._store is store
+        assert isinstance(client, LocalAutologinClient)
+        assert client._store is store
+        assert second._supervisor is client._supervisor
+    finally:
+        await close_local_autologin_supervisor()
 
 
 @pytest.mark.asyncio

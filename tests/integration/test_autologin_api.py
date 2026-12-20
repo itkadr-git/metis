@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -8,9 +9,55 @@ from cryptography.fernet import Fernet
 from app.core.crypto import TokenEncryptor
 from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.supervisor import LocalAutologinSupervisor
 from app.modules.autologin.service import AutologinClient
 
 pytestmark = pytest.mark.integration
+
+
+class _Browser:
+    def __init__(self) -> None:
+        self.closed = False
+        self.clicks = []
+        self._closed = asyncio.Event()
+
+    async def screen(self, width):
+        return {
+            "jpeg_b64": "ZmFrZQ==",
+            "w": width,
+            "screen_w": 1280,
+            "screen_h": 800,
+            "state": "running",
+            "step": "browser",
+            "url_host": "auth.openai.com",
+            "ts": 1000.0,
+        }
+
+    async def click(self, x, y):
+        self.clicks.append((x, y))
+
+    async def reload(self):
+        pass
+
+    async def back(self):
+        pass
+
+    async def wait(self):
+        await self._closed.wait()
+
+    async def close(self):
+        self.closed = True
+        self._closed.set()
+
+
+class _BrowserFactory:
+    def __init__(self) -> None:
+        self.browser = _Browser()
+        self.started = asyncio.Event()
+
+    async def start(self, n, attempt_id, profile_dir):
+        self.started.set()
+        return self.browser
 
 
 def _request_mock(monkeypatch, result=None) -> AsyncMock:
@@ -247,7 +294,9 @@ async def test_autologin_click_forwards_scaled_browser_input(async_client, monke
 @pytest.mark.asyncio
 async def test_internal_autologin_api_import_list_delete(async_client, app_instance, tmp_path):
     store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
-    client = LocalAutologinClient(store)
+    factory = _BrowserFactory()
+    supervisor = LocalAutologinSupervisor(store, factory)
+    client = LocalAutologinClient(store, supervisor)
     app_instance.dependency_overrides[AutologinClient.from_settings] = lambda: client
 
     imported = await async_client.post(
@@ -263,6 +312,18 @@ async def test_internal_autologin_api_import_list_delete(async_client, app_insta
     assert listed.status_code == 200, listed.text
     assert listed.json()["accounts"][0]["email"] == "internal@example.org"
     assert listed.json()["accounts"][0]["queue"] == {"pos": 1, "total": 1}
+
+    started = await async_client.post("/api/autologin/1/retry")
+    assert started.status_code == 200, started.text
+    await asyncio.wait_for(factory.started.wait(), timeout=1)
+    screen = await async_client.get("/api/autologin/1/screen?w=960")
+    assert screen.status_code == 200, screen.text
+    assert screen.json()["screenW"] == 1280
+    clicked = await async_client.post("/api/autologin/1/input", json={"kind": "click", "x": 213, "y": 336})
+    assert clicked.status_code == 200, clicked.text
+    assert factory.browser.clicks == [(213, 336)]
+    assert (await async_client.post("/api/autologin/1/reload")).status_code == 200
+    assert (await async_client.post("/api/autologin/1/back")).status_code == 200
 
     links = await async_client.post(
         "/api/autologin/sms-links",
@@ -283,8 +344,10 @@ async def test_internal_autologin_api_import_list_delete(async_client, app_insta
     deleted = await async_client.delete("/api/autologin/1")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"ok": True}
+    assert factory.browser.closed is True
     assert store.get_account(1) is None
 
     empty = await async_client.get("/api/autologin")
     assert empty.json() == {"accounts": []}
     app_instance.dependency_overrides.pop(AutologinClient.from_settings, None)
+    await supervisor.close()

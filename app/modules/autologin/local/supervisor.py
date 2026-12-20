@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
+
+logger = logging.getLogger(__name__)
+
+_BROWSER_CLOSE_TIMEOUT_SECONDS = 2.0
+_WORKER_STOP_TIMEOUT_SECONDS = 5.0
+
+
+class BrowserWindowNotFound(LookupError):
+    pass
+
+
+class BrowserControlError(Exception):
+    pass
+
+
+class BrowserHandle(Protocol):
+    async def screen(self, width: int) -> dict[str, Any]: ...
+
+    async def click(self, x: int, y: int) -> None: ...
+
+    async def reload(self) -> None: ...
+
+    async def back(self) -> None: ...
+
+    async def wait(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+class BrowserFactory(Protocol):
+    async def start(self, n: int, attempt_id: str, profile_dir: Path) -> BrowserHandle: ...
+
+
+@dataclass(slots=True)
+class _Attempt:
+    n: int
+    attempt_id: str
+    task: asyncio.Task[None] | None = None
+    browser: BrowserHandle | None = None
+
+
+class LocalAutologinSupervisor:
+    def __init__(self, store: LocalAutologinStore, browser_factory: BrowserFactory | None = None) -> None:
+        self.store = store
+        self._browser_factory = browser_factory
+        self._attempts: dict[int, _Attempt] = {}
+        self._lock = asyncio.Lock()
+        self._accepting = True
+
+    async def start(self, n: int) -> dict[str, Any]:
+        if not self._accepting or self._browser_factory is None:
+            raise LocalAutologinConflictError("Internal browser worker is not available")
+        claimed = self.store.claim_attempt(n, manual=True)
+        attempt = _Attempt(n=n, attempt_id=claimed["attempt_id"])
+        self._attempts[n] = attempt
+        attempt.task = asyncio.create_task(
+            self._run(attempt),
+            name=f"local-autologin-{n}-{claimed['attempt_id']}",
+        )
+        return claimed
+
+    async def _run(self, attempt: _Attempt) -> None:
+        browser: BrowserHandle | None = None
+        try:
+            if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser_start"):
+                return
+            if self._browser_factory is None:
+                raise RuntimeError("Browser factory disappeared")
+            browser = await self._browser_factory.start(
+                attempt.n,
+                attempt.attempt_id,
+                self.store.browser_dir(attempt.n) / "profile",
+            )
+            attempt.browser = browser
+            if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser"):
+                return
+            await browser.wait()
+            self.store.finish_attempt(
+                attempt.n,
+                attempt.attempt_id,
+                status="failed",
+                step="browser_closed",
+                error="BrowserStopped",
+            )
+        except asyncio.CancelledError:
+            self.store.finish_attempt(
+                attempt.n,
+                attempt.attempt_id,
+                status="failed",
+                step="cancelled",
+                error="Отменено владельцем",
+            )
+            raise
+        except Exception as exc:
+            self.store.finish_attempt(
+                attempt.n,
+                attempt.attempt_id,
+                status="failed",
+                step="browser",
+                error=type(exc).__name__,
+            )
+        finally:
+            if browser is not None:
+                try:
+                    await asyncio.wait_for(browser.close(), timeout=_BROWSER_CLOSE_TIMEOUT_SECONDS)
+                except Exception as exc:
+                    logger.warning("Local autologin browser close failed: %s", type(exc).__name__)
+            async with self._lock:
+                current = self._attempts.get(attempt.n)
+                if current is attempt:
+                    self._attempts.pop(attempt.n, None)
+
+    async def cancel(self, n: int) -> None:
+        self.store.remove_from_queue(n)
+        async with self._lock:
+            attempt = self._attempts.get(n)
+        if attempt is None or attempt.task is None:
+            return
+        attempt.task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(attempt.task), timeout=_WORKER_STOP_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+        except TimeoutError as exc:
+            raise BrowserControlError("Browser worker did not stop in time") from exc
+
+    def has_browser(self, n: int) -> bool:
+        attempt = self._attempts.get(n)
+        return bool(attempt and attempt.browser is not None and attempt.task is not None and not attempt.task.done())
+
+    def _browser(self, n: int) -> BrowserHandle:
+        if not self.has_browser(n):
+            raise BrowserWindowNotFound("Browser window not available")
+        browser = self._attempts[n].browser
+        if browser is None:
+            raise BrowserWindowNotFound("Browser window not available")
+        return browser
+
+    async def screen(self, n: int, width: int) -> dict[str, Any]:
+        if not 480 <= width <= 1280:
+            raise ValueError("Invalid screenshot width")
+        try:
+            return await self._browser(n).screen(width)
+        except BrowserWindowNotFound:
+            raise
+        except Exception as exc:
+            raise BrowserControlError("Browser screenshot failed") from exc
+
+    async def click(self, n: int, x: int, y: int) -> None:
+        if not 0 <= x < 1280 or not 0 <= y < 800:
+            raise ValueError("Click coordinates are outside the browser viewport")
+        await self._control(n, "click", x, y)
+
+    async def reload(self, n: int) -> None:
+        await self._control(n, "reload")
+
+    async def back(self, n: int) -> None:
+        await self._control(n, "back")
+
+    async def _control(self, n: int, operation: str, *args: int) -> None:
+        try:
+            await getattr(self._browser(n), operation)(*args)
+        except BrowserWindowNotFound:
+            raise
+        except Exception as exc:
+            raise BrowserControlError(f"Browser {operation} failed") from exc
+
+    async def close(self) -> None:
+        self._accepting = False
+        async with self._lock:
+            attempts = list(self._attempts.values())
+        for attempt in attempts:
+            try:
+                await self.cancel(attempt.n)
+            except BrowserControlError as exc:
+                logger.warning("Local autologin worker shutdown failed: %s", exc)
+
+
+_supervisor: LocalAutologinSupervisor | None = None
+
+
+def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
+    global _supervisor
+    if _supervisor is None:
+        _supervisor = LocalAutologinSupervisor(LocalAutologinStore.from_settings())
+    return _supervisor
+
+
+async def close_local_autologin_supervisor() -> None:
+    global _supervisor
+    current = _supervisor
+    _supervisor = None
+    if current is not None:
+        await current.close()
