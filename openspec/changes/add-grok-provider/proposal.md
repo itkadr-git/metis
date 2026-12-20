@@ -49,10 +49,25 @@ selection) are designed against a stable typed surface.
 - **Deterministic fake-HTTP/fake-SSE tests** under `tests/unit/test_grok.py`,
   including mid-stream drops, with no network, no database and no live
   accounts.
+- **Dashboard device-onboarding increment**: `app/modules/account_providers/
+  grok_auth.py` wires the client and the existing
+  `ProviderAccountOnboardingService` into an operator dashboard API --
+  `POST /api/provider-accounts/grok/auth/start` (verification URL, user code,
+  interval, lifetime, opaque flow id) and poll/status routes that run one
+  bounded provider poll per call. Success persists the access, refresh, and
+  id tokens once through the existing encrypted onboarding path, keyed by the
+  stable provider subject, and answers only account identity and lifecycle.
+  Flow state is bounded in-memory process-local state, separate from the
+  OpenAI OAuth flow state, and a restart loses pending flows by design.
+- The token result now carries the OIDC `id_token` when the server issues
+  one, so all three credentials land in the encrypted store (additive,
+  optional field).
 
-Not in this change: account persistence, dashboard/API surface, routing,
-selection, polling loops or schedulers, live credentials -- each arrives with
-the Grok integration change that consumes this client.
+Not in this change: routing, selection, model-source wiring, request serving,
+lifecycle pause/resume, token-refresh scheduling, a dashboard frontend, or
+flow persistence across restarts -- each arrives with the Grok integration
+change that consumes this surface. Serving Grok accounts stays with
+`add-grok-subscription-source` and later integration changes.
 
 ## Capabilities
 
@@ -61,7 +76,9 @@ the Grok integration change that consumes this client.
 - `grok-auth`: the xAI device-flow OAuth surface -- device authorization and
   token exchange contracts, poll outcome semantics (pending, slow down,
   denied, expired), refresh preservation, expiry computation, the egress
-  opt-in requirement, credential-safe errors, and claims extraction.
+  opt-in requirement, credential-safe errors, and claims extraction -- plus
+  the dashboard device-onboarding increment that persists tokens through the
+  encrypted provider account onboarding behind preset-admin routes.
 - `grok-serving`: the Grok CLI chat-proxy serving surface -- the pinned CLI
   identity headers, the provider-boundary request-field strip, event and
   usage relay semantics, bounded streaming, the distinct status taxonomy, and
@@ -75,7 +92,12 @@ the Grok integration change that consumes this client.
 
 - Code: `app/core/clients/xai_oauth.py` (new),
   `app/core/clients/grok.py` (new), `tests/unit/test_xai_oauth.py` (new),
-  `tests/unit/test_grok.py` (new).
-- OpenSpec: `openspec/changes/add-grok-provider/` (new).
-- No edits to existing files, no `CODEX_LB_*` settings, no schema migration,
-  no dashboard-visible surface, no routing or persistence changes.
+  `tests/unit/test_grok.py` (new),
+  `app/modules/account_providers/grok_auth.py` (new),
+  `tests/integration/test_grok_device_onboarding_api.py` (new); additive
+  `id_token` on the xAI token result; schemas added to the provider-account
+  schemas module; router registration in `app/main.py`.
+- OpenSpec: `openspec/changes/add-grok-provider/` (new) and the canonical
+  `openspec/specs/grok-auth/` capability.
+- No `CODEX_LB_*` settings, no schema migration, no routing or selection
+  changes, no refresh scheduler.

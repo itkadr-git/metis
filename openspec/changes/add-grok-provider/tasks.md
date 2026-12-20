@@ -58,3 +58,41 @@
   read drops, and ownership/release on success, failure and early break.
 - [x] 5.2 Run Ruff check/format, `ty check`, the unit suite, and strict
   OpenSpec validation for the change and the specs tree.
+## 6. Dashboard device onboarding
+
+- [x] 6.1 Add `app/modules/account_providers/grok_auth.py`: the bounded
+  in-memory flow store (pending cap, store cap, terminal retention, lazy
+  expiry), the `GrokDeviceOnboardingService` (start plus one bounded
+  provider poll per poll/status call), and the
+  `/api/provider-accounts/grok/auth/{start,poll,status}` routes behind the
+  dashboard session, preset admin, and dashboard admin+write gates.
+- [x] 6.2 Persist successful polls once through
+  `ProviderAccountOnboardingService` with the provider subject as the
+  stable account key and identity subject, carrying access, refresh, and
+  id tokens (additive `id_token` on `XaiTokens`) and claims metadata;
+  respond with the stored account's identity and lifecycle view only.
+- [x] 6.3 Map poll outcomes safely: pending/slow_down with widened
+  intervals, retryable transport failures, terminal
+  `expired`/`denied`/`error` with fixed credential-safe messages,
+  idempotent terminal re-polls, unknown-flow and capacity envelopes, and
+  exactly-once success audit without secrets.
+- [x] 6.4 Register the router in `app/main.py` behind
+  `require_preset_admin`; add the Grok device schemas to the
+  provider-account schemas module.
+
+## 7. Tests
+
+- [x] 7.1 Route-level coverage in
+  `tests/integration/test_grok_device_onboarding_api.py` over the real
+  FastAPI routes with faked xAI client functions: start offer without the
+  device code, pending/slow_down widening, success onboarding with
+  encrypted ciphertext, audit-once idempotency, transport retryability,
+  expired/denied/unknown terminals, duplicate-subject refusal, shape
+  failures, store bounds and pruning, restart loss, access gates, and
+  validation envelopes.
+
+## 8. Verification
+
+- [x] 8.1 Run the focused suites (grok onboarding, xAI client, provider
+  account unit + API), Ruff check/format, `ty check` at the changed-file
+  scope, and strict OpenSpec validation for the change and the specs tree.

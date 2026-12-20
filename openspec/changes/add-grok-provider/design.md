@@ -143,3 +143,76 @@ never appears in the result, a log line or an exception.
 - Pending detection relies on RFC 8628 `error` codes; a server that reported
   pending bodies with HTTP 200 would still map correctly because the code is
   read from the payload regardless of status.
+
+## Dashboard device-onboarding increment
+
+### The dashboard drives the poll loop; the server runs one bounded exchange per call
+
+The OpenAI device flow runs a server-side poll task per flow. That shape
+needs durable slot ownership because the flow spans replicas. The Grok
+operator surface is simpler: `poll` and `status` each run ONE token-endpoint
+exchange (bounded by the client's fixed 30-second timeout) and return the
+RFC 8628 verdict, so the dashboard decides when to poll again.
+`authorization_pending` and `slow_down` are typed outcomes, and `slow_down`
+widens the reported interval through the client's `next_poll_interval` — no
+server-side sleep loop, no background task to own or clean up.
+
+### Flow state is process-local memory, bounded, and allowed to be lost
+
+Device codes are short-lived single-use secrets with no value after the
+offer lapses, so persisting them buys little and costs a migration plus
+cross-replica coordination this increment deliberately excludes. Flows live
+in one in-memory store, separate from the OpenAI OAuth singleton, bounded
+three ways: pending flows past their deadline turn `expired` lazily on the
+next look, terminal flows are retained only up to a small cap pruned
+oldest-first, and starts beyond the pending cap are refused with a fixed
+envelope. A restart loses pending flows; the unknown-id answer is a safe
+404 and the operator starts again — restart-loss is the documented
+recovery, not a defect.
+
+### The account key is the provider subject; duplicates ride the existing refusal
+
+The JWT subject of the returned access token is the only stable,
+provider-side identity available at onboarding time, so it is both the
+opaque account key and the `identity_subject`. That makes a repeat
+authorization for the same xAI account idempotent through the existing
+reimport path, while a subject already onboarded manually under a different
+account key hits the existing duplicate-identity refusal — terminal `error`
+on the flow, nothing written, message naming only provider and account
+keys. A token response without a subject or refresh token fails the flow
+before any write.
+
+### Transport failures are retryable pending, not terminal
+
+The device code survives egress hiccups, so a fixed transport failure keeps
+the flow `pending` and the operator retries the same flow; every other
+allowlisted provider failure turns the flow terminal (`expired`, `denied`,
+or generic `error`) with the client's fixed credential-safe message.
+Unexpected internal failures collapse to one fixed message logged with the
+exception class name only, so response text, provider bodies, and tracebacks
+never carry credential material or device codes.
+
+### The id token is captured additively on the client
+
+The xAI token response may include an OIDC `id_token`; the client's payload
+model previously ignored it. `XaiTokens` gains an optional `id_token` and
+the onboarding request carries it through the existing encrypted column, so
+all three credentials land in the store without reshaping the client's
+other contracts.
+
+### Egress is the shared pooled session behind the explicit opt-in
+
+No upstream route is resolved (routing is out of scope), so the service
+passes `allow_direct_egress=True`, the client's existing opt-in that sends
+the exchange over the shared pooled aiohttp session. The guard still
+fails fast if both route and opt-in are absent, and the tests assert the
+opt-in is the only egress path used.
+
+### Success is audited exactly once, via claimed facts
+
+The flow store records the success facts and hands them to the route layer
+exactly once (`claim_success_audit_facts`), so repeated success polls
+re-report the outcome without a second audit row. The event mirrors the
+existing provider-account audit shape: dashboard actor, `provider_account`
+target, identity/lifecycle details — never the user code, verification URL,
+device code, or tokens.

@@ -114,6 +114,9 @@ class XaiTokens:
     # Naive UTC (repo convention); ``None`` only when the server omits ``expires_in``.
     expires_at: datetime | None
     scope: str | None
+    # OIDC id token from the same response, when the server issues one; carried
+    # verbatim so persistence can store it with the other credentials.
+    id_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +156,7 @@ class _XaiTokenPayload(BaseModel):
 
     access_token: StrictStr | None = None
     refresh_token: StrictStr | None = None
+    id_token: StrictStr | None = None
     token_type: StrictStr | None = None
     scope: StrictStr | None = None
     expires_in: int | None = None
@@ -352,6 +356,7 @@ async def refresh_xai_tokens(
             refresh_token=refresh_token,
             expires_at=tokens.expires_at,
             scope=tokens.scope,
+            id_token=tokens.id_token,
         )
     return tokens
 
@@ -384,6 +389,7 @@ def _parse_tokens(payload: _XaiTokenPayload, *, now: datetime | None) -> XaiToke
         refresh_token=payload.refresh_token,
         expires_at=expires_at,
         scope=payload.scope,
+        id_token=payload.id_token,
     )
 
 

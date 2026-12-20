@@ -83,3 +83,51 @@ class ProviderAccountDeleteResponse(DashboardModel):
     account_key: str
     status: Literal["deleted", "absent"]
     removed: bool
+
+
+class GrokDeviceStartResponse(DashboardModel):
+    """The offer of one started Grok device flow.
+
+    Carries the operator-facing RFC 8628 facts only: where to authorize, the
+    code to enter, how fast the dashboard may poll and how long the offer
+    lives. The opaque flow id addresses subsequent polls; the device code
+    stays server-side and appears on no response.
+    """
+
+    flow_id: str
+    verification_url: str
+    user_code: str
+    interval_seconds: int
+    expires_in_seconds: int
+
+
+class GrokDevicePollRequest(DashboardModel):
+    """One poll/status request for a started Grok device flow."""
+
+    flow_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("flow_id")
+    @classmethod
+    def _flow_id_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("flow id must not be blank")
+        return value
+
+
+class GrokDeviceStatusResponse(DashboardModel):
+    """Outcome of one Grok device-flow poll.
+
+    While pending, only the poll-interval hint, the remaining lifetime and a
+    fixed safe transport hint are reported. Terminal `expired`, `denied` and
+    `error` carry a fixed safe message. On success the onboarded account's
+    identity and lifecycle view is returned -- never a token, a device code,
+    or provider response text.
+    """
+
+    status: Literal["pending", "success", "expired", "denied", "error"]
+    error_message: str | None = None
+    interval_seconds: int | None = None
+    expires_in_seconds: int | None = None
+    account: ProviderAccountView | None = None
+    created: bool | None = None
+    previous_state: ProviderAccountState | None = None

@@ -207,3 +207,190 @@ error message produced by the client.
 - **GIVEN** a well-formed JWT
 - **WHEN** the claims helper runs
 - **THEN** no returned field equals the token
+
+### Requirement: The dashboard starts a Grok device onboarding flow
+
+The Grok provider surface SHALL expose `POST
+/api/provider-accounts/grok/auth/start` behind the dashboard session,
+dashboard admin access, dashboard write access, and preset admin. The route
+SHALL open one xAI device authorization, register bounded process-local flow
+state, and answer the verification URL, user code, poll interval, offer
+lifetime, and an opaque flow id. The device code SHALL stay server-side: no
+response, log line, or audit detail carries it.
+
+#### Scenario: Start answers the operator offer
+
+- **GIVEN** a dashboard principal with admin and write access
+- **WHEN** the start route is called
+- **THEN** the answer carries the verification URL, user code, interval,
+  lifetime, and an opaque flow id distinct from the device code
+
+#### Scenario: The device code never leaves the server
+
+- **GIVEN** a started flow
+- **WHEN** the response body, captured logs, and audit rows are inspected
+- **THEN** none of them contains the device code
+
+### Requirement: Poll and status run one bounded provider poll per call
+
+`POST /api/provider-accounts/grok/auth/poll` and `GET
+/api/provider-accounts/grok/auth/status` SHALL run at most one xAI
+token-endpoint exchange per request and SHALL report `pending` for
+`authorization_pending` and `slow_down`, widening the reported interval by
+five seconds per observed `slow_down`. An unknown flow id SHALL answer the
+`grok_flow_not_found` envelope, and a blank flow id SHALL answer the generic
+`validation_error` envelope.
+
+#### Scenario: Pending polls report an interval that widens on slow down
+
+- **GIVEN** a pending flow whose provider answers `authorization_pending`
+  and then `slow_down`
+- **WHEN** each poll is answered
+- **THEN** the first reports the base interval and the second reports the
+  base interval widened by five seconds, both with a pending status
+
+#### Scenario: Concurrent callers share one exchange and outcome
+
+- **GIVEN** two concurrent poll requests for one pending flow
+- **WHEN** the first provider exchange succeeds
+- **THEN** the second request observes the stored outcome without another provider exchange, write or audit event
+
+#### Scenario: Unknown and blank flow ids answer safe envelopes
+
+- **GIVEN** a poll or status naming a flow id this process never issued, or
+  a blank one
+- **WHEN** the request is answered
+- **THEN** the unknown id answers `grok_flow_not_found` (404) and the blank
+  id answers `validation_error` (422)
+
+### Requirement: Transport failures stay retryable pending
+
+A transport failure during a poll SHALL keep the flow `pending` with the
+client's fixed transport message so the operator can retry the same flow,
+and a later poll of that flow SHALL still be able to complete it.
+
+#### Scenario: A retryable failure does not kill the flow
+
+- **GIVEN** a pending flow whose poll fails with the fixed transport error
+- **WHEN** the poll is answered and the same flow is polled again after the
+  provider recovers
+- **THEN** the first answer is `pending` with the fixed transport message,
+  and the later poll completes the flow normally
+
+### Requirement: Success persists tokens once and answers identity only
+
+On a token response carrying a provider subject and a refresh token, the
+service SHALL derive the account key from the stable provider subject,
+persist the access, refresh, and id tokens through the existing encrypted
+onboarding path, and answer only the stored account's identity and lifecycle
+view with `created` and the previous state. A response without a usable
+subject or without a refresh token SHALL fail the flow safely with a fixed
+message and write nothing.
+
+#### Scenario: First success lands one encrypted active record
+
+- **GIVEN** a pending flow whose provider poll returns access, refresh, and
+  id tokens for a subject
+- **WHEN** the poll succeeds
+- **THEN** the store holds exactly one `grok` record keyed by the subject
+  carrying ciphertext that decrypts to the three token values, and the
+  answer reports the account view, `created`, and no previous state
+
+#### Scenario: Shape failures after success write nothing
+
+- **GIVEN** token responses without a subject or without a refresh token
+- **WHEN** each poll completes
+- **THEN** each flow turns terminal `error` with its fixed safe message and
+  no store row is written
+
+### Requirement: Success is idempotent on repeated polls
+
+Repeated polls of a `success` flow SHALL re-report the stored outcome --
+status, account view facts, `created`, and previous state -- without a
+provider call, a store write, or a second audit event.
+
+#### Scenario: Repeated success polls are idempotent
+
+- **GIVEN** a flow already turned `success`
+- **WHEN** the same flow is polled again
+- **THEN** the answer re-reports the stored success and account view with no
+  additional provider call, store write, or audit event
+
+### Requirement: Duplicate subjects refuse through the existing onboarding
+
+A subject already onboarded on the `grok` provider under a different account
+key SHALL turn the flow terminal `error` with the existing duplicate-identity
+refusal naming only the provider and the two account keys, leaving the
+existing record and credentials untouched and writing nothing new.
+
+#### Scenario: A manually onboarded subject blocks the device flow
+
+- **GIVEN** a `grok` record onboarded manually under another account key
+  carrying the subject
+- **WHEN** a device flow completes for the same subject
+- **THEN** the flow answers terminal `error` with the duplicate-identity
+  message, the manual record is unchanged, and no new record is written
+
+### Requirement: Terminal failures are safe and idempotent
+
+`expired_token` SHALL turn the flow `expired`, `access_denied` SHALL turn it
+`denied`, and every other allowlisted provider failure SHALL turn it
+`error`, each answering only a fixed credential-safe message. Repeated polls
+of a terminal flow SHALL re-report the stored outcome with no provider call.
+A pending flow past its device-code deadline SHALL turn `expired` lazily. An
+unexpected internal failure SHALL collapse to one fixed message logged with
+the exception class name only.
+
+#### Scenario: Provider terminal outcomes stay safe on repeats
+
+- **GIVEN** flows whose provider polls answer `expired_token`,
+  `access_denied`, and an unknown status-derived failure
+- **WHEN** each poll is answered and then repeated
+- **THEN** the statuses are `expired`, `denied`, and `error` with fixed
+  safe messages, the repeats re-report them with no provider call, and no
+  store row or audit event exists for them
+
+### Requirement: Flow state is in-memory, bounded, and restart-safe by design
+
+Grok device-onboarding flow state SHALL stay process-local memory, separate
+from the OpenAI OAuth flow state, holding no database row: a restart loses
+pending flows and unknown flow ids answer `grok_flow_not_found`. The store
+SHALL be bounded by count and expiry: pending flows past their deadline turn
+`expired` lazily, terminal flows are retained only up to a small cap pruned
+oldest-first, and a start beyond the pending cap SHALL answer the
+`grok_flow_limit_reached` envelope.
+
+#### Scenario: The pending cap refuses further starts
+
+- **GIVEN** the pending-flow cap already reached
+- **WHEN** another start is requested
+- **THEN** the answer is `grok_flow_limit_reached` (409) and no additional
+  flow state is created
+
+#### Scenario: Expiry and terminal pruning keep the store bounded
+
+- **GIVEN** a pending flow past its deadline and more terminal flows than
+  the retention cap
+- **WHEN** the store is consulted
+- **THEN** the stale pending flow reports `expired` without a provider
+  call, and the oldest terminal flows beyond the cap are pruned so their
+  ids answer `grok_flow_not_found`
+
+### Requirement: The surface audits successful onboarding once and stays out of serving
+
+A completed device onboarding SHALL write exactly one
+`grok_provider_account_onboarded` audit event -- once per flow even when
+success is re-polled -- carrying the dashboard actor, a `provider_account`
+target of the provider key and account key, and identity/lifecycle details
+only. The surface SHALL stay out of request routing, account selection,
+model sources, and token-refresh scheduling; no frontend ships in this
+change.
+
+#### Scenario: Success is audited once without credentials
+
+- **GIVEN** a device flow completed successfully
+- **WHEN** the audit rows are read after the success poll and after a
+  repeated poll
+- **THEN** exactly one event exists with the provider/account target and
+  identity/lifecycle details, and no token, device code, user code, or
+  verification URL appears in any audit detail
