@@ -351,6 +351,7 @@ async def test_concurrent_polls_share_one_provider_exchange(
 @pytest.mark.asyncio
 async def test_unrelated_flow_polls_while_another_session_proof_is_pending(
     async_client: AsyncClient,
+    fake_copilot: _FakeCopilotClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
     first = await _start(async_client, "copilot-first")
