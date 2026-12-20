@@ -1,28 +1,48 @@
 import { z } from "zod";
 import type { TFunction } from "i18next";
 
+import {
+  GROK_SUBSCRIPTION_BASE_URL,
+  GROK_UPSTREAM_MODEL_METADATA_KEY,
+  MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+  ModelSourceKindSchema,
+  type ModelSourceKind,
+} from "@/features/model-sources/schemas";
 import type {
   ModelSource,
   ModelSourceModelInput,
 } from "@/features/model-sources/schemas";
 
-export function createModelSourceFormSchema(t: TFunction) {
+// The form schema is kind-aware: a ``grok_subscription`` source has a fixed,
+// operator-uneditable base URL, no source API key, and lists models as
+// ``grok/<public-id>=<upstream-model-id>`` mapping lines instead of plain ids.
+export function createModelSourceFormSchema(
+  t: TFunction,
+  kind: ModelSourceKind = MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+) {
+  const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
   return z.object({
+    kind: ModelSourceKindSchema,
     name: z.string().min(1, t("modelSources.validation.nameRequired")),
-    baseUrl: z.string().min(1, t("modelSources.validation.baseUrlRequired")),
+    baseUrl: isGrok
+      ? z.string().refine(
+          (value) => value === GROK_SUBSCRIPTION_BASE_URL,
+          t("modelSources.validation.grokBaseUrlFixed"),
+        )
+      : z.string().min(1, t("modelSources.validation.baseUrlRequired")),
     apiKey: z.string(),
-    models: z.string().min(1, t("modelSources.validation.modelsRequired")),
+    models: isGrok
+      ? z
+          .string()
+          .min(1, t("modelSources.validation.modelsRequired"))
+          .refine(isValidGrokModelMappings, t("modelSources.validation.grokMappingInvalid"))
+          .refine(hasNoDuplicateGrokPublicIds, t("modelSources.validation.grokDuplicate"))
+      : z.string().min(1, t("modelSources.validation.modelsRequired")),
   });
 }
 
-export const modelSourceFormSchema = z.object({
-  name: z.string().min(1, "Name is required"),
-  baseUrl: z.string().min(1, "Base URL is required"),
-  apiKey: z.string(),
-  models: z.string().min(1, "At least one model is required"),
-});
-
-export type ModelSourceFormValues = z.infer<typeof modelSourceFormSchema>;
+export type ModelSourceFormValues = z.infer<ReturnType<typeof createModelSourceFormSchema>>;
 
 // Per-model settings the dialogs apply uniformly across every model ID entered
 // for the source. Pricing is USD per 1M tokens; blank means "unknown" (cost
@@ -69,6 +89,15 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   cachedInputPer1M: "",
   outputPer1M: "",
   audioPerMinute: "",
+};
+
+// The fixed kind contract of ``grok_subscription``: Responses streaming only,
+// no other route shape. The dashboard locks these toggles in both dialogs.
+export const initialGrokModelSourceDraft: ModelSourceDraft = {
+  ...initialModelSourceDraft,
+  supportsChatCompletions: false,
+  supportsResponses: true,
+  supportsStreaming: true,
 };
 
 export function modelSourceDraftReducer(
@@ -166,8 +195,108 @@ export function mergeReasoningMetadata(
   return Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null;
 }
 
+// ── grok_subscription model mappings ──────────────────────────────────────
+// Model rows of this kind store a client-visible public id ``grok/<slug>``
+// and keep the upstream Grok model id under ``upstream_model`` in the row's
+// raw metadata. The dashboard edits that pair as one per-line mapping string,
+// so the upstream id never leaks into the public id.
+
+// Same shape the backend enforces on create/update: alphanumeric slug, no
+// leading/trailing separator, no second slash.
+const GROK_PUBLIC_ID_PATTERN = /^grok\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
+export type GrokModelMapping = {
+  publicId: string;
+  upstreamModel: string;
+};
+
+// Lines split on newlines only: the OpenAI-compatible list also treats commas
+// as separators, and neither side of a mapping may contain one by accident.
+export function parseGrokModelMappings(value: string): GrokModelMapping[] {
+  const mappings: GrokModelMapping[] = [];
+  for (const line of value.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const separatorIndex = trimmed.indexOf("=");
+    if (separatorIndex <= 0) continue;
+    const publicId = trimmed.slice(0, separatorIndex).trim();
+    const upstreamModel = trimmed.slice(separatorIndex + 1).trim();
+    if (!GROK_PUBLIC_ID_PATTERN.test(publicId) || !upstreamModel) continue;
+    mappings.push({ publicId, upstreamModel });
+  }
+  return mappings;
+}
+
+export function isValidGrokModelMappings(value: string): boolean {
+  const lines = value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length > 0 && parseGrokModelMappings(value).length === lines.length;
+}
+
+export function hasNoDuplicateGrokPublicIds(value: string): boolean {
+  const publicIds = parseGrokModelMappings(value).map((mapping) => mapping.publicId);
+  return new Set(publicIds).size === publicIds.length;
+}
+
+export function grokUpstreamModelFromMetadata(
+  rawMetadataJson: string | null | undefined,
+): string | null {
+  if (!rawMetadataJson) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawMetadataJson);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const upstream = (parsed as Record<string, unknown>)[GROK_UPSTREAM_MODEL_METADATA_KEY];
+    return typeof upstream === "string" && upstream.trim() ? upstream : null;
+  } catch {
+    return null;
+  }
+}
+
+// Merge ``upstream_model`` into a row's raw metadata, preserving every other
+// key (reasoning flags and future metadata survive mapping edits).
+export function mergeGrokUpstreamMetadata(
+  rawMetadataJson: string | null | undefined,
+  upstreamModel: string,
+): string {
+  let metadata: Record<string, unknown> = {};
+  if (rawMetadataJson) {
+    try {
+      const parsed: unknown = JSON.parse(rawMetadataJson);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        metadata = parsed as Record<string, unknown>;
+      }
+    } catch {
+      metadata = {};
+    }
+  }
+  metadata[GROK_UPSTREAM_MODEL_METADATA_KEY] = upstreamModel;
+  return JSON.stringify(metadata);
+}
+
+// Overlay the mapping's upstream ids (and the fixed streaming flag) onto
+// model inputs already built from the edited textarea. Inputs are matched by
+// public id, so re-pointing an existing id at a different upstream model
+// updates the metadata instead of silently keeping the stale mapping.
+export function withGrokUpstreamMetadata(
+  inputs: ModelSourceModelInput[],
+  mappings: GrokModelMapping[],
+): ModelSourceModelInput[] {
+  const upstreamByPublicId = new Map(mappings.map((m) => [m.publicId, m.upstreamModel]));
+  return inputs.map((input) => {
+    const upstreamModel = upstreamByPublicId.get(input.model);
+    if (!upstreamModel) return input;
+    return {
+      ...input,
+      supportsStreaming: true,
+      rawMetadataJson: mergeGrokUpstreamMetadata(input.rawMetadataJson, upstreamModel),
+    };
+  });
+}
+
 export function modelInputsFromForm(
-  values: ModelSourceFormValues,
+  values: Pick<ModelSourceFormValues, "models">,
   draft: ModelSourceDraft,
   existingRawMetadata: Record<string, string | null> = {},
   existingEnabledByModel: Record<string, boolean> = {},
@@ -202,6 +331,46 @@ export function modelInputsFromForm(
       ),
       isEnabled: existingEnabledByModel[model] ?? true,
     }));
+}
+
+// grok_subscription create path: public ids come from the mapping lines and
+// each row's raw metadata carries the mandatory ``upstream_model`` key.
+export function grokModelInputsFromForm(
+  values: Pick<ModelSourceFormValues, "models">,
+  draft: ModelSourceDraft,
+  existingRawMetadata: Record<string, string | null> = {},
+  existingEnabledByModel: Record<string, boolean> = {},
+): ModelSourceModelInput[] {
+  const contextWindow = parsePositiveInt(draft.contextWindow);
+  const maxOutputTokens = parsePositiveInt(draft.maxOutputTokens);
+  const inputPer1M = parseNonNegativeFloat(draft.inputPer1M);
+  const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
+  const outputPer1M = parseNonNegativeFloat(draft.outputPer1M);
+  const audioPerMinute = parseNonNegativeFloat(draft.audioPerMinute);
+  return parseGrokModelMappings(values.models).map(({ publicId, upstreamModel }) => ({
+    model: publicId,
+    displayName: publicId,
+    contextWindow,
+    maxOutputTokens,
+    // The kind is Responses streaming only, so every row streams.
+    supportsStreaming: true,
+    supportsTools: draft.supportsTools,
+    supportsVision: draft.supportsVision,
+    inputPer1M: inputPer1M ?? null,
+    cachedInputPer1M: cachedInputPer1M ?? null,
+    outputPer1M: outputPer1M ?? null,
+    audioPerMinute: audioPerMinute ?? null,
+    rawMetadataJson: mergeGrokUpstreamMetadata(
+      mergeReasoningMetadata(
+        existingRawMetadata[publicId],
+        draft.supportsReasoning,
+        draft.reasoningEfforts,
+        draft.defaultReasoningEffort,
+      ),
+      upstreamModel,
+    ),
+    isEnabled: existingEnabledByModel[publicId] ?? true,
+  }));
 }
 
 function numberToInput(value: number | null | undefined): string {
@@ -263,7 +432,7 @@ function parseReasoningMetadata(rawMetadataJson: string | null | undefined): {
 export function draftFromSource(source: ModelSource): ModelSourceDraft {
   const firstModel = source.models[0];
   const reasoningMetadata = parseReasoningMetadata(firstModel?.rawMetadataJson);
-  return {
+  const draft: ModelSourceDraft = {
     supportsChatCompletions: source.supportsChatCompletions,
     supportsResponses: source.supportsResponses,
     supportsAudioTranscriptions: source.supportsAudioTranscriptions,
@@ -284,10 +453,33 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     outputPer1M: numberToInput(firstModel?.outputPer1M),
     audioPerMinute: numberToInput(firstModel?.audioPerMinute),
   };
+  // The kind contract is fixed server-side; clamp the draft so a stored row
+  // can never surface editable, contradictory route capabilities in the UI.
+  if (source.kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION) {
+    return {
+      ...draft,
+      supportsChatCompletions: initialGrokModelSourceDraft.supportsChatCompletions,
+      supportsResponses: initialGrokModelSourceDraft.supportsResponses,
+      supportsAudioTranscriptions: initialGrokModelSourceDraft.supportsAudioTranscriptions,
+      supportsEmbeddings: initialGrokModelSourceDraft.supportsEmbeddings,
+      supportsDecisions: initialGrokModelSourceDraft.supportsDecisions,
+      supportsSystemone: initialGrokModelSourceDraft.supportsSystemone,
+      supportsStreaming: initialGrokModelSourceDraft.supportsStreaming,
+    };
+  }
+  return draft;
 }
 
 export function modelIdsToInput(source: ModelSource): string {
   return source.models.map((model) => model.model).join(", ");
+}
+
+// Edit-dialog prefill for grok_subscription sources: one editable mapping
+// line per stored row, ``grok/<public-id>=<upstream-model-id>``.
+export function formatGrokModelMappings(source: ModelSource): string {
+  return source.models
+    .map((model) => `${model.model}=${grokUpstreamModelFromMetadata(model.rawMetadataJson) ?? ""}`)
+    .join("\n");
 }
 
 export function rawMetadataByModel(source: ModelSource): Record<string, string | null> {

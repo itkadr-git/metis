@@ -224,3 +224,21 @@ lists that selection consults, until a later change activates Grok routing.
 - **WHEN** the model lists that selection consults are built from enabled
   model sources
 - **THEN** they contain no `grok/<slug>` entries from the Grok source
+
+### Requirement: Model Sources UI edits Grok configuration explicitly
+
+The model-source create dialog SHALL offer OpenAI-compatible and Grok types.
+For Grok it SHALL pin the fixed endpoint, omit source API keys, enforce Responses
+streaming, and edit one `grok/<public-id>=<upstream-model-id>` mapping per line.
+Edit SHALL keep the kind read-only and persist changed upstream mappings without
+sending a key. Existing OpenAI-compatible forms SHALL retain their behavior.
+
+#### Scenario: Grok create submits mappings without a key
+
+- **WHEN** an operator creates a Grok source with valid mapping lines
+- **THEN** each model row carries its public id and upstream metadata and the request has no API key
+
+#### Scenario: Mapping edit changes upstream identity
+
+- **WHEN** an existing public id is assigned a different upstream model
+- **THEN** the update includes that model row with the new mapping and no API key

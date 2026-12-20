@@ -98,3 +98,9 @@
 - [x] 7.3 `npx --yes @fission-ai/openspec@1.16.0 validate --type change
   --strict --no-interactive -- add-grok-subscription-source` and
   `validate --specs` stay green.
+
+## 8. Dashboard configuration
+
+- [x] 8.1 Add kind-aware create/edit forms with fixed Grok endpoint and capabilities.
+- [x] 8.2 Edit per-line public/upstream mappings without sending a source API key.
+- [x] 8.3 Cover create/edit/schema/helper behavior and all five locales; typecheck, lint and focused tests pass.

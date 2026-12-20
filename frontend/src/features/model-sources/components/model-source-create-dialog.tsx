@@ -1,6 +1,6 @@
 import { useReducer } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -15,13 +15,20 @@ import {
 import { Form } from "@/components/ui/form";
 import { ModelSourceFormFields } from "@/features/model-sources/components/model-source-form-fields";
 import {
-  initialModelSourceDraft,
   createModelSourceFormSchema,
+  grokModelInputsFromForm,
+  initialGrokModelSourceDraft,
+  initialModelSourceDraft,
   modelInputsFromForm,
   modelSourceDraftReducer,
   type ModelSourceFormValues,
 } from "@/features/model-sources/components/model-source-form";
-import type { ModelSourceCreateRequest } from "@/features/model-sources/schemas";
+import {
+  GROK_SUBSCRIPTION_BASE_URL,
+  MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  type ModelSourceCreateRequest,
+  type ModelSourceKind,
+} from "@/features/model-sources/schemas";
 
 export type ModelSourceCreateDialogProps = {
   open: boolean;
@@ -38,29 +45,53 @@ export function ModelSourceCreateDialog({
 }: ModelSourceCreateDialogProps) {
   const { t } = useTranslation();
   const form = useForm<ModelSourceFormValues>({
-    resolver: zodResolver(createModelSourceFormSchema(t)),
+    // The resolver rebuilds per kind so the Grok contract (fixed endpoint, no
+    // API key, mapping-line models) validates without remounting the form.
+    resolver: (values, context, options) =>
+      zodResolver(createModelSourceFormSchema(t, values.kind))(values, context, options),
     defaultValues: {
+      kind: "openai_compatible",
       name: "",
       baseUrl: "",
       apiKey: "",
       models: "",
     },
   });
+  const kind = useWatch({ control: form.control, name: "kind" });
+  const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, initialModelSourceDraft);
 
+  const handleKindChange = (nextKind: ModelSourceKind) => {
+    form.setValue("kind", nextKind);
+    // The two kinds list models in different formats and a Grok source owns a
+    // single fixed endpoint, so switching resets both instead of carrying
+    // half-interpretable text over.
+    form.setValue("baseUrl", nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? GROK_SUBSCRIPTION_BASE_URL : "");
+    form.setValue("models", "");
+    updateDraft(nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? initialGrokModelSourceDraft : initialModelSourceDraft);
+  };
+
   const handleSubmit = async (values: ModelSourceFormValues) => {
+    const kind = values.kind;
+    const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
     const payload: ModelSourceCreateRequest = {
+      kind,
       name: values.name,
       baseUrl: values.baseUrl,
-      apiKey: values.apiKey.trim() ? values.apiKey.trim() : undefined,
       supportsChatCompletions: draft.supportsChatCompletions,
       supportsResponses: draft.supportsResponses,
       supportsAudioTranscriptions: draft.supportsAudioTranscriptions,
       supportsEmbeddings: draft.supportsEmbeddings,
       supportsDecisions: draft.supportsDecisions,
       supportsSystemone: draft.supportsSystemone,
-      models: modelInputsFromForm(values, draft),
+      models: isGrok ? grokModelInputsFromForm(values, draft) : modelInputsFromForm(values, draft),
     };
+    // grok_subscription sources store no source API key: sending the field at
+    // all would fail the backend contract. An empty OpenAI-compatible key
+    // keeps meaning "no key".
+    if (!isGrok) {
+      payload.apiKey = values.apiKey.trim() ? values.apiKey.trim() : undefined;
+    }
     await onSubmit(payload);
     onOpenChange(false);
   };
@@ -69,8 +100,8 @@ export function ModelSourceCreateDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-2xl">
         <DialogHeader className="shrink-0 px-6 pt-6 pr-12 pb-2">
-	          <DialogTitle>{t("modelSources.createDialog.title")}</DialogTitle>
-	          <DialogDescription>{t("modelSources.createDialog.description")}</DialogDescription>
+          <DialogTitle>{t("modelSources.createDialog.title")}</DialogTitle>
+          <DialogDescription>{t("modelSources.createDialog.description")}</DialogDescription>
         </DialogHeader>
 
         <Form {...form}>
@@ -83,12 +114,16 @@ export function ModelSourceCreateDialog({
                 control={form.control}
                 draft={draft}
                 updateDraft={updateDraft}
+                kind={kind}
+                kindLabel={t(isGrok ? "modelSources.kinds.grokSubscription" : "modelSources.kinds.openaiCompatible")}
+                kindEditable
+                onKindChange={handleKindChange}
                 apiKeyLabel={t("modelSources.fields.upstreamApiKey")}
               />
             </div>
             <DialogFooter className="shrink-0 border-t px-6 py-4">
               <Button type="submit" disabled={busy || form.formState.isSubmitting}>
-	                {t("common.actions.create")}
+                {t("common.actions.create")}
               </Button>
             </DialogFooter>
           </form>

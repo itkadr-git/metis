@@ -58,6 +58,7 @@ describe("useModelSources", () => {
     await waitFor(() => expect(result.current.modelSourcesQuery.isSuccess).toBe(true));
 
     await result.current.createMutation.mutateAsync({
+      kind: "openai_compatible",
       name: "Source One",
       baseUrl: "https://source.example/v1",
       apiKey: "token",
