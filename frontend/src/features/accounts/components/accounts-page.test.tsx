@@ -23,15 +23,29 @@ vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
     isSuccess: true,
     error: null,
   })),
+  useProviderActivations: vi.fn(() => ({
+    data: [],
+    isPending: false,
+    error: null,
+  })),
   useProviderAccountMutations: vi.fn(() => ({
     onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    cursorOnboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
     deleteMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
     stateMutation: { isPending: false, error: null, mutateAsync: vi.fn(), variables: undefined },
   })),
 }));
 
-vi.mock("@/features/provider-accounts/hooks/use-grok-device-auth", () => ({
-  useGrokDeviceAuth: vi.fn(() => ({
+vi.mock("@/features/provider-accounts/hooks/use-antigravity-actions", () => ({
+  useAntigravityAccountActivation: vi.fn(() => idleMutation()),
+  useAntigravityPromoActions: vi.fn(() => ({
+    startMutation: idleMutation(),
+    completeMutation: idleMutation(),
+  })),
+}));
+
+vi.mock("@/features/provider-accounts/hooks/use-copilot-device-auth", () => ({
+  useCopilotDeviceAuth: vi.fn(() => ({
     state: { status: "idle" },
     start: vi.fn(),
     reset: vi.fn(),

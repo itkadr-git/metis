@@ -34,7 +34,7 @@ describe("PoolSummary", () => {
     expect(screen.getByText("5h credits")).toBeInTheDocument();
     expect(screen.getByText("450")).toBeInTheDocument();
     expect(screen.getByText("7d credits")).toBeInTheDocument();
-    expect(screen.getByText("15.1K")).toBeInTheDocument();
+    expect(screen.getByText("15.12K")).toBeInTheDocument();
     expect(screen.getByText("30d credits")).toBeInTheDocument();
     expect(screen.getByText("2.27K")).toBeInTheDocument();
   });
