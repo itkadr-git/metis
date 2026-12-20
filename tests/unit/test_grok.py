@@ -1,0 +1,757 @@
+"""Unit coverage for the Grok subscription serving client.
+
+Focus: deterministic fake-HTTP/fake-SSE behavior of the Grok CLI chat-proxy
+relay -- pinned CLI identity headers, unsupported-field stripping, event and
+usage preservation, bounded streaming (idle gap, event size, stream size),
+distinct 401/403/402/426/429 mappings, mid-stream drops that never invent
+terminal events, and credential-safe transport errors on the direct and
+routed egress paths.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from typing import Any, cast
+
+import aiohttp
+import pytest
+from aiohttp_socks import ProxyError
+
+import app.core.clients.grok as grok_module
+from app.core.clients.codex import CodexTransportError
+from app.core.clients.grok import (
+    GROK_CLI_CHAT_PROXY_BASE_URL,
+    GROK_CLI_CLIENT_IDENTIFIER,
+    GROK_CLI_CLIENT_VERSION,
+    GROK_CLI_TOKEN_AUTH,
+    GROK_CLI_USER_AGENT,
+    GROK_RESPONSES_PATH,
+    GROK_STREAM_TRUNCATED_MESSAGE,
+    GROK_TERMINAL_EVENT_TYPES,
+    GROK_TRANSPORT_ERROR_MESSAGE,
+    GROK_UNSUPPORTED_REQUEST_FIELDS,
+    GrokStreamError,
+    GrokStreamEvent,
+    GrokUpstreamError,
+    build_grok_request_headers,
+    grok_usage_from_event,
+    stream_grok_response,
+    strip_unsupported_grok_request_fields,
+)
+from app.core.clients.stream_errors import StreamEventTooLargeError, StreamIdleTimeoutError
+from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+
+pytestmark = pytest.mark.unit
+
+ROUTE = ResolvedUpstreamRoute(
+    mode="account_bound",
+    pool_id="pool_grok",
+    endpoint=ResolvedProxyEndpoint("ep_grok", "socks5", "proxy.test", 1080),
+)
+SSE_HEADERS = {"Content-Type": "text/event-stream"}
+
+
+# -- fakes ---------------------------------------------------------------------
+
+
+class _FakeContent:
+    def __init__(self, chunks: list[bytes], *, error_after: BaseException | None = None) -> None:
+        self._chunks = list(chunks)
+        self._error_after = error_after
+
+    def iter_chunked(self, _size: int) -> AsyncIterator[bytes]:
+        return self._iter()
+
+    async def _iter(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+        if self._error_after is not None:
+            raise self._error_after
+
+    async def read(self, _size: int = -1) -> bytes:
+        return b"".join(self._chunks)
+
+
+class _HangingContent:
+    """Never delivers a chunk; proves the idle gap bound fires."""
+
+    def iter_chunked(self, _size: int) -> AsyncIterator[bytes]:
+        return self._iter()
+
+    async def _iter(self) -> AsyncIterator[bytes]:
+        await asyncio.sleep(30)
+        yield b""
+
+
+class _FakeResponse:
+    def __init__(
+        self,
+        *,
+        status: int,
+        headers: dict[str, str] | None = None,
+        chunks: list[bytes] | None = None,
+        hanging: bool = False,
+        error_after: BaseException | None = None,
+    ) -> None:
+        self.status = status
+        self.headers = headers or {}
+        self.content: Any = _HangingContent() if hanging else _FakeContent(chunks or [], error_after=error_after)
+        self.released = 0
+
+    async def __aenter__(self) -> _FakeResponse:
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        del exc_type, exc, tb
+        self.released += 1
+        return False
+
+    async def release(self) -> None:
+        self.released += 1
+
+
+class _FakeSession:
+    def __init__(self, *, response: _FakeResponse | None = None, error: BaseException | None = None) -> None:
+        self._response = response
+        self._error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def post(self, url: str, **kwargs: Any) -> _FakeResponse:
+        self.calls.append({"url": url, **kwargs})
+        if self._error is not None:
+            raise self._error
+        assert self._response is not None
+        return self._response
+
+
+class _SessionLease:
+    def __init__(self, session: _FakeSession) -> None:
+        self._session = session
+        self.released = 0
+
+    def __call__(self, _session: Any = None) -> _SessionLease:
+        return self
+
+    async def __aenter__(self) -> _FakeSession:
+        return self._session
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        del exc_type, exc, tb
+        self.released += 1
+        return False
+
+
+class _FakeCodexClient:
+    def __init__(self, *, response: _FakeResponse | None = None, error: BaseException | None = None) -> None:
+        self._response = response
+        self._error = error
+        self.calls: list[dict[str, Any]] = []
+        self.closed = 0
+
+    async def request(self, method: str, url: str, *, route: Any, **kwargs: Any) -> _FakeResponse:
+        del route
+        self.calls.append({"method": method, "url": url, **kwargs})
+        if self._error is not None:
+            raise self._error
+        assert self._response is not None
+        return self._response
+
+    async def close(self) -> None:
+        self.closed += 1
+
+
+def _install_session(monkeypatch: pytest.MonkeyPatch, session: _FakeSession) -> _SessionLease:
+    lease = _SessionLease(session)
+    monkeypatch.setattr(grok_module, "lease_http_session", lease)
+    return lease
+
+
+# -- helpers -------------------------------------------------------------------
+
+
+def _payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": "grok-code-fast-1",
+        "input": "Reply exactly: OK",
+        "stream": True,
+        "previous_response_id": "resp_old",
+        "stream_options": {"include_usage": True},
+        "safety_identifier": "client-1",
+        "prompt_cache_retention": "24h",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _frame(event_type: str | None, payload: dict[str, Any]) -> bytes:
+    data = json.dumps(payload, separators=(",", ":"))
+    if event_type:
+        return f"event: {event_type}\ndata: {data}\n\n".encode("utf-8")
+    return f"data: {data}\n\n".encode("utf-8")
+
+
+def _completed_frame() -> bytes:
+    return _frame(
+        "response.completed",
+        {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_grok_1",
+                "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+            },
+        },
+    )
+
+
+def _sse_response(chunks: list[bytes]) -> _FakeResponse:
+    return _FakeResponse(status=200, headers=SSE_HEADERS, chunks=chunks)
+
+
+async def _collect(generator: Any, *, close: bool = True) -> list[GrokStreamEvent]:
+    events = [event async for event in generator]
+    if close:
+        await generator.aclose()
+    return events
+
+
+# -- egress guard and request validation ---------------------------------------
+
+
+async def test_stream_requires_access_token_before_any_io() -> None:
+    generator = stream_grok_response(_payload(), access_token="")
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await anext(generator)
+    assert exc_info.value.code == "invalid_request"
+    assert exc_info.value.message == "Grok response streaming requires an access token"
+
+
+async def test_stream_requires_route_or_direct_egress_opt_in() -> None:
+    # The guard raises before any network I/O, so no session is even installed.
+    generator = stream_grok_response(_payload(), access_token="tok")
+    with pytest.raises(ValueError, match="allow_direct_egress"):
+        await anext(generator)
+
+
+# -- payload strip and identity headers -----------------------------------------
+
+
+def test_strip_unsupported_fields_removes_only_those_keys() -> None:
+    payload = _payload()
+    body = strip_unsupported_grok_request_fields(payload)
+    for field in GROK_UNSUPPORTED_REQUEST_FIELDS:
+        assert field not in body
+    assert body["model"] == "grok-code-fast-1"
+    assert body["input"] == "Reply exactly: OK"
+    assert body["stream"] is True
+    # The caller's payload is never mutated.
+    assert payload["previous_response_id"] == "resp_old"
+    assert payload["prompt_cache_retention"] == "24h"
+
+
+def test_strip_helper_accepts_absent_fields_and_rejects_non_objects() -> None:
+    assert strip_unsupported_grok_request_fields({"model": "grok"}) == {"model": "grok"}
+    with pytest.raises(ValueError, match="JSON object"):
+        strip_unsupported_grok_request_fields(cast(Any, ["not", "an", "object"]))
+
+
+async def test_direct_stream_posts_stripped_body_with_cli_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(
+        response=_sse_response([_frame("response.created", {"type": "response.created"}), _completed_frame()])
+    )
+    lease = _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="grok-token", allow_direct_egress=True))
+
+    assert len(session.calls) == 1
+    call = session.calls[0]
+    assert call["url"] == f"{GROK_CLI_CHAT_PROXY_BASE_URL}{GROK_RESPONSES_PATH}"
+    body = call["json"]
+    assert "previous_response_id" not in body
+    assert "stream_options" not in body
+    assert "safety_identifier" not in body
+    assert "prompt_cache_retention" not in body
+    assert body["model"] == "grok-code-fast-1"
+    headers = call["headers"]
+    assert headers["Authorization"] == "Bearer grok-token"
+    assert headers["Accept"] == "text/event-stream"
+    assert headers["Content-Type"] == "application/json"
+    assert headers["X-XAI-Token-Auth"] == GROK_CLI_TOKEN_AUTH == "xai-grok-cli"
+    assert headers["x-grok-client-version"] == GROK_CLI_CLIENT_VERSION
+    assert headers["x-grok-client-identifier"] == GROK_CLI_CLIENT_IDENTIFIER == "grok-shell"
+    assert headers["User-Agent"] == GROK_CLI_USER_AGENT
+    assert lease.released == 1
+    assert [event.event_type for event in events] == ["response.created", "response.completed"]
+
+
+def test_build_grok_request_headers_attaches_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(grok_module, "get_request_id", lambda: "req-42")
+    headers = build_grok_request_headers("tok")
+    assert headers["x-request-id"] == "req-42"
+
+
+async def test_stream_accepts_base_url_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession(response=_sse_response([_completed_frame()]))
+    _install_session(monkeypatch, session)
+
+    await _collect(
+        stream_grok_response(
+            _payload(),
+            access_token="tok",
+            base_url="https://chat-proxy.test/v1/",
+            allow_direct_egress=True,
+        )
+    )
+
+    assert session.calls[0]["url"] == f"https://chat-proxy.test/v1{GROK_RESPONSES_PATH}"
+
+
+# -- event and usage preservation ------------------------------------------------
+
+
+async def test_events_are_relayed_in_order_with_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        _frame("response.created", {"type": "response.created", "response": {"id": "resp_grok_1"}}),
+        _frame("response.output_text.delta", {"type": "response.output_text.delta", "delta": "OK"}),
+        _completed_frame(),
+    ]
+    session = _FakeSession(response=_sse_response(frames))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.event_type for event in events] == [
+        "response.created",
+        "response.output_text.delta",
+        "response.completed",
+    ]
+    assert events[1].payload["delta"] == "OK"
+    completed_response = events[2].payload["response"]
+    assert isinstance(completed_response, dict)
+    assert completed_response["id"] == "resp_grok_1"
+
+
+async def test_keepalive_and_non_object_blocks_are_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = (
+        b": keepalive\n\n"
+        b'event: response.created\ndata: {"type": "response.created"}\n\n'
+        b"data: [DONE]\n\n"
+        b"event: ping\ndata: not-json\n\n" + _completed_frame()
+    )
+    session = _FakeSession(response=_sse_response([raw]))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.event_type for event in events] == ["response.created", "response.completed"]
+
+
+async def test_framing_survives_split_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = _completed_frame()
+    middle = len(frame) // 2
+    chunks = [frame[:5], frame[5:middle], frame[middle:]]
+    session = _FakeSession(response=_sse_response(chunks))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.event_type for event in events] == ["response.completed"]
+
+
+async def test_crlf_framing_is_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = _completed_frame().replace(b"\n", b"\r\n")
+    session = _FakeSession(response=_sse_response([frame]))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.event_type for event in events] == ["response.completed"]
+
+
+def test_usage_is_extracted_from_completed_event() -> None:
+    event = GrokStreamEvent(
+        event_type="response.completed",
+        payload={
+            "type": "response.completed",
+            "response": {"id": "r", "usage": {"input_tokens": 12, "total_tokens": 15}},
+        },
+    )
+    usage = grok_usage_from_event(event.payload)
+    assert usage is not None
+    assert usage["input_tokens"] == 12
+    assert usage["total_tokens"] == 15
+
+
+def test_usage_helper_covers_toplevel_and_missing_shapes() -> None:
+    assert grok_usage_from_event({"type": "response.output_text.delta", "delta": "x"}) is None
+    assert grok_usage_from_event({"type": "usage", "usage": {"total_tokens": 7}}) == {"total_tokens": 7}
+    assert grok_usage_from_event({"type": "response.failed", "response": {"error": "nope"}}) is None
+
+
+# -- terminal events and mid-stream drops ----------------------------------------
+
+
+@pytest.mark.parametrize("terminal", sorted(GROK_TERMINAL_EVENT_TYPES))
+async def test_clean_end_after_terminal_event(monkeypatch: pytest.MonkeyPatch, terminal: str) -> None:
+    frames = [_frame("response.created", {"type": "response.created"}), _frame(terminal, {"type": terminal})]
+    session = _FakeSession(response=_sse_response(frames))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.event_type for event in events] == ["response.created", terminal]
+
+
+async def test_midstream_eof_raises_truncated_without_terminal_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = [
+        _frame("response.created", {"type": "response.created"}),
+        _frame("response.output_text.delta", {"type": "response.output_text.delta", "delta": "O"}),
+    ]
+    session = _FakeSession(response=_sse_response(frames))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokStreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "stream_truncated"
+    assert exc_info.value.message == GROK_STREAM_TRUNCATED_MESSAGE
+
+
+async def test_midstream_read_error_maps_to_safe_transport_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    leaked = "https://user:secret@cli-chat-proxy.grok.com failed"
+    frames = [_frame("response.created", {"type": "response.created"})]
+    session = _FakeSession(
+        response=_FakeResponse(
+            status=200,
+            headers=SSE_HEADERS,
+            chunks=frames,
+            error_after=aiohttp.ClientError(leaked),
+        )
+    )
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    seen: list[GrokStreamEvent] = []
+    with pytest.raises(GrokStreamError) as exc_info:
+        async for event in generator:
+            seen.append(event)
+    await generator.aclose()
+    assert exc_info.value.code == "transport_error"
+    assert exc_info.value.message == GROK_TRANSPORT_ERROR_MESSAGE
+    assert leaked not in str(exc_info.value)
+    assert "secret" not in caplog.text
+    assert "ClientError" in caplog.text
+    # The relay never fabricated a terminal event for the dropped stream.
+    assert [event.event_type for event in seen] == ["response.created"]
+
+
+async def test_partial_trailing_block_is_not_relayed_as_an_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    completed = _completed_frame()
+    partial = b'event: response.completed\ndata: {"type": "response.comp'  # cut mid-frame
+    session = _FakeSession(response=_sse_response([completed[:10], partial]))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokStreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "stream_truncated"
+
+
+# -- bounded streaming ------------------------------------------------------------
+
+
+async def test_idle_gap_raises_stream_idle_timeout_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession(response=_FakeResponse(status=200, headers=SSE_HEADERS, chunks=[], hanging=True))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(
+        _payload(), access_token="tok", allow_direct_egress=True, idle_timeout_seconds=0.05
+    )
+    with pytest.raises(StreamIdleTimeoutError):
+        await _collect(generator)
+
+
+async def test_oversized_event_raises_event_too_large(monkeypatch: pytest.MonkeyPatch) -> None:
+    big_frame = _frame("response.output_text.delta", {"type": "response.output_text.delta", "delta": "x" * 128})
+    session = _FakeSession(response=_sse_response([big_frame]))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True, max_event_bytes=64)
+    with pytest.raises(StreamEventTooLargeError):
+        await _collect(generator)
+
+
+async def test_stream_byte_cap_raises_event_too_large(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        _frame("response.created", {"type": "response.created"}),
+        _frame("response.output_text.delta", {"type": "response.output_text.delta", "delta": "y" * 64}),
+    ]
+    session = _FakeSession(response=_sse_response(frames))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True, max_stream_bytes=80)
+    with pytest.raises(StreamEventTooLargeError):
+        await _collect(generator)
+
+
+# -- upstream status classification -----------------------------------------------
+
+
+def _error_response(status: int, body: bytes) -> _FakeResponse:
+    return _FakeResponse(status=status, headers={"Content-Type": "application/json"}, chunks=[body])
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message"),
+    [
+        (401, "invalid_credentials", "Grok credentials were rejected by the upstream"),
+        (403, "credential_forbidden", "Grok credentials are not allowed for this request"),
+        (402, "payment_required", "Grok credits are exhausted; a Grok subscription or credits are required"),
+        (426, "client_version_outdated", "The pinned Grok CLI client version was rejected as outdated"),
+    ],
+)
+async def test_status_rejections_map_to_fixed_errors(
+    monkeypatch: pytest.MonkeyPatch, status: int, code: str, message: str
+) -> None:
+    session = _FakeSession(response=_error_response(status, b'{"error":"ignored upstream text"}'))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == code
+    assert exc_info.value.message == message
+    assert exc_info.value.status_code == status
+
+
+async def test_429_with_free_usage_marker_maps_to_free_usage_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = b'{"error":{"code":"subscription:free-usage-exhausted","message":"tokens (actual/limit): 1053503/1000000"}}'
+    session = _FakeSession(response=_error_response(429, body))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "free_usage_exhausted"
+    assert exc_info.value.message == "The Grok account free usage is exhausted"
+    assert "1053503" not in str(exc_info.value)
+
+
+async def test_generic_429_maps_to_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession(response=_error_response(429, b'{"error":{"message":"Too many requests"}}'))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "rate_limited"
+    assert exc_info.value.message == "The Grok upstream rate limit was hit"
+
+
+async def test_unknown_status_keeps_status_code_and_generic_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(response=_error_response(500, b'{"error":"service detail"}'))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "http_500"
+    assert exc_info.value.message == "Grok upstream request failed"
+    assert "service detail" not in str(exc_info.value)
+
+
+async def test_non_sse_200_rejected_as_invalid_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession(response=_error_response(200, b'{"id":"resp","choices":[]}'))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "invalid_response"
+    assert exc_info.value.message == "Grok upstream returned a non-SSE response"
+    assert exc_info.value.status_code == 200
+
+
+async def test_426_outdated_body_is_never_echoed(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = (
+        b'{"error":"Your Grok CLI version (0.2.120) is outdated. '
+        b'Please update to version 1.0.13 or later via grok update."}'
+    )
+    session = _FakeSession(response=_error_response(426, body))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "client_version_outdated"
+    assert "0.2.120" not in str(exc_info.value)
+
+
+async def test_error_response_body_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession(
+        response=_error_response(401, b'{"error":"' + b"x" * (grok_module.GROK_ERROR_BODY_MAX_BYTES * 4) + b'"}')
+    )
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "invalid_credentials"
+
+
+# -- direct transport failures -----------------------------------------------------
+
+
+async def test_direct_transport_failure_maps_to_fixed_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    session = _FakeSession(error=ProxyError("socks5://user:pass@gateway:1080 failed"))
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "transport_error"
+    assert exc_info.value.message == GROK_TRANSPORT_ERROR_MESSAGE
+    assert "user:pass@gateway" not in str(exc_info.value)
+    assert "user:pass@gateway" not in caplog.text
+    assert "ProxyError" in caplog.text
+
+
+async def test_direct_response_context_exits_after_full_consume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = _sse_response([_completed_frame()])
+    session = _FakeSession(response=response)
+    _install_session(monkeypatch, session)
+
+    await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert response.released == 1
+
+
+async def test_direct_response_context_exits_on_early_break(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = [_frame("response.created", {"type": "response.created"}), _completed_frame()]
+    response = _sse_response(frames)
+    session = _FakeSession(response=response)
+    _install_session(monkeypatch, session)
+
+    generator = stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True)
+    async for _event in generator:
+        break
+    await generator.aclose()
+
+    assert response.released == 1
+
+
+# -- routed path -------------------------------------------------------------------
+
+
+async def test_stream_via_route_posts_unbuffered_and_relays() -> None:
+    response = _sse_response([_frame("response.created", {"type": "response.created"}), _completed_frame()])
+    client = _FakeCodexClient(response=response)
+
+    events = await _collect(
+        stream_grok_response(_payload(), access_token="tok", route=ROUTE, codex_client=cast(Any, client))
+    )
+
+    assert len(client.calls) == 1
+    call = client.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"] == f"{GROK_CLI_CHAT_PROXY_BASE_URL}{GROK_RESPONSES_PATH}"
+    assert call["buffer_response"] is False
+    assert "stream_options" not in call["json"]
+    assert call["headers"]["X-XAI-Token-Auth"] == GROK_CLI_TOKEN_AUTH
+    assert [event.event_type for event in events] == ["response.created", "response.completed"]
+    assert client.closed == 0
+    assert response.released == 1
+
+
+async def test_route_transport_error_maps_to_fixed_message(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    client = _FakeCodexClient(error=CodexTransportError("proxy credential leak"))
+
+    generator = stream_grok_response(_payload(), access_token="tok", route=ROUTE, codex_client=cast(Any, client))
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "transport_error"
+    assert exc_info.value.message == GROK_TRANSPORT_ERROR_MESSAGE
+    assert "leak" not in str(exc_info.value)
+
+
+async def test_owned_route_client_is_closed_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    constructed: list[_FakeCodexClient] = []
+
+    def _owned_factory(_session: object) -> _FakeCodexClient:
+        client = _FakeCodexClient(response=_sse_response([_completed_frame()]))
+        constructed.append(client)
+        return client
+
+    monkeypatch.setattr(grok_module, "CodexClient", _owned_factory)
+    monkeypatch.setattr(grok_module, "create_codex_session", lambda: object())
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", route=ROUTE))
+
+    assert [event.event_type for event in events] == ["response.completed"]
+    assert constructed[0].closed == 1
+
+
+async def test_owned_route_client_is_closed_after_upstream_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    constructed: list[_FakeCodexClient] = []
+
+    def _owned_factory(_session: object) -> _FakeCodexClient:
+        client = _FakeCodexClient(response=_error_response(401, b'{"error":"invalid token"}'))
+        constructed.append(client)
+        return client
+
+    monkeypatch.setattr(grok_module, "CodexClient", _owned_factory)
+    monkeypatch.setattr(grok_module, "create_codex_session", lambda: object())
+
+    generator = stream_grok_response(_payload(), access_token="tok", route=ROUTE)
+    with pytest.raises(GrokUpstreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "invalid_credentials"
+    assert constructed[0].closed == 1
+
+
+async def test_routed_response_released_on_early_break() -> None:
+    frames = [_frame("response.created", {"type": "response.created"}), _completed_frame()]
+    response = _sse_response(frames)
+    client = _FakeCodexClient(response=response)
+
+    generator = stream_grok_response(_payload(), access_token="tok", route=ROUTE, codex_client=cast(Any, client))
+    async for _event in generator:
+        break
+    await generator.aclose()
+
+    assert response.released == 1
+
+
+async def test_routed_midstream_eof_raises_truncated() -> None:
+    frames = [_frame("response.created", {"type": "response.created"})]
+    response = _sse_response(frames)
+    client = _FakeCodexClient(response=response)
+
+    generator = stream_grok_response(_payload(), access_token="tok", route=ROUTE, codex_client=cast(Any, client))
+    with pytest.raises(GrokStreamError) as exc_info:
+        await _collect(generator)
+    assert exc_info.value.code == "stream_truncated"
+    assert response.released == 1

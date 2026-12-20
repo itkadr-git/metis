@@ -35,6 +35,20 @@ selection) are designed against a stable typed surface.
   text, URLs or tokens.
 - **Deterministic tests** under `tests/unit/test_xai_oauth.py` using fake
   HTTP responses -- no network, no database.
+- **New isolated serving client** `app/core/clients/grok.py`: the Grok CLI
+  chat-proxy relay (`POST https://cli-chat-proxy.grok.com/v1/responses`) that
+  spends the OAuth credentials. It sends the pinned public Grok CLI identity
+  headers, strips the four Responses fields the chat proxy does not accept
+  from a copy of the payload, relays the upstream SSE events and usage as
+  delivered, and bounds consumption (idle gap, per-event bytes, stream bytes).
+- **Distinct failure taxonomy**: 401/403 credential errors, 402 payment, 426
+  client-version signal, 429 free-usage-exhausted markers versus generic 429,
+  unknown statuses as `http_<status>`, non-SSE 200 as `invalid_response` --
+  all with fixed credential-safe messages; a stream that ends before a
+  terminal event fails as `stream_truncated` and never invents one.
+- **Deterministic fake-HTTP/fake-SSE tests** under `tests/unit/test_grok.py`,
+  including mid-stream drops, with no network, no database and no live
+  accounts.
 
 Not in this change: account persistence, dashboard/API surface, routing,
 selection, polling loops or schedulers, live credentials -- each arrives with
@@ -48,6 +62,10 @@ the Grok integration change that consumes this client.
   token exchange contracts, poll outcome semantics (pending, slow down,
   denied, expired), refresh preservation, expiry computation, the egress
   opt-in requirement, credential-safe errors, and claims extraction.
+- `grok-serving`: the Grok CLI chat-proxy serving surface -- the pinned CLI
+  identity headers, the provider-boundary request-field strip, event and
+  usage relay semantics, bounded streaming, the distinct status taxonomy, and
+  truncation without invented terminal events.
 
 ### Modified Capabilities
 
@@ -56,7 +74,8 @@ the Grok integration change that consumes this client.
 ## Impact
 
 - Code: `app/core/clients/xai_oauth.py` (new),
-  `tests/unit/test_xai_oauth.py` (new).
+  `app/core/clients/grok.py` (new), `tests/unit/test_xai_oauth.py` (new),
+  `tests/unit/test_grok.py` (new).
 - OpenSpec: `openspec/changes/add-grok-provider/` (new).
 - No edits to existing files, no `CODEX_LB_*` settings, no schema migration,
   no dashboard-visible surface, no routing or persistence changes.

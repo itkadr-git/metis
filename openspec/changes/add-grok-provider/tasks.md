@@ -31,3 +31,30 @@
 
 - [x] 3.1 Run Ruff check/format, `ty check`, the new unit suite, and strict
   OpenSpec validation for the change and the specs tree.
+
+## 4. Serving client
+
+- [x] 4.1 Add `app/core/clients/grok.py` with the chat-proxy serving
+  constants (endpoint, pinned Grok CLI identity headers, bounds) and the
+  typed `GrokStreamEvent` relay over the shared session or a resolved route,
+  behind the same egress opt-in guard.
+- [x] 4.2 Strip the four unsupported Responses fields from a copy of the
+  payload at the provider boundary, and relay upstream SSE events and usage
+  with CR/LF/CRLF and split-chunk framing.
+- [x] 4.3 Bound streaming (idle gap, per-event bytes, stream bytes,
+  pre-stream error bodies) and classify pre-stream failures distinctly:
+  401/403 credentials, 402 payment, 426 version, 429 free-usage versus
+  generic rate limit, `http_<status>`, and non-SSE 200 as `invalid_response`.
+- [x] 4.4 Fail truncated streams as `stream_truncated` and mid-stream
+  transport losses as the fixed `transport_error` without inventing terminal
+  events, releasing responses and constructed clients on success, failure
+  and early abandonment.
+
+## 5. Tests and verification
+
+- [x] 5.1 Cover the serving contract in `tests/unit/test_grok.py` with
+  deterministic fake HTTP/SSE: identity headers, payload strip, event/usage
+  relay, framing splits, bounds, every status mapping, mid-stream EOF and
+  read drops, and ownership/release on success, failure and early break.
+- [x] 5.2 Run Ruff check/format, `ty check`, the unit suite, and strict
+  OpenSpec validation for the change and the specs tree.

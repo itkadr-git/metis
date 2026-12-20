@@ -14,6 +14,9 @@ xAI's refresh behavior differs from OpenAI's rotating single-use tokens.
 
 - One typed module that can start a device authorization, poll it to tokens
   or a typed pending outcome, refresh tokens, and extract identity claims.
+- A serving-side module that spends those credentials: relay Responses
+  requests over the Grok CLI chat proxy as HTTP SSE, with bounded streaming
+  and honest failure semantics.
 - Reuse the repository's egress discipline: shared session or resolved route,
   direct egress only with an explicit opt-in, credential-safe fixed errors.
 - Deterministic unit coverage with fake HTTP only.
@@ -67,6 +70,60 @@ constant. Server `error_description`, transport exception text and URLs are
 never echoed -- they can embed token fragments or proxy credentials -- and
 transport logging records only the exception class name and request id. The
 raise is unchained so no traceback prints the underlying text either.
+
+### Serving relays upstream events; it does not transform them
+
+`stream_grok_response` yields every JSON SSE event in arrival order with its
+`event:` type and parsed payload; usage stays on the terminal
+`response.completed` payload, exposed by `grok_usage_from_event` for both the
+`response.usage` and top-level shapes. Comment-only and non-object data
+blocks are skipped rather than fabricated into events.
+
+### The CLI chat proxy is the serving endpoint, with pinned CLI identity
+
+Subscription free-usage lives on `cli-chat-proxy.grok.com/v1`, which verifies
+the official Grok CLI by its identity headers and answers 426 when the
+reported version is below its floor. The endpoint, `X-XAI-Token-Auth`,
+`x-grok-client-identifier`, `x-grok-client-version` and `User-Agent` are
+pinned as public constants; if xAI raises the floor, the fix is one
+constants block, same trade as the OAuth endpoints.
+
+### Unsupported Responses fields are stripped at the provider boundary only
+
+CodexLB speaks the full OpenAI Responses request shape; the chat proxy
+rejects a few OpenAI-only fields. `previous_response_id`, `stream_options`,
+`safety_identifier` and `prompt_cache_retention` are popped from a copy of
+the payload in this module and nowhere else, so routing and callers keep the
+full shape.
+
+### Status failures are classified distinctly
+
+401 and 403 are separate credential errors, 402 is payment required, 426 is a
+client-version signal, and the two 429 shapes are distinguished: bodies
+carrying free-usage-exhausted markers (`subscription:free-usage-exhausted`,
+`free usage`, `tokens (actual/limit)`) map to `free_usage_exhausted`, other
+429s to `rate_limited`. Every message is a fixed repository constant; bodies
+are read only up to a fixed byte bound and never echoed, because a buggy or
+hostile endpoint could reflect credentials.
+
+### Truncation is honest: no invented terminal events
+
+A stream that ends before a terminal event (`response.completed`,
+`response.failed`, `response.incomplete`, `error`) fails as
+`stream_truncated`; a mid-stream transport loss maps to the fixed
+`transport_error` message. The serving layer downstream must be able to
+distinguish "upstream stopped talking" from a completed response, so the
+client never appends a synthetic terminal event, and a trailing partial
+block is not relayed.
+
+### Streaming is bounded at the client
+
+Idle gaps raise the shared `StreamIdleTimeoutError`, oversized events and
+over-cap streams raise the shared `StreamEventTooLargeError`, and defaults
+(`GROK_STREAM_IDLE_TIMEOUT_SECONDS`, `GROK_MAX_EVENT_BYTES`,
+`GROK_MAX_STREAM_BYTES`) are caller-overridable. The byte framing reuses the
+relay's CR/LF/CRLF blank-line scanning semantics, so chunk splits and CRLF
+framing parse identically.
 
 ### Claims are decoded, never verified or logged
 
