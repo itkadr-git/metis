@@ -151,3 +151,42 @@ def test_cursor_import_preserves_other_provider_records(tmp_path) -> None:
     with pytest.raises(LocalAutologinConflictError, match="github_copilot.*cursor"):
         importer.import_batch("github_copilot@example.org;pw2", provider="cursor")
     assert store.load_credentials(2)["password"] == "pw1"
+
+
+def test_gemini_records_parse_without_a_secret() -> None:
+    recs, errs = parse("a@x.org;pw1\nb@x.org:pw2", require_totp=False)
+    assert errs == []
+    assert [(r["email"], r["password"], r["totp_secret"]) for r in recs] == [
+        ("a@x.org", "pw1", ""),
+        ("b@x.org", "pw2", ""),
+    ]
+
+
+def test_gemini_records_accept_an_optional_secret() -> None:
+    recs, errs = parse(f"a@x.org;pw1;{SECRET}", require_totp=False)
+    assert errs == []
+    assert recs[0]["totp_secret"] == SECRET
+
+
+def test_import_creates_gemini_records_with_the_provider(tmp_path) -> None:
+    store = _store(tmp_path)
+    importer = LocalAutologinImporter(store)
+    result = importer.import_batch("a@x.org;pw1", provider="gemini")
+    assert result["created"] == 1 and result["errors"] == []
+    n = result["items"][0]["n"]
+    assert store.account_provider(n) == "gemini"
+    assert store.credentials_complete(n) is True
+    credentials = store.load_credentials(n)
+    assert credentials["email"] == "a@x.org" and credentials["password"] == "pw1"
+    assert "totp_secret" not in credentials
+    assert store.queue_position(n) is not None
+
+
+def test_import_conflicts_between_gemini_and_cursor(tmp_path) -> None:
+    store = _store(tmp_path)
+    importer = LocalAutologinImporter(store)
+    first = importer.import_batch("a@x.org;pw1", provider="cursor")
+    n = first["items"][0]["n"]
+    with pytest.raises(LocalAutologinConflictError, match="cursor.*gemini"):
+        importer.import_batch("a@x.org;pw1", provider="gemini")
+    assert store.account_provider(n) == "cursor"

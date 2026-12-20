@@ -2186,6 +2186,7 @@
   "autologin.import.batchLabel": "Account batch",
   "autologin.import.providerGrok": "Grok (xAI)",
   "autologin.import.providerCursor": "Cursor",
+  "autologin.import.providerGemini": "Google Gemini",
   "autologin.import.placeholderOptionalTotp": "email:password:TOTP secret (optional), one account per line by default",
   "autologin.import.recordSeparator": "Between records",
   "autologin.import.emailPasswordSeparator": "Email → password",

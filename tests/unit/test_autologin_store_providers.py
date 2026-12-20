@@ -161,3 +161,40 @@ def test_grok_onboarding_marker_carries_the_provider_link(tmp_path) -> None:
     assert chatgpt_marker is not None
     assert "provider" not in chatgpt_marker
     assert chatgpt_marker["account_id"] == "acc-1"
+
+
+def test_gemini_records_need_only_email_and_password(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = store.create_account(EMAIL, provider="gemini")
+    assert store.account_provider(n) == "gemini"
+    store.save_credentials(n, email=EMAIL, password=PASSWORD)
+    assert store.credentials_complete(n) is True
+    attempt = store.claim_attempt(n, manual=True)
+    assert attempt["n"] == n
+    store.finish_attempt(n, attempt["attempt_id"], status="failed", step="cancelled")
+
+
+def test_gemini_claim_hint_names_email_and_password_without_totp(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = store.create_account(EMAIL, provider="gemini")
+    store.save_credentials(n, email=EMAIL)
+    with pytest.raises(ValueError, match="пароль"):
+        store.claim_attempt(n, manual=True)
+
+
+def test_gemini_records_accept_an_optional_totp_secret(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = store.create_account(EMAIL, provider="gemini")
+    store.save_credentials(n, email=EMAIL, password=PASSWORD, totp_secret=SECRET)
+    assert store.credentials_complete(n) is True
+
+
+def test_gemini_onboarding_marker_carries_the_provider_link(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = store.create_account(EMAIL, provider="gemini")
+    store.request_onboarding(n)
+    store.mark_onboarding(n, "done", provider="gemini", provider_account_key="google-subject-1")
+    marker = store.view_onboarding(n)
+    assert marker is not None
+    assert marker["provider"] == "gemini"
+    assert marker["provider_account_key"] == "google-subject-1"

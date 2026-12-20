@@ -422,3 +422,15 @@ async def test_autologin_import_forwards_cursor_provider(async_client, monkeypat
     assert response.status_code == 200
     assert request.await_args is not None
     assert request.await_args.kwargs["payload"]["provider"] == "cursor"
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_forwards_gemini_provider(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"created": 1, "queued_login": 1})
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={"provider": "gemini", "text": "user@example.com:password"},
+    )
+    assert response.status_code == 200
+    assert request.await_args is not None
+    assert request.await_args.kwargs["payload"]["provider"] == "gemini"

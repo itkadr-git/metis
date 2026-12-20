@@ -1493,6 +1493,7 @@
   "autologin.import.batchLabel": "Партия учёток",
   "autologin.import.providerGrok": "Grok (xAI)",
   "autologin.import.providerCursor": "Cursor",
+  "autologin.import.providerGemini": "Google Gemini",
   "autologin.import.placeholderOptionalTotp": "почта:пароль:секрет TOTP (необязательно), по умолчанию одна учётка на строку",
   "autologin.import.recordSeparator": "Между записями",
   "autologin.import.emailPasswordSeparator": "Почта → пароль",

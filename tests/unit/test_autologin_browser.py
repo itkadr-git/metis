@@ -519,3 +519,37 @@ async def test_sms_channel_returns_only_strict_boolean_fields() -> None:
         with pytest.raises(BrowserControlError, match="^Browser agent returned an invalid SMS channel result$"):
             await client.sms_channel()
     assert [(method, path, kw["json"]) for method, path, kw in session.calls] == [("POST", "/sms_channel", {})] * 4
+
+
+@pytest.mark.asyncio
+async def test_find_auth_code_maps_found_not_found_and_request_shape() -> None:
+    session = _Session(_json({"found": True, "match": "4/0AbCdEfGhIjKlMnOpQrStUvWxYz-12345"}), _json({"found": False}))
+    client = _client(session)
+    assert await client.find_auth_code() == "4/0AbCdEfGhIjKlMnOpQrStUvWxYz-12345"
+    assert await client.find_auth_code() is None
+    assert [(method, path, call["json"]) for method, path, call in session.calls] == [
+        ("POST", "/find", {"pattern": browser.GOOGLE_AUTH_CODE_PATTERN}),
+        ("POST", "/find", {"pattern": browser.GOOGLE_AUTH_CODE_PATTERN}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"found": 1},
+        {"found": "yes"},
+        {},
+        {"found": True},
+        {"found": True, "match": 42},
+        {"found": True, "match": ""},
+        {"found": True, "match": "not-a-code"},
+        {"found": True, "match": "4/short"},
+        {"found": True, "match": "4/0AbCdEfGhIjKlMnOpQrStUvWxYz-12345 with tail"},
+        {"found": True, "match": "4/" + "x" * 513},
+    ],
+)
+async def test_find_auth_code_refuses_malformed_or_overbroad_matches(payload: object) -> None:
+    session = _Session(_json(payload))
+    with pytest.raises(BrowserControlError, match="find result"):
+        await _client(session).find_auth_code()

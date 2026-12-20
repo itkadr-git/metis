@@ -80,6 +80,9 @@ class FakeBrowser:
         self.countries.append(info)
         return {"ok": True}
 
+    async def find_auth_code(self) -> str | None:
+        return None
+
     async def sms_channel(self):
         return self.channel
 

@@ -107,3 +107,28 @@ def test_cursor_attempts_widen_the_allowlist_to_the_cursor_hosts_only() -> None:
         "http://cursor.com/signin",
     ):
         assert _navigation_allowed(foreign, client._allowed_hosts) is False
+
+
+def test_gemini_attempts_widen_the_allowlist_to_the_google_hosts_only() -> None:
+    from app.modules.autologin.local.gemini_worker import GEMINI_BROWSER_HOSTS
+
+    client = BrowserAgentClient(BASE_URL, TOKEN, allowed_hosts=GEMINI_BROWSER_HOSTS)
+    assert client._allowed_hosts == ("accounts.google.com", "codeassist.google.com")
+    assert (
+        _navigation_allowed(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode",
+            client._allowed_hosts,
+        )
+        is True
+    )
+    assert _navigation_allowed("https://accounts.google.com/signin/v2/identifier", client._allowed_hosts) is True
+    assert _navigation_allowed("https://codeassist.google.com/authcode?code=4%2Fabc", client._allowed_hosts) is True
+    assert _navigation_allowed("https://sub.accounts.google.com/path", client._allowed_hosts) is True
+    for foreign in (
+        "https://oauth2.googleapis.com/token",
+        "https://www.googleapis.com/oauth2/v2/userinfo",
+        "https://accounts.google.com.evil.com/signin",
+        "https://example.com/signin",
+        "http://accounts.google.com/signin",
+    ):
+        assert _navigation_allowed(foreign, client._allowed_hosts) is False

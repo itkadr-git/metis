@@ -40,6 +40,7 @@ const PROVIDER_LABELS: Record<AutologinImportProvider, string> = {
   grok: "autologin.import.providerGrok",
   github_copilot: "autologin.import.providerCopilot",
   cursor: "autologin.import.providerCursor",
+  gemini: "autologin.import.providerGemini",
 };
 
 type ActionInput = {
@@ -252,6 +253,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
                 onChange={(event) => setProvider(event.target.value as AutologinImportProvider)}
               >
                 <option value="openai">{t("autologin.import.providerOpenai")}</option>
+                <option value="gemini">{t("autologin.import.providerGemini")}</option>
                 <option value="cursor">{t("autologin.import.providerCursor")}</option>
                 <option value="grok">{t("autologin.import.providerGrok")}</option>
                 <option value="github_copilot">{t("autologin.import.providerCopilot")}</option>

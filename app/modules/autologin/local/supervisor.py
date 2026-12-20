@@ -20,6 +20,11 @@ from app.modules.autologin.local.driver import (
     BrowserAutomation,
     clear_phone_in_browser,
 )
+from app.modules.autologin.local.gemini_worker import (
+    GEMINI_AUTOLOGIN_PROVIDER,
+    GEMINI_BROWSER_HOSTS,
+    build_local_gemini_attempt_worker,
+)
 from app.modules.autologin.local.grok_worker import (
     GROK_AUTOLOGIN_PROVIDER,
     GROK_BROWSER_HOSTS,
@@ -79,13 +84,14 @@ class BrowserFactory(Protocol):
 
 # Per-provider navigation hosts; the default (``openai``) answer is ``None``:
 # the browser agent client then keeps its built-in OpenAI sign-in allowlist.
-# A Grok record widens the allowlist to its xAI hosts and a Cursor record to
-# the Cursor login hosts, each for that attempt only; there is no
-# allow-anything mode.
+# A Grok record widens the allowlist to its xAI hosts, a Cursor record to the
+# Cursor login hosts, and a Gemini record to the proven Google authorization
+# hosts, each for that attempt only; there is no allow-anything mode.
 _PROVIDER_BROWSER_HOSTS: dict[str, tuple[str, ...] | None] = {
     "github_copilot": ("github.com",),
     GROK_AUTOLOGIN_PROVIDER: GROK_BROWSER_HOSTS,
     CURSOR_AUTOLOGIN_PROVIDER: CURSOR_BROWSER_HOSTS,
+    GEMINI_AUTOLOGIN_PROVIDER: GEMINI_BROWSER_HOSTS,
 }
 
 
@@ -432,6 +438,7 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
                     "github_copilot": build_local_copilot_attempt_worker,
                     GROK_AUTOLOGIN_PROVIDER: build_local_grok_attempt_worker,
                     CURSOR_AUTOLOGIN_PROVIDER: build_local_cursor_attempt_worker,
+                    GEMINI_AUTOLOGIN_PROVIDER: build_local_gemini_attempt_worker,
                 }.get(store.account_provider(n), build_local_attempt_worker)
                 return builder(
                     store,

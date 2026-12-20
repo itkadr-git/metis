@@ -27,6 +27,18 @@ _FOCUS_KINDS = frozenset({"email", "password", "code", "phone", "first"})
 _ALLOWED_KEYS = frozenset({"ctrl+a", "BackSpace", "Return", "alt+Left"})
 type _Payload = dict[str, str | int | bool | list[str]]
 _MAX_JPEG_BYTES = 2 * 1024 * 1024
+
+# The one-time authorization code Google displays on the manual
+# ``codeassist.google.com/authcode`` page. The login-browser agent's ``/find``
+# endpoint returns the first match of a caller-supplied regular expression
+# over the page address, the visible text and the non-password field values,
+# so the seam below is deliberately narrow: the pattern is a repository
+# constant (the same Google code family the Antigravity connector reads in
+# production), and any returned value that does not full-match the strict
+# shape is refused as a browser error instead of reaching a caller. The match
+# is never logged anywhere.
+GOOGLE_AUTH_CODE_PATTERN = r"4/[0-9A-Za-z_-]{20,}"
+_AUTH_CODE_SHAPE = re.compile(r"4/[0-9A-Za-z_-]{20,512}")
 _JPEG_FRAMES = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 
 logger = logging.getLogger(__name__)
@@ -129,6 +141,28 @@ class BrowserAgentClient:
         if not _valid_text(match, 160):
             raise ValueError("Invalid browser switch match")
         return await self._post_result("/clickswitch", {"match": match})
+
+    async def find_auth_code(self) -> str | None:
+        """The one-time authorization code shown on the manual redirect page.
+
+        The only ``/find`` exposure on this client: the pattern is fixed and
+        the returned match is accepted only when it full-matches the strict
+        authorization-code shape, so an over-broad page match can never reach
+        a caller. ``None`` means the page does not show a code yet; any
+        malformed answer raises the fixed browser error. The match is never
+        logged.
+        """
+
+        data = _json_object(await self._request("POST", "/find", payload={"pattern": GOOGLE_AUTH_CODE_PATTERN}))
+        found = data.get("found")
+        if not isinstance(found, bool):
+            raise BrowserControlError("Browser agent returned an invalid find result")
+        if not found:
+            return None
+        match = data.get("match")
+        if not isinstance(match, str) or _AUTH_CODE_SHAPE.fullmatch(match) is None:
+            raise BrowserControlError("Browser agent returned an unexpected find result")
+        return match
 
     async def phone_country(self, info: Mapping[str, str]) -> dict[str, bool] | None:
         iso, dial = info.get("iso"), info.get("dial")
