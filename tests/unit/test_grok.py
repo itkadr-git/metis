@@ -755,3 +755,68 @@ async def test_routed_midstream_eof_raises_truncated() -> None:
         await _collect(generator)
     assert exc_info.value.code == "stream_truncated"
     assert response.released == 1
+
+
+# -- terminal recognition (payload-only terminals, no reads past the terminal) --
+
+
+async def test_payload_only_terminal_completes_without_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A terminal framed without an ``event:`` header is still a terminal, not a truncation."""
+
+    payload_only = _frame(
+        None,
+        {
+            "type": "response.completed",
+            "response": {"id": "resp_grok_2", "usage": {"input_tokens": 1, "output_tokens": 1}},
+        },
+    )
+    session = _FakeSession(response=_sse_response([payload_only]))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.payload.get("type") for event in events] == ["response.completed"]
+    assert grok_usage_from_event(events[0].payload) == {"input_tokens": 1, "output_tokens": 1}
+
+
+async def test_typeless_error_payload_is_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A typeless ``{"error": {...}}`` record is the ``error`` terminal, like the wrapper reads it."""
+
+    created = _frame("response.created", {"type": "response.created"})
+    bare_error = _frame(None, {"error": {"message": "upstream boom"}})
+    session = _FakeSession(response=_sse_response([created, bare_error]))
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert events[-1].payload == {"error": {"message": "upstream boom"}}
+
+
+async def test_relay_stops_at_the_first_terminal_without_reading_further(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bytes after the first terminal are never read, so a trailing chunk error never surfaces."""
+
+    trailing = _frame("response.output_text.delta", {"type": "response.output_text.delta", "delta": "after"})
+    response = _FakeResponse(
+        status=200,
+        headers=SSE_HEADERS,
+        chunks=[_completed_frame(), trailing],
+        error_after=ValueError("read after the terminal"),
+    )
+    session = _FakeSession(response=response)
+    _install_session(monkeypatch, session)
+
+    events = await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+
+    assert [event.payload.get("type") for event in events] == ["response.completed"]
+
+
+async def test_payload_only_nonterminal_type_still_truncates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control: a payload-only *non*-terminal type does not satisfy the terminal contract."""
+
+    delta = _frame(None, {"type": "response.output_text.delta", "delta": "hi"})
+    session = _FakeSession(response=_sse_response([delta]))
+    _install_session(monkeypatch, session)
+
+    with pytest.raises(GrokStreamError) as exc_info:
+        await _collect(stream_grok_response(_payload(), access_token="tok", allow_direct_egress=True))
+    assert exc_info.value.code == "stream_truncated"

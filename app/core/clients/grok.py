@@ -20,7 +20,10 @@ Bounded streaming: every body read is bounded (per-event bytes, total stream
 bytes, idle gap between chunks, pre-stream error bodies), and a stream that
 ends without a terminal event fails as ``stream_truncated`` -- a truncated
 relay is never completed locally with an invented ``response.completed`` or
-``response.failed`` event.
+``response.failed`` event. Terminal events are recognized from the SSE
+``event:`` header or from the payload ``type`` alone (a typeless
+``{"error": {...}}`` record is the ``error`` terminal too), and the relay
+stops at the first terminal: bytes after it are never read.
 
 Credential safety: token values are never logged. Transport failures map to a
 fixed, credential-free message (aiohttp and proxy exception text can embed
@@ -111,7 +114,8 @@ GROK_ERROR_MESSAGES: Final[dict[str, str]] = {
 }
 GROK_GENERIC_ERROR_MESSAGE: Final[str] = "Grok upstream request failed"
 
-# Terminal Responses-API stream events. A stream that stops before one of
+# Terminal Responses-API stream events, matched against the SSE ``event:``
+# header or the payload ``type`` alone. A stream that stops before one of
 # these (or before an ``error`` event) was truncated, not completed.
 GROK_TERMINAL_EVENT_TYPES: Final[frozenset[str]] = frozenset(
     {"response.completed", "response.failed", "response.incomplete", "error"}
@@ -374,7 +378,10 @@ async def _iter_grok_sse_events(
 
     Byte framing follows the SSE spec (CR / LF / CRLF line endings, blank-line
     separated events) with the same straddle-safe scanning the Codex relay
-    uses. Comment-only and non-object data blocks are skipped.
+    uses. Comment-only and non-object data blocks are skipped. Terminal
+    events are recognized from the ``event:`` header or the payload ``type``
+    alone (see :func:`_is_grok_terminal_event`); the relay ends at the first
+    terminal, so nothing after it is read.
     """
     saw_terminal = False
     try:
@@ -428,9 +435,14 @@ async def _iter_grok_sse_events(
                 event = _event_from_block(raw_event)
                 if event is None:
                     continue
-                if event.event_type in GROK_TERMINAL_EVENT_TYPES:
+                if _is_grok_terminal_event(event):
                     saw_terminal = True
                 yield event
+                if saw_terminal:
+                    # The first terminal ends the relay: bytes after it are
+                    # never read, so a chatty upstream cannot keep the
+                    # connection and this generator alive past the answer.
+                    return
     except asyncio.TimeoutError:
         # sock_read-level timeout from the transport itself: an idle stream.
         raise StreamIdleTimeoutError() from None
@@ -450,6 +462,30 @@ async def _iter_grok_sse_events(
         # The upstream closed (or the body ended) before a terminal event.
         # Report the truncation; never fabricate response.completed/failed.
         raise GrokStreamError(STREAM_TRUNCATED_CODE, GROK_STREAM_TRUNCATED_MESSAGE)
+
+
+def _is_grok_terminal_event(event: GrokStreamEvent) -> bool:
+    """Terminal by the SSE ``event:`` header or by the payload ``type`` alone.
+
+    Some Responses events arrive without an ``event:`` header; the header is
+    read first and the payload ``type`` is the fallback, including the typeless
+    ``{"error": {...}}`` record, which is the ``error`` terminal on the public
+    wrapper's reading too. Without the payload fallback a stream whose terminal
+    is framed without the header would be misreported as truncated.
+    """
+    if event.event_type in GROK_TERMINAL_EVENT_TYPES:
+        return True
+    return _payload_terminal_type(event.payload) is not None
+
+
+def _payload_terminal_type(payload: JsonObject) -> str | None:
+    """Terminal type the payload declares on its own, else ``None``."""
+    payload_type = payload.get("type")
+    if isinstance(payload_type, str):
+        return payload_type if payload_type in GROK_TERMINAL_EVENT_TYPES else None
+    if isinstance(payload.get("error"), dict):
+        return "error"
+    return None
 
 
 def _chunk_iterator(resp: Any) -> AsyncIterator[bytes]:

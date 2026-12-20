@@ -59,7 +59,8 @@ SOURCE_STREAM_IDLE_CAP_SECONDS = 300.0
 # cannot grow the withheld buffer for its whole total budget.
 SOURCE_STREAM_WITHHELD_CAP_BYTES = 2 * 1_048_576
 
-TimeoutPhase = Literal["connect", "header", "first_frame", "idle"]
+# "total" is the adapter-added overall deadline phase (Grok subscription source);
+TimeoutPhase = Literal["connect", "header", "first_frame", "idle", "total"]
 FrameKind = Literal["non_content", "content", "success_terminal", "failure_terminal"]
 
 
