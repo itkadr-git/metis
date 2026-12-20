@@ -22,6 +22,8 @@ Screen recognition is pure: one typed snapshot produces one attempt-local Flow a
 
 The async driver owns no independent process. It heartbeats the current attempt, resolves credentials only in attempt memory, and excludes operator waiting from its 15-minute work budget. Permanent credential failures set `halt`; twenty minutes of owner wait lead to `waiting_owner`, followed by `parked` after one further minute. Browser closure remains the supervisor's responsibility.
 
+Connector and browser values are typed Settings fields with aliases for the existing `AUTOLOGIN_*` names. They require deployment-specific values rather than universal defaults: connector URL/credentials, image digest, network, and host volume root. The internal backend selector is a T4 rehearsal switch. The Settings budget moves from 97 to 104 in the same change for these explicit topology and rollout controls.
+
 `AUTOLOGIN_BROWSER_IMAGE` and `AUTOLOGIN_BROWSER_NETWORK` together enable the real Chromium factory. The image must be pinned by digest, the Docker socket remains confined to the launcher, and no host port is published. `AUTOLOGIN_BROWSER_HOST_DATA_ROOT` maps the named-volume runtime path to the Docker daemon path. OAuth uses the existing route resolver and permits direct egress only for a routeless result.
 
 Manual phone, replacement, country, and SMS-code values use an encrypted one-shot inbox. The driver consumes them only for the matching visible step, confirms country and SMS channel before submission, and never overwrites a filled field. Terminal cleanup and account deletion erase the inbox.

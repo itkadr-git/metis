@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from app.core.config.settings import get_settings
 from app.modules.autologin.local.driver import (
     AttemptFailed,
     AttemptParked,
@@ -240,15 +240,16 @@ _supervisor: LocalAutologinSupervisor | None = None
 def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
     global _supervisor
     if _supervisor is None:
+        settings = get_settings()
         store = LocalAutologinStore.from_settings()
-        image = os.environ.get("AUTOLOGIN_BROWSER_IMAGE")
-        network = os.environ.get("AUTOLOGIN_BROWSER_NETWORK")
+        image = settings.autologin_browser_image
+        network = settings.autologin_browser_network
         browser_factory: BrowserFactory | None = None
         worker_factory: Callable[[int, str, BrowserHandle], AttemptWorker] | None = None
         if image and network:
             from app.modules.autologin.local.launcher import ChromiumBrowserFactory
 
-            host_data_root = os.environ.get("AUTOLOGIN_BROWSER_HOST_DATA_ROOT")
+            host_data_root = settings.autologin_browser_host_data_root
             browser_factory = ChromiumBrowserFactory(
                 image,
                 network=network,

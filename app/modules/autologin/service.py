@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 import aiohttp
 
 from app.core.clients.http import lease_http_session
+from app.core.config.settings import get_settings
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
@@ -33,19 +33,20 @@ class AutologinClient:
 
     @classmethod
     def from_settings(cls) -> AutologinClient:
-        if os.environ.get("AUTOLOGIN_BACKEND") == "internal":
+        settings = get_settings()
+        if settings.autologin_backend == "internal":
             from app.modules.autologin.local.client import LocalAutologinClient
 
             return LocalAutologinClient.from_settings()
-        token = os.environ.get("AUTOLOGIN_API_TOKEN")
-        token_file = os.environ.get("AUTOLOGIN_API_TOKEN_FILE")
+        token = settings.autologin_api_token
+        token_file = settings.autologin_api_token_file
         if token_file:
             try:
-                with open(token_file) as file:
+                with token_file.open() as file:
                     token = file.read().strip()
             except OSError:
                 token = None
-        return cls(os.environ.get("AUTOLOGIN_API_BASE_URL"), token)
+        return cls(settings.autologin_api_base_url, token)
 
     @property
     def configured(self) -> bool:

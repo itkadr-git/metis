@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
+from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.modules.autologin.local.browser import BrowserAgentClient
 from app.modules.autologin.local.launcher import ChromiumBrowserFactory
@@ -286,6 +287,7 @@ async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_p
     monkeypatch.setenv("AUTOLOGIN_BROWSER_IMAGE", _IMAGE)
     monkeypatch.setenv("AUTOLOGIN_BROWSER_NETWORK", _NETWORK)
     monkeypatch.setenv("AUTOLOGIN_BROWSER_HOST_DATA_ROOT", "/srv/landman-data")
+    get_settings.cache_clear()
     try:
         supervisor = get_local_autologin_supervisor()
         assert isinstance(supervisor._browser_factory, ChromiumBrowserFactory)
@@ -294,3 +296,4 @@ async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_p
         assert get_local_autologin_supervisor() is supervisor
     finally:
         await close_local_autologin_supervisor()
+        get_settings.cache_clear()

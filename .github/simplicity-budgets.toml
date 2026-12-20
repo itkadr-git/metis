@@ -66,7 +66,9 @@ max_items = 5
 # bridge contract; see the allow-bounded-inline-images-on-bridge openspec
 # change — a routing change on the hot proxy path must be revertible
 # without a deploy, so the flag cannot be a hardcoded default).
-max = 97
+# 97 -> 104 internal autologin: connector endpoint/token/file, rehearsal
+# backend selector, and the three deployment-specific Chromium paths.
+max = 104
 
 [root_files]
 # Complete allowlist of tracked repository-root entries (files and

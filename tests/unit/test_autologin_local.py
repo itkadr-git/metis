@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from cryptography.fernet import Fernet
 
+from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.client import LocalAutologinClient
@@ -217,6 +218,7 @@ def test_import_batch_preserves_custom_separators_and_sanitizes_errors(store) ->
 async def test_internal_backend_uses_one_shared_supervisor(monkeypatch, store) -> None:
     monkeypatch.setenv("AUTOLOGIN_BACKEND", "internal")
     monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    get_settings.cache_clear()
     try:
         client = AutologinClient.from_settings()
         second = AutologinClient.from_settings()
@@ -226,6 +228,7 @@ async def test_internal_backend_uses_one_shared_supervisor(monkeypatch, store) -
         assert second._supervisor is client._supervisor
     finally:
         await close_local_autologin_supervisor()
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

@@ -317,6 +317,30 @@ class Settings(BaseSettings):
     )
 
     data_dir: Path = Field(default_factory=_default_home_dir)
+    # T1/T4. Internal sign-in rehearsal and its connector/browser topology.
+    # Existing AUTOLOGIN_* names remain authoritative for this deployment.
+    autologin_api_base_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("AUTOLOGIN_API_BASE_URL", "CODEX_LB_AUTOLOGIN_API_BASE_URL")
+    )
+    autologin_api_token: str | None = Field(
+        default=None, validation_alias=AliasChoices("AUTOLOGIN_API_TOKEN", "CODEX_LB_AUTOLOGIN_API_TOKEN")
+    )
+    autologin_api_token_file: Path | None = Field(
+        default=None, validation_alias=AliasChoices("AUTOLOGIN_API_TOKEN_FILE", "CODEX_LB_AUTOLOGIN_API_TOKEN_FILE")
+    )
+    autologin_backend: Literal["connector", "internal"] = Field(
+        default="connector", validation_alias=AliasChoices("AUTOLOGIN_BACKEND", "CODEX_LB_AUTOLOGIN_BACKEND")
+    )
+    autologin_browser_image: str | None = Field(
+        default=None, validation_alias=AliasChoices("AUTOLOGIN_BROWSER_IMAGE", "CODEX_LB_AUTOLOGIN_BROWSER_IMAGE")
+    )
+    autologin_browser_network: str | None = Field(
+        default=None, validation_alias=AliasChoices("AUTOLOGIN_BROWSER_NETWORK", "CODEX_LB_AUTOLOGIN_BROWSER_NETWORK")
+    )
+    autologin_browser_host_data_root: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AUTOLOGIN_BROWSER_HOST_DATA_ROOT", "CODEX_LB_AUTOLOGIN_BROWSER_HOST_DATA_ROOT"),
+    )
     database_url: str = DEFAULT_DATABASE_URL
     # Pool timeout and recycle are fixed constants in ``app/db/session.py``;
     # the background-task engine always derives its pool sizing from the two
