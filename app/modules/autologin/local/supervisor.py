@@ -248,7 +248,13 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
         if image and network:
             from app.modules.autologin.local.launcher import ChromiumBrowserFactory
 
-            browser_factory = ChromiumBrowserFactory(image, network=network)
+            host_data_root = os.environ.get("AUTOLOGIN_BROWSER_HOST_DATA_ROOT")
+            browser_factory = ChromiumBrowserFactory(
+                image,
+                network=network,
+                runtime_data_root=store.root.parent,
+                host_data_root=Path(host_data_root) if host_data_root else None,
+            )
 
             def worker_factory(n: int, attempt_id: str, browser: BrowserHandle) -> AttemptWorker:
                 return build_local_attempt_worker(

@@ -32,6 +32,8 @@ class ChromiumBrowserFactory:
         docker_socket: Path = Path("/var/run/docker.sock"),
         startup_timeout: float = 25.0,
         stop_timeout: float = 1.5,
+        runtime_data_root: Path | None = None,
+        host_data_root: Path | None = None,
     ) -> None:
         if not _IMAGE.fullmatch(image):
             raise ValueError("Chromium image must be pinned by SHA-256 digest or image ID")
@@ -41,6 +43,16 @@ class ChromiumBrowserFactory:
             raise ValueError("Docker socket path must be absolute")
         if any(not math.isfinite(value) or value <= 0 for value in (startup_timeout, stop_timeout)):
             raise ValueError("Chromium timeouts must be positive and finite")
+        if (runtime_data_root is None) != (host_data_root is None):
+            raise ValueError("Chromium data root mapping requires both runtime and host roots")
+        if runtime_data_root is not None and host_data_root is not None:
+            if not runtime_data_root.is_absolute() or not host_data_root.is_absolute():
+                raise ValueError("Chromium data roots must be absolute paths")
+            if any(char in str(host_data_root) for char in ',"\r\n'):
+                raise ValueError("Chromium host data root must be an absolute bind-mount path")
+            self._roots: tuple[Path, Path] | None = (runtime_data_root, host_data_root)
+        else:
+            self._roots = None
         self._image = image
         self._network = network
         self._docker = ("docker", "--host", f"unix://{docker_socket}")
@@ -59,9 +71,10 @@ class ChromiumBrowserFactory:
         token = secrets.token_urlsafe(32)
         container = _Container(self._docker, owner, self._stop_timeout)
         browser = BrowserAgentClient(f"http://{name}:{_PORT}", token, stopped=container.stopped, stop=container.stop)
+        args = self._create_args(name, owner, profile)
         try:
             async with asyncio.timeout(self._startup_timeout):
-                await container.create(self._create_args(name, owner, profile), token)
+                await container.create(args, token)
                 await container.start()
                 while not container.stopped.is_set():
                     try:
@@ -118,9 +131,22 @@ class ChromiumBrowserFactory:
             "--env",
             "RB_ALLOW_ANY=0",
             "--mount",
-            f"type=bind,source={profile},target=/profile",
+            f"type=bind,source={self._host_profile(profile)},target=/profile",
             self._image,
         )
+
+    def _host_profile(self, profile: Path) -> Path:
+        roots = self._roots
+        if roots is None:
+            return profile
+        runtime, host = roots
+        try:
+            relative = profile.relative_to(runtime)
+        except ValueError:
+            raise ValueError("Chromium profile must stay under the runtime data root") from None
+        if ".." in relative.parts:
+            raise ValueError("Chromium profile must stay under the runtime data root")
+        return host / relative
 
 
 def _prepare_profile(path: Path) -> Path:

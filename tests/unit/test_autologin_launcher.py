@@ -228,15 +228,68 @@ def test_mutable_image_ref_rejected() -> None:
         ChromiumBrowserFactory("chatgpt-login:1", network=_NETWORK)
 
 
+def test_data_root_mapping_requires_paired_absolute_roots() -> None:
+    with pytest.raises(ValueError, match="both runtime and host"):
+        ChromiumBrowserFactory(_IMAGE, network=_NETWORK, runtime_data_root=Path("/data"))
+    with pytest.raises(ValueError, match="both runtime and host"):
+        ChromiumBrowserFactory(_IMAGE, network=_NETWORK, host_data_root=Path("/srv/landman-data"))
+    with pytest.raises(ValueError, match="absolute paths"):
+        ChromiumBrowserFactory(
+            _IMAGE, network=_NETWORK, runtime_data_root=Path("data"), host_data_root=Path("/srv/landman-data")
+        )
+    with pytest.raises(ValueError, match="absolute paths"):
+        ChromiumBrowserFactory(
+            _IMAGE, network=_NETWORK, runtime_data_root=Path("/data"), host_data_root=Path("srv/landman-data")
+        )
+    with pytest.raises(ValueError, match="bind-mount path"):
+        ChromiumBrowserFactory(
+            _IMAGE, network=_NETWORK, runtime_data_root=Path("/data"), host_data_root=Path('/srv,"x')
+        )
+
+
+@pytest.mark.asyncio
+async def test_launch_maps_runtime_profile_to_host_mount(
+    docker: FakeDocker, readiness: list[tuple[str, str]], tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "data"
+    host_root = Path("/srv/landman-data")
+    factory = ChromiumBrowserFactory(_IMAGE, network=_NETWORK, runtime_data_root=runtime_root, host_data_root=host_root)
+    profile = runtime_root / "autologin" / "browser" / "acc4" / "profile"
+    browser = await factory.start(4, "attempt ID", profile)
+    args, _ = docker.calls[-2]
+    mount = args[args.index("--mount") + 1]
+    assert mount == f"type=bind,source={host_root / 'autologin/browser/acc4/profile'},target=/profile"
+    assert str(runtime_root) not in mount
+    assert profile.stat().st_mode & 0o777 == 0o700
+    await docker.entered["wait"].wait()
+    await browser.close()
+    assert docker.commands == ["create", "start", "wait", "rm"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile_path", ["elsewhere/acc1/profile", "data/autologin/../acc2/profile"])
+async def test_mapping_rejects_profile_outside_runtime_root(
+    docker: FakeDocker, tmp_path: Path, profile_path: str
+) -> None:
+    factory = ChromiumBrowserFactory(
+        _IMAGE, network=_NETWORK, runtime_data_root=tmp_path / "data", host_data_root=Path("/srv/landman-data")
+    )
+    with pytest.raises(ValueError, match="runtime data root"):
+        await factory.start(1, "attempt", tmp_path / profile_path)
+    assert docker.calls == []
+
+
 @pytest.mark.asyncio
 async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_path: Path) -> None:
     store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
     monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
     monkeypatch.setenv("AUTOLOGIN_BROWSER_IMAGE", _IMAGE)
     monkeypatch.setenv("AUTOLOGIN_BROWSER_NETWORK", _NETWORK)
+    monkeypatch.setenv("AUTOLOGIN_BROWSER_HOST_DATA_ROOT", "/srv/landman-data")
     try:
         supervisor = get_local_autologin_supervisor()
         assert isinstance(supervisor._browser_factory, ChromiumBrowserFactory)
+        assert supervisor._browser_factory._roots == (store.root.parent, Path("/srv/landman-data"))
         assert supervisor._worker_factory is not None
         assert get_local_autologin_supervisor() is supervisor
     finally:
