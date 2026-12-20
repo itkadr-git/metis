@@ -1,0 +1,217 @@
+"""Operator-facing dashboard HTTP surface for the provider account store.
+
+Wires the existing `ProviderAccountRepository` and
+`ProviderAccountOnboardingService` into three routes: a list (optionally one
+provider's only), a single-account onboard/import, and an explicit,
+idempotent delete per (provider key, account key). Every response renders
+identity, metadata, lifecycle state and timestamps only -- no route touches
+the credential columns or the decryption accessor, so neither a plaintext
+token nor stored ciphertext can enter a response body. Errors map onto safe
+dashboard envelopes carrying only provider keys, account keys and state
+names, per the framework error contract; validation failures answer the
+generic 422 envelope that never echoes field values.
+
+Every route sits behind the dashboard session plus admin access, and both
+mutations additionally require dashboard write access and write one audit
+event each, mirroring the autologin and accounts surfaces. This surface
+stays out of request routing and account selection; OAuth flows, lifecycle
+pause/resume, backup and any frontend are separate changes.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.audit.service import AuditActor, AuditService, AuditTarget
+from app.core.auth.dashboard_access import DashboardPrincipal
+from app.core.auth.dependencies import (
+    require_dashboard_admin_access,
+    require_dashboard_write_access,
+    set_dashboard_error_format,
+    validate_dashboard_session,
+)
+from app.core.crypto import TokenEncryptor
+from app.core.exceptions import (
+    AppError,
+    DashboardBadRequestError,
+    DashboardConflictError,
+    DashboardNotFoundError,
+)
+from app.db.models import ProviderAccount
+from app.db.session import get_session
+from app.modules.account_providers.errors import (
+    AccountProviderError,
+    InvalidAccountIdentityError,
+    ProviderStateTransitionError,
+    UnknownProviderError,
+)
+from app.modules.account_providers.onboarding import (
+    DuplicateProviderAccountIdentityError,
+    IncompleteProviderAccountCredentialsError,
+    ProviderAccountImport,
+    ProviderAccountOnboardingService,
+)
+from app.modules.account_providers.repository import ProviderAccountRepository
+from app.modules.account_providers.schemas import (
+    ProviderAccountDeleteResponse,
+    ProviderAccountOnboardRequest,
+    ProviderAccountOnboardResponse,
+    ProviderAccountsResponse,
+    ProviderAccountView,
+)
+
+router = APIRouter(
+    prefix="/api/provider-accounts",
+    tags=["dashboard"],
+    dependencies=[Depends(validate_dashboard_session), Depends(set_dashboard_error_format)],
+)
+
+
+class ProviderAccountsContext:
+    """Request-scoped store, onboarding service and encryptor."""
+
+    __slots__ = ("session", "repository", "service")
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repository = ProviderAccountRepository(session, TokenEncryptor())
+        self.service = ProviderAccountOnboardingService(self.repository)
+
+
+def get_provider_accounts_context(session: AsyncSession = Depends(get_session)) -> ProviderAccountsContext:
+    return ProviderAccountsContext(session)
+
+
+def _dashboard_error(exc: AccountProviderError) -> AppError:
+    """Map one framework error onto its safe dashboard envelope.
+
+    The framework error contract keeps credentials and request contents out
+    of every message, so the message text itself is safe to surface; the
+    mapping decides only the status and the stable error code.
+    """
+
+    if isinstance(exc, UnknownProviderError):
+        return DashboardNotFoundError(f"Unknown account provider: {exc.provider_key}", code="unknown_provider")
+    if isinstance(exc, ProviderStateTransitionError):
+        return DashboardConflictError(str(exc), code="provider_state_transition_invalid")
+    if isinstance(exc, DuplicateProviderAccountIdentityError):
+        return DashboardConflictError(str(exc), code="duplicate_provider_identity")
+    if isinstance(exc, IncompleteProviderAccountCredentialsError):
+        return DashboardBadRequestError(str(exc), code="incomplete_provider_account_credentials")
+    if isinstance(exc, InvalidAccountIdentityError):
+        return DashboardBadRequestError(str(exc), code="invalid_account_identity")
+    return DashboardConflictError(str(exc), code="provider_account_rejected")
+
+
+def _view(repository: ProviderAccountRepository, row: ProviderAccount) -> ProviderAccountView:
+    # to_snapshot re-resolves the provider through the registry and maps the
+    # stored state onto the declared enum, so a row corrupted outside the
+    # repository fails closed instead of leaking an undeclared value.
+    snapshot = repository.to_snapshot(row)
+    return ProviderAccountView(
+        provider=snapshot.provider.key.value,
+        account_key=snapshot.account_key,
+        state=snapshot.state,
+        email=row.email,
+        display_name=row.display_name,
+        identity_subject=row.identity_subject,
+        last_refresh=row.last_refresh,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _target_id(provider: str, account_key: str) -> str:
+    return f"{provider}:{account_key}"
+
+
+@router.get("", response_model=ProviderAccountsResponse)
+async def list_provider_accounts(
+    provider: str | None = Query(default=None, min_length=1, max_length=64),
+    _admin_access: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountsResponse:
+    try:
+        rows = await context.repository.list(provider)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    return ProviderAccountsResponse(accounts=[_view(context.repository, row) for row in rows])
+
+
+@router.post("/onboard", response_model=ProviderAccountOnboardResponse)
+async def onboard_provider_account(
+    payload: ProviderAccountOnboardRequest,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountOnboardResponse:
+    try:
+        result = await context.service.onboard_account(
+            ProviderAccountImport(
+                provider_key=payload.provider,
+                account_key=payload.account_key,
+                access_token=payload.access_token,
+                refresh_token=payload.refresh_token,
+                id_token=payload.id_token,
+                email=payload.email,
+                display_name=payload.display_name,
+                identity_subject=payload.identity_subject,
+            )
+        )
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    row = await context.repository.get(payload.provider, payload.account_key)
+    if row is None:  # pragma: no cover - the onboarding commit precedes this read
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+    AuditService.log_async(
+        "provider_account_onboarded",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(payload.provider, payload.account_key)),
+        details={
+            "provider": payload.provider,
+            "account_key": payload.account_key,
+            "created": result.created,
+            "previous_state": None if result.previous_state is None else result.previous_state.value,
+        },
+    )
+    return ProviderAccountOnboardResponse(
+        account=_view(context.repository, row),
+        created=result.created,
+        previous_state=result.previous_state,
+    )
+
+
+@router.delete("/{provider}/{account_key:path}", response_model=ProviderAccountDeleteResponse)
+async def delete_provider_account(
+    provider: str,
+    account_key: str,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountDeleteResponse:
+    if not account_key.strip():
+        raise DashboardBadRequestError(
+            "Provider account deletion requires a non-empty account key",
+            code="invalid_account_identity",
+        )
+    try:
+        removed = await context.repository.delete(provider, account_key)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    AuditService.log_async(
+        "provider_account_deleted",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(provider, account_key)),
+        details={"provider": provider, "account_key": account_key, "removed": removed},
+    )
+    return ProviderAccountDeleteResponse(
+        provider=provider,
+        account_key=account_key,
+        status="deleted" if removed else "absent",
+        removed=removed,
+    )

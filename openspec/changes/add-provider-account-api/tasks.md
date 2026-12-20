@@ -1,0 +1,46 @@
+# Tasks
+
+## 1. Surface
+
+- [x] Add `app/modules/account_providers/schemas.py` with the credential-
+      free response models (view, list, onboard outcome, delete outcome)
+      and the bounded onboard request model whose token fields are
+      write-only inputs.
+- [x] Add `app/modules/account_providers/api.py` with the
+      `/api/provider-accounts` router: admin-gated list with an optional
+      provider filter, onboard/import behind admin + write, and the
+      explicit idempotent delete behind admin + write, with the framework
+      error to dashboard-envelope mapping.
+- [x] Register the router in `app/main.py` behind
+      `accounts_api.require_preset_admin` (registration only).
+
+## 2. Tests
+
+- [x] Add `tests/integration/test_provider_accounts_api.py` on the real
+      route product path covering: empty list, onboard create with
+      metadata and timestamps, provider filter including cross-provider
+      independence for a shared account key and subject, in-place reimport
+      with rotated credentials, `paused` preservation over a reimport,
+      `banned` refusal with an untouched row, explicit idempotent
+      provider-scoped delete, unknown provider on all three routes,
+      duplicate identity subject conflict plus own-key and subjectless
+      imports, blank credential/identity refusals, admin and write denial
+      without writes or audit rows, audit events with identity-only
+      details, and the plaintext/ciphertext leakage sweep over responses,
+      logs, stored columns, and audit rows.
+
+## 3. OpenSpec
+
+- [x] Delta requirements under
+      `openspec/changes/add-provider-account-api/specs/account-providers/`.
+- [x] Sync the surface requirements into the canonical
+      `openspec/specs/account-providers/spec.md`.
+
+## 4. Verification
+
+- [x] `ruff format` and `ruff check` clean on the touched files.
+- [x] `ty check` clean.
+- [x] Focused integration suite passes on a throwaway SQLite database
+      (`CODEX_LB_TEST_DATABASE_URL`), plus the dashboard route permission
+      matrix regression.
+- [x] Strict OpenSpec validation for the change and the specs tree.
