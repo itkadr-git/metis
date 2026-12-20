@@ -23,8 +23,9 @@ itself happens outside the product, by a human, in Google's official UI.
   consumption: the purchase is human-verified, never machine-claimed.
 - Storing cookies, payment artifacts, campaign metadata or raw upstream
   payloads; the activation store has no column for them by design.
-- HTTP API/dashboard surface, lifecycle changes, and any edit to
-  `antigravity_activation.py` or the account-activation program.
+- Frontend work, onboarding service changes or proxy routing; lifecycle
+  changes and any edit to `antigravity_activation.py` or the
+  account-activation program.
 
 ## Decisions
 
@@ -70,3 +71,33 @@ Tests reuse the activation-repository harness against a throwaway file
 database (`/tmp/metis-antigravity-promo.sqlite3`, removed by the fixture on
 setup and teardown) with `PRAGMA foreign_keys=ON`, a fake probe seam, and
 no network, live accounts or operator store.
+
+### Operator API on the existing router
+
+The promo surface lives on the existing `/api/provider-accounts` dashboard
+router as `POST /antigravity/promo/{account_key:path}/start` and
+`.../complete`, guarded like every other mutation by dashboard admin access
+plus write access. The complete body carries an explicit `confirmed: true`
+and an optional campaign reference; the typed confirmation is assembled
+server-side, with the operator identity resolved from the authenticated
+principal (username, then actor, then the fixed implicit-admin identity)
+and the account from the URL path, so no client-supplied operator, account
+or program value is trusted. The entitlement probe reaches the service
+through a router dependency seam, so tests inject a recording probe without
+touching the store.
+
+Responses render the typed outcome, the changed fact, the official plans
+URL, the echoed campaign reference, the allowlisted denial reason and the
+catalog count only -- the service's project, tier and verdict facts stop at
+the service boundary. A missing account maps onto the surface's safe
+not-found envelope; every other typed outcome answers `200` with its
+outcome named. Each request that produces a typed outcome writes exactly
+one audit event whose actor comes from the principal and whose details
+carry provider, program, outcome and changed facts only; access-denied
+requests write none.
+
+### Test isolation for the API surface
+
+Integration tests drive the real routes over the shared test application
+and its real database with the probe seam overridden, so the full FastAPI
+dependency chain, audit pipeline and store writes run without network.

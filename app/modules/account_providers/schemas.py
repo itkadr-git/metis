@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from app.modules.account_providers.antigravity_promo import AntigravityPromoOutcome
 from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.shared.schemas import DashboardModel
 
@@ -165,3 +166,36 @@ class GrokDeviceStatusResponse(DashboardModel):
     account: ProviderAccountView | None = None
     created: bool | None = None
     previous_state: ProviderAccountState | None = None
+
+
+class ProviderAccountPromoCompleteRequest(DashboardModel):
+    """One operator promo-completion request for a single Antigravity account.
+
+    `confirmed` must be an explicit `true`: the body is the operator's typed
+    attestation that they verified the Google One AI membership in Google's
+    official UI on exactly this account. The operator identity itself never
+    comes from the body -- it is taken from the authenticated dashboard
+    principal -- and the optional campaign reference is echoed on the result
+    only. The model carries no credential, payment or upstream field.
+    """
+
+    confirmed: bool = False
+    campaign_reference: str | None = Field(default=None, max_length=256)
+
+
+class ProviderAccountPromoResponse(DashboardModel):
+    """Outcome of one promo start or complete step on the operator surface.
+
+    Renders the typed outcome, the idempotence fact and the safe external
+    references only: the official plans URL when a start issued it, the
+    echoed campaign reference, the allowlisted denial reason and the catalog
+    size. Deliberately has no project id, tier, verdict, credential, raw
+    upstream or payment field, so none of those can enter a response body.
+    """
+
+    outcome: AntigravityPromoOutcome
+    changed: bool
+    plans_url: str | None = None
+    campaign_reference: str | None = None
+    denial_reason: str | None = None
+    catalog_model_count: int = 0

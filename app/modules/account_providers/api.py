@@ -3,8 +3,9 @@
 Wires the existing `ProviderAccountRepository` and
 `ProviderAccountOnboardingService` into four routes: a list (optionally one
 provider's only), a single-account onboard/import, an explicit, idempotent
-delete per (provider key, account key), and one explicit lifecycle state
-transition per account. Every response renders
+delete per (provider key, account key), one explicit lifecycle state
+transition per account, and the two-step operator-assisted Antigravity
+promo start/complete over the `antigravity_promo` activation program. Every response renders
 identity, metadata, lifecycle state and timestamps only -- no route touches
 the credential columns or the decryption accessor, so neither a plaintext
 token nor stored ciphertext can enter a response body. Errors map onto safe
@@ -31,6 +32,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
+from app.core.audit.types import AuditDetailValue
 from app.core.auth.dashboard_access import DashboardPrincipal
 from app.core.auth.dependencies import (
     require_dashboard_admin_access,
@@ -48,6 +50,18 @@ from app.core.exceptions import (
 from app.db.models import ProviderAccount
 from app.db.session import get_session
 from app.modules.account_providers.activations import ProviderActivationRepository
+from app.modules.account_providers.antigravity_activation import (
+    AntigravityActivationProbe,
+    probe_antigravity_account,
+)
+from app.modules.account_providers.antigravity_promo import (
+    PROMO_PROGRAM,
+    PROMO_PROVIDER,
+    AntigravityPromoActivationService,
+    AntigravityPromoConfirmation,
+    AntigravityPromoOutcome,
+    AntigravityPromoResult,
+)
 from app.modules.account_providers.errors import (
     AccountProviderError,
     InvalidAccountIdentityError,
@@ -65,6 +79,8 @@ from app.modules.account_providers.schemas import (
     ProviderAccountDeleteResponse,
     ProviderAccountOnboardRequest,
     ProviderAccountOnboardResponse,
+    ProviderAccountPromoCompleteRequest,
+    ProviderAccountPromoResponse,
     ProviderAccountsResponse,
     ProviderAccountStateRequest,
     ProviderAccountStateResponse,
@@ -297,3 +313,146 @@ async def set_provider_account_state(
         previous_state=outcome.current,
         changed=outcome.changed,
     )
+
+
+_PROMO_OPERATOR_FALLBACK = "admin"
+
+
+def get_antigravity_promo_probe() -> AntigravityActivationProbe:
+    """The entitlement probe the promo workflow runs after a valid confirmation.
+
+    Module-level dependency seam so tests can substitute the probe without
+    touching the service or the store; production always answers the real
+    `probe_antigravity_account`.
+    """
+
+    return probe_antigravity_account
+
+
+def _promo_service(
+    context: ProviderAccountsContext, probe: AntigravityActivationProbe
+) -> AntigravityPromoActivationService:
+    """One request-scoped promo workflow over the context's repositories."""
+
+    return AntigravityPromoActivationService(
+        context.repository,
+        ProviderActivationRepository(context.session),
+        probe=probe,
+    )
+
+
+def _promo_operator_identity(principal: DashboardPrincipal) -> str:
+    """The confirmation operator, taken from the authenticated principal only.
+
+    Resolution order: the principal's username, then its actor, then the
+    fixed implicit-admin identity. No request body field can name the
+    operator, so a client cannot complete a promo on someone else's name.
+    """
+
+    for candidate in (principal.username, principal.actor):
+        if candidate is not None and candidate.strip():
+            return candidate.strip()
+    return _PROMO_OPERATOR_FALLBACK
+
+
+def _promo_response(result: AntigravityPromoResult) -> ProviderAccountPromoResponse:
+    """Render one typed service outcome for the operator surface.
+
+    The API contract carries outcome facts and safe external references only:
+    no project id, tier, verdict, credential, raw upstream or payment field
+    is forwarded from the service result.
+    """
+
+    return ProviderAccountPromoResponse(
+        outcome=result.outcome,
+        changed=result.changed,
+        plans_url=result.plans_url,
+        campaign_reference=result.campaign_reference,
+        denial_reason=result.denial_reason,
+        catalog_model_count=result.catalog_model_count,
+    )
+
+
+def _promo_audit_details(result: AntigravityPromoResult) -> dict[str, AuditDetailValue]:
+    """Audit payload with identity and outcome facts only."""
+
+    return {
+        "provider": PROMO_PROVIDER.value,
+        "program": PROMO_PROGRAM.value,
+        "outcome": result.outcome.value,
+        "changed": result.changed,
+    }
+
+
+def _raise_missing_promo_account(result: AntigravityPromoResult) -> None:
+    """Map the missing-account outcome onto the surface's safe 404 envelope."""
+
+    if result.outcome is AntigravityPromoOutcome.ACCOUNT_MISSING:
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+
+
+@router.post("/antigravity/promo/{account_key:path}/start", response_model=ProviderAccountPromoResponse)
+async def start_provider_account_promo(
+    account_key: str,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    probe: AntigravityActivationProbe = Depends(get_antigravity_promo_probe),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountPromoResponse:
+    if not account_key.strip():
+        raise DashboardBadRequestError(
+            "Provider account promo start requires a non-empty account key",
+            code="invalid_account_identity",
+        )
+    try:
+        result = await _promo_service(context, probe).start(account_key)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    _raise_missing_promo_account(result)
+    AuditService.log_async(
+        "provider_account_promo_started",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(PROMO_PROVIDER.value, account_key)),
+        details=_promo_audit_details(result),
+    )
+    return _promo_response(result)
+
+
+@router.post("/antigravity/promo/{account_key:path}/complete", response_model=ProviderAccountPromoResponse)
+async def complete_provider_account_promo(
+    account_key: str,
+    payload: ProviderAccountPromoCompleteRequest,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    probe: AntigravityActivationProbe = Depends(get_antigravity_promo_probe),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountPromoResponse:
+    if not account_key.strip():
+        raise DashboardBadRequestError(
+            "Provider account promo completion requires a non-empty account key",
+            code="invalid_account_identity",
+        )
+    confirmation = None
+    if payload.confirmed is True:
+        confirmation = AntigravityPromoConfirmation(
+            account_key=account_key,
+            operator=_promo_operator_identity(principal),
+            campaign_reference=payload.campaign_reference,
+            program=PROMO_PROGRAM,
+        )
+    try:
+        result = await _promo_service(context, probe).complete(account_key, confirmation)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    _raise_missing_promo_account(result)
+    AuditService.log_async(
+        "provider_account_promo_completed",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(PROMO_PROVIDER.value, account_key)),
+        details=_promo_audit_details(result),
+    )
+    return _promo_response(result)

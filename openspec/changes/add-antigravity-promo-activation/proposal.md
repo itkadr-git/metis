@@ -36,14 +36,31 @@ is landing in parallel.
   missing account (`account_missing`), probe failure (`probe_failed`),
   already-activated fast path (`already_activated`) and a graph-refused move
   (`activation_graph_refused`) all write nothing and stay credential-safe.
+- **Operator API on the existing account_providers router**:
+  `POST /api/provider-accounts/antigravity/promo/{account_key}/start` and
+  `.../complete` behind dashboard admin and write access. The complete body
+  must carry an explicit `confirmed: true` plus an optional campaign
+  reference; the operator identity comes from the authenticated dashboard
+  principal (username, then actor, then the fixed implicit-admin identity)
+  and the account from the URL path -- no client-supplied operator, account
+  or program value is trusted. Responses carry outcome, changed, the
+  official plans URL, the echoed campaign reference, the allowlisted denial
+  reason and the catalog count only; no project id, token, raw upstream or
+  payment field. Each request that produces a typed outcome writes exactly
+  one audit event with identity and outcome facts only.
 - **Deterministic tests** on a throwaway file SQLite store with a fake probe
   seam: start/pending, both-factors success, missing and mismatched
   confirmations, entitlement pending, repeat idempotence, and the isolation
   of the account-activation program, the lifecycle axis and Gemini.
+- **Route-level integration tests** driving the real promo routes over the
+  real database with an injected probe: start pending, both-factors
+  completion, missing confirmation, entitlement pending, idempotent
+  repeats, admin/write denial, one audit event per request, and no secret
+  leakage in responses, logs or audit rows.
 
 Not in this change: browser automation or any payments/redemption endpoint
-calls, HTTP API or dashboard surface, changes to
-`antigravity_activation.py` or the account-activation program, lifecycle
+calls, frontend work, onboarding service changes or proxy routing, changes
+to `antigravity_activation.py` or the account-activation program, lifecycle
 changes, canonical spec edits -- the capability sync stays a separate step.
 
 ## Capabilities
@@ -64,9 +81,15 @@ changes, canonical spec edits -- the capability sync stays a separate step.
 
 - Code: `app/modules/account_providers/antigravity_promo.py` (new; reuses
   `ProviderActivationRepository`, the probe seam and evidence types from
-  `antigravity_activation`, and the existing `antigravity_promo` program).
-- Tests: `tests/unit/test_antigravity_promo.py` (new).
+  `antigravity_activation`, and the existing `antigravity_promo` program);
+  `app/modules/account_providers/api.py` (the two promo routes, the probe
+  dependency seam and the principal-derived operator identity);
+  `app/modules/account_providers/schemas.py` (the promo request and
+  response models).
+- Tests: `tests/unit/test_antigravity_promo.py` (new);
+  `tests/integration/test_provider_accounts_promo_api.py` (new).
 - OpenSpec: `openspec/changes/add-antigravity-promo-activation/` (new).
 - No settings, no schema migration (the activation store already persists
-  the program), no dashboard-visible surface, no routing changes, no
-  browser automation, and no checkout/payment material stored anywhere.
+  the program), no routing changes, no frontend, no onboarding service
+  change, no proxy change, no browser automation, and no checkout/payment
+  material stored anywhere.

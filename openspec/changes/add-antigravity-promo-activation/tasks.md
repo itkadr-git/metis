@@ -32,3 +32,37 @@
   the lifecycle axis, stored credentials and Gemini stay untouched;
   results and refusals carry no credential material; the campaign
   reference is echoed but never stored.
+
+## 3. Operator API on the account_providers router
+
+- [x] 3.1 Add the promo request/response schemas
+  (`ProviderAccountPromoCompleteRequest`, `ProviderAccountPromoResponse`) to
+  `app/modules/account_providers/schemas.py`: an explicit `confirmed` plus an
+  optional bounded campaign reference on the request, and outcome, changed,
+  plans URL, echoed campaign reference, denial reason and catalog count on
+  the response -- no project id, tier, verdict, credential, raw upstream or
+  payment field.
+- [x] 3.2 Add `POST /antigravity/promo/{account_key:path}/start` and
+  `.../complete` to `app/modules/account_providers/api.py` behind dashboard
+  admin plus write access, running the real `AntigravityPromoActivationService`
+  through the request-scoped repositories with the probe supplied by a
+  router dependency seam; derive the operator identity from the
+  `DashboardPrincipal` (username, then actor, then the fixed implicit-admin
+  identity) and the account from the URL path; map a missing account onto
+  the safe not-found envelope.
+- [x] 3.3 Audit exactly one event per request that produces a typed outcome,
+  with the actor from the principal and identity-plus-outcome details only;
+  denied requests write no audit event.
+
+## 4. Route-level integration tests
+
+- [x] 4.1 Drive the real promo routes over the real test database with an
+  injected recording probe (`tests/integration/test_provider_accounts_promo_api.py`):
+  start pending with the official-URL-only body, both-factors completion,
+  missing explicit confirmation without a probe, entitlement pending across
+  verdicts with a later completion, idempotent start/complete repeats,
+  admin and write denial, and the absent-account not-found envelope.
+- [x] 4.2 Assert the audit and leakage contracts: exactly one
+  identity-plus-outcome audit event per request, no campaign reference in
+  audit details, and no token, ciphertext, project-id or payment material in
+  responses, captured logs or audit rows.

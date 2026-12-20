@@ -155,3 +155,81 @@ account's lifecycle state, credentials or metadata, or any other provider
   the account-activation record keeps its state, both lifecycle rows and
   all stored credentials stay unchanged, and the promo program remains
   undeclared on Gemini
+
+### Requirement: The operator API exposes promo start and complete behind dashboard admin and write access
+
+The dashboard router SHALL expose promo start/complete under
+`/api/provider-accounts/antigravity/promo/{account_key}`. Both routes SHALL
+require admin+write access, run the real service with the injected probe, and
+map a missing account to safe not-found without a write or audit event.
+
+#### Scenario: Start over HTTP creates the pending record
+
+- **GIVEN** a stored Antigravity account and an operator with admin and
+  write access
+- **WHEN** the start endpoint is called
+- **THEN** the response carries the `pending` outcome, `changed=true` and
+  the official Google One plans URL only, the `antigravity_promo` record is
+  `pending` in the store, and no probe runs
+
+#### Scenario: An absent account answers the safe not-found envelope
+
+- **GIVEN** no stored account under the addressed key
+- **WHEN** either promo endpoint is called
+- **THEN** the answer is the surface's safe not-found envelope and no
+  activation record or audit event is written
+
+### Requirement: Completion takes the explicit confirmation and operator identity from the principal
+
+Complete SHALL accept explicit `confirmed: true` and an optional campaign
+reference. It SHALL build confirmation from the URL account and principal
+identity (username, actor, implicit admin), never client-supplied operator,
+account or program. Missing confirmation SHALL return `confirmation_refused`
+without a probe or write.
+
+#### Scenario: An explicit confirmation with principal identity completes
+
+- **GIVEN** a pending promo, a probe-proven entitlement and a body with
+  `confirmed: true`
+- **WHEN** the complete endpoint is called
+- **THEN** the typed confirmation names the principal-derived operator and
+  exactly the account from the URL, the record moves to `activated` and the
+  campaign reference is echoed on the response only
+
+#### Scenario: A missing explicit confirmation refuses without a probe
+
+- **GIVEN** a pending promo and a body without `confirmed: true`
+- **WHEN** the complete endpoint is called
+- **THEN** the response carries the `confirmation_refused` outcome, the
+  record keeps its stored state and no probe call or write happens
+
+### Requirement: Promo responses and audit rows carry outcome facts only
+
+Promo responses and audit details SHALL contain only outcome, changed,
+official URL, campaign reference, allowlisted denial reason and catalog count.
+They SHALL NOT contain project/tier/verdict, credentials, payment or raw
+upstream material. Each completed request SHALL write one audit event with
+the principal actor and identity/outcome only; access denials write none.
+
+#### Scenario: Responses render outcome facts only
+
+- **GIVEN** any promo start or complete answer over HTTP
+- **WHEN** the response body is rendered
+- **THEN** it carries exactly the outcome fields above and no credential,
+  project-id, payment or raw upstream material appears in any response,
+  log or audit row
+
+#### Scenario: Each request audits exactly one identity-plus-outcome event
+
+- **GIVEN** promo start and complete calls by a named principal
+- **WHEN** the requests complete
+- **THEN** exactly one audit event per request exists, naming the
+  principal and the provider, program, outcome and changed facts, and no
+  campaign reference is recorded
+
+#### Scenario: Access-denied requests audit nothing
+
+- **GIVEN** a caller without admin or write access
+- **WHEN** a promo endpoint is called
+- **THEN** the answer is the safe permission envelope and no audit event or
+  store write happens
