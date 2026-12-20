@@ -37,3 +37,48 @@
 - [x] 4.3 Service coverage on the isolated store: activation writes only the
   account-activation program; missing/unknown/ineligible/empty-catalog never
   activate; promo, lifecycle and Gemini untouched; credential-safe results.
+
+## 5. One-shot onboarding
+
+- [x] 5.1 Carry the explicitly named eligibility tier on the
+  `loadCodeAssist` result (`eligibility_tier_id`, paid -> current -> default
+  allowed, never the `free-tier` fallback) and use it as the onboarding tier.
+- [x] 5.2 Move `antigravity_account_activation` durably to `pending` before
+  the `onboardUser` POST, fire the POST exactly once per record, and run the
+  verify probe (`loadCodeAssist` with the provisioned project + catalog)
+  before any activation.
+
+## 6. Outcomes, reconciliation and single-flight
+
+- [x] 6.1 Classify onboarding failures: ambiguous outcomes (timeout,
+  transport, malformed payload, transient status, done-without-project) keep
+  the record `pending`; definite refusals (rejected grant, ToS violation,
+  HTTP 4xx, equivalent RPC statuses) return the typed `onboard_refused`
+  failure and move the record to `failed` through the graph.
+- [x] 6.2 Reconcile `pending` and `failed` records probe-first without any
+  re-POST: proven evidence activates, unproven evidence leaves the record in
+  its stored state.
+- [x] 6.3 Gate all activation calls behind a process-local single-flight
+  lock per (account, program), shared across service instances.
+
+## 7. Metadata persistence
+
+- [x] 7.1 Add
+  `ProviderAccountRepository.set_provider_project_id_if_unchanged`: a
+  conditional metadata write guarded on the credential ciphertext, touching
+  only `provider_project_id` and refusing a fresher reimport.
+- [x] 7.2 Stamp the proven project after the proof chain and report
+  `reimport_superseded` (no activation, no overwrite) when the guard fails.
+
+## 8. Tests
+
+- [x] 8.1 Fake-upstream service coverage on isolated SQLite stores: full
+  missing-project flow (pending -> onboard -> verify -> activated +
+  metadata), concurrent calls firing exactly one POST, timeout
+  reconciliation, repeat-pending without a POST, and credential-safe
+  results and logs.
+- [x] 8.2 Seam-level coverage: definite vs ambiguous refusal classification,
+  unproven verify evidence, revoked records on the declared graph, stale
+  reimport superseding the stamp, and access-expiry preservation.
+- [x] 8.3 Repository coverage for the guarded metadata write: matching
+  generation stamps, a fresher reimport refuses, a missing row refuses.

@@ -1,25 +1,149 @@
 ## ADDED Requirements
 
-### Requirement: Antigravity declares a separate account activation program
+### Requirement: An eligible account without a project onboards exactly once behind a durable pending
 
-The Antigravity provider descriptor SHALL declare the activation program
-`antigravity_account_activation` in addition to the existing
-`antigravity_promo`, and no other provider descriptor SHALL declare either
-program.
+When the `loadCodeAssist` verdict is `missing_project` on a record that is not
+`pending` or `failed`, the service SHALL first move
+`antigravity_account_activation` durably to `pending` and only then POST the
+`onboardUser` long-running operation once, with the explicitly named
+eligibility tier. A completed LRO that returns no project SHALL NOT activate.
 
-#### Scenario: Program declarations stay provider-scoped
+#### Scenario: Eligible missing project runs the one-shot onboarding
 
-- **GIVEN** the declared provider registry
-- **WHEN** the activation programs are inspected
-- **THEN** only Antigravity declares `antigravity_promo` and
-  `antigravity_account_activation`, Gemini declares no activation programs,
-  and the two Antigravity programs carry distinct keys
+- **GIVEN** a stored Antigravity account whose `loadCodeAssist` verdict is
+  `missing_project` with an explicit tier
+- **WHEN** activation runs
+- **THEN** the activation record is `pending` before the upstream POST, the
+  `onboardUser` endpoint receives exactly one POST, and a project returned by
+  the operation continues the activation flow
+
+#### Scenario: A completed LRO without a project never activates
+
+- **GIVEN** the onboarding operation completed without a usable project ID,
+  or failed with an ambiguous outcome (an exhausted deadline, a transport
+  failure, a malformed or truncated payload, or a transient upstream status)
+- **WHEN** the onboarding result is evaluated
+- **THEN** the outcome is the typed `pending` result carrying the
+  credential-safe client error code, the record stays `pending`, and nothing
+  activates
+
+### Requirement: The provisioned project is re-proved before activation
+
+A project ID returned by the onboarding operation SHALL NOT activate on its
+own: the service SHALL re-run `loadCodeAssist` with that project as the
+requested project and `fetchAvailableModels`, and SHALL activate only when
+the re-run verdict is `confirmed`, the reported project equals the
+provisioned project and the catalog is non-empty. Any other re-run result or
+a probe failure SHALL leave the record `pending` without a second POST.
+
+#### Scenario: The verify probe proves the provisioned project
+
+- **GIVEN** an onboarding that returned a project ID
+- **WHEN** the verify probe runs
+- **THEN** `loadCodeAssist` is called with the provisioned project and the
+  catalog probe runs against it, and activation proceeds only on
+  `confirmed` evidence for that exact project with a non-empty catalog
+
+#### Scenario: Unproven verify evidence stays pending
+
+- **GIVEN** a verify probe that reports a different project, a non-confirmed
+  verdict, an empty catalog, or fails
+- **WHEN** the verify result is evaluated
+- **THEN** the record stays `pending`, the outcome names the unproven state
+  and no second onboarding POST is made
+
+### Requirement: A pending or failed record reconciles probe-first and never re-POSTs
+
+When the stored activation record is `pending` or `failed`, activation SHALL
+run the probes only: proven evidence (a `confirmed` verdict with the project
+and a non-empty catalog) moves the record to `activated`, and unproven
+evidence leaves the record in its stored state. No reconciliation call SHALL
+POST `onboardUser` again.
+
+#### Scenario: A pending record activates through reconciliation
+
+- **GIVEN** a `pending` record whose probes now report a `confirmed` verdict
+  with the project and a non-empty catalog
+- **WHEN** activation runs again after an earlier ambiguous onboarding
+- **THEN** the outcome is `activated`, the onboarding endpoint receives no
+  second POST, and the proven project is stamped
+
+#### Scenario: A still-unproven pending record stays pending
+
+- **GIVEN** a `pending` record whose probes still report `missing_project`
+  or fail
+- **WHEN** activation runs again
+- **THEN** the outcome is `pending` or `probe_failed` with `changed=false`,
+  the record stays `pending` and no onboarding POST is made
+
+#### Scenario: A failed record stays failed without another POST
+
+- **GIVEN** a `failed` record whose probes still report `missing_project`
+- **WHEN** activation runs
+- **THEN** the outcome is the typed `onboard_refused` failure, the record
+  stays `failed` and no onboarding POST is made
+
+### Requirement: Activation is single-flight per account and program
+
+Concurrent or repeated activation calls for one (account,
+`antigravity_account_activation`) pair SHALL be single-flight within the
+process: exactly one caller may run the probe-and-onboarding flow, and every
+other caller SHALL observe the settled durable state afterwards. A
+concurrent call SHALL NOT produce a second `onboardUser` POST.
+
+#### Scenario: A concurrent call waits and observes the settled state
+
+- **GIVEN** an activation whose onboarding is in flight upstream
+- **WHEN** a second activation for the same account starts concurrently,
+  including through another service instance
+- **THEN** it waits for the first caller to settle, observes the resulting
+  state (`already_activated` or the reconciled state) and the upstream
+  `onboardUser` endpoint has received exactly one POST in total
+
+### Requirement: The proven project is stamped through a guarded metadata write
+
+After the evidence chain proves the project, the service SHALL persist it to
+the stored account row through a conditional repository update that applies
+only while the row still holds the credential ciphertext the probes ran
+against, and the write SHALL touch only the `provider_project_id` column.
+When a fresher reimport replaced the credentials while the probes ran, the
+write SHALL refuse and the outcome SHALL be the typed `reimport_superseded`
+with no activation.
+
+#### Scenario: The stamp touches only the project column
+
+- **GIVEN** a proven activation and no reimport during the probes
+- **WHEN** the guarded metadata write runs
+- **THEN** the row carries the proven `provider_project_id`, while the
+  lifecycle state, the stored credentials and the stored `access_expires_at`
+  stay exactly as they were, and no plaintext token is accepted or written
+
+### Requirement: A definite upstream refusal fails the record through the graph
+
+When the onboarding POST is definitively refused upstream -- a rejected
+grant, a Terms-of-Service violation, an HTTP 4xx answer or an equivalent
+Google RPC status -- the service SHALL return the typed `onboard_refused`
+failure carrying only the credential-safe client error code and SHALL move
+the record to `failed` along the declared graph. The refusal result and the
+movement SHALL NOT carry credential material or upstream free text.
+
+#### Scenario: A definite refusal lands as failed
+
+- **GIVEN** an onboarding POST refused with `PERMISSION_DENIED`, an HTTP 403
+  answer, a rejected grant or a Terms-of-Service violation
+- **WHEN** the refusal is evaluated
+- **THEN** the outcome is `onboard_refused` with the typed error code, the
+  record moves `pending` -> `failed` and the stored account is unchanged
+
+## MODIFIED Requirements
 
 ### Requirement: One activation write never touches another axis
 
 Activation of one program SHALL NOT read or write another activation program,
-and no activation write SHALL touch the parent account's lifecycle state,
-credentials or metadata.
+and no activation write SHALL touch the parent account's lifecycle state or
+credentials. The parent account row MAY be written only through the guarded
+`provider_project_id` metadata stamp; every other activation flow leaves the
+stored row exactly as it is.
 
 #### Scenario: Account activation leaves promo and lifecycle untouched
 
@@ -28,15 +152,17 @@ credentials or metadata.
 - **WHEN** the account-activation program is activated
 - **THEN** exactly one new activation row exists for
   `antigravity_account_activation`, the promo record stays activated, the
-  account lifecycle stays ACTIVE, and the stored credentials stay unchanged
+  account lifecycle stays ACTIVE, the stored credentials stay unchanged and
+  the only account-row change is the stamped `provider_project_id`
 
 ### Requirement: The loadCodeAssist verdict is typed and fail-closed
 
 The `loadCodeAssist` client result SHALL carry a typed verdict with exactly
-the values `confirmed`, `missing_project`, `ineligible` and `unknown`. A
-denial reason SHALL be present only when the upstream response names exactly
-one reason code from the known denial-reason allowlist; upstream free text
-SHALL never be echoed.
+the values `confirmed`, `missing_project`, `ineligible` and `unknown`, plus
+the explicitly named eligibility tier the verdict used. A denial reason
+SHALL be present only when the upstream response names exactly one reason
+code from the known denial-reason allowlist; upstream free text SHALL never
+be echoed.
 
 #### Scenario: Verdict values are closed
 
@@ -45,74 +171,23 @@ SHALL never be echoed.
 - **THEN** it is one of `confirmed`, `missing_project`, `ineligible` or
   `unknown`, and only a known denial-reason code can accompany `ineligible`
 
-### Requirement: Eligibility proof comes only from explicit upstream evidence
+#### Scenario: The eligibility tier names what onboarding may request
 
-The `confirmed` verdict SHALL require a normalized quota project and an
-explicitly named tier: a well-formed `paidTier` id, a well-formed
-`currentTier` id, or a default `allowedTiers` entry. The `free-tier`
-fallback used to resolve `default_tier` SHALL NOT count as eligibility
-evidence.
-
-#### Scenario: Confirmed requires project and explicit tier
-
-- **GIVEN** a response carrying a normalized quota project and an explicit
-  paid, current or default-allowed tier id
-- **WHEN** the verdict is computed
-- **THEN** it is `confirmed` with no denial reason
-
-#### Scenario: Tier evidence without a project is missing_project
-
-- **GIVEN** a response naming an explicit tier but no usable project ID
-- **WHEN** the verdict is computed
-- **THEN** it is `missing_project`
-
-#### Scenario: The free-tier fallback is not proof
-
-- **GIVEN** a response with no explicit tier evidence at all, so
-  `default_tier` resolves to `free-tier` by fallback
-- **WHEN** the verdict is computed
-- **THEN** it is `unknown`, and an allowed-tiers list without a default
-  entry stays `unknown` as well
-
-### Requirement: Upstream rejection markers make the verdict ineligible
-
-A `projectValidationError` marker, or an `ineligibleTiers` block that rejects
-this account's tier, carries no usable tier id, or cannot be confidently
-ignored under the published upstream rules, SHALL make the verdict
-`ineligible`. A rejection naming exactly one allowlisted reason SHALL carry
-that reason on the result.
-
-#### Scenario: A verification demand stays ineligible
-
-- **GIVEN** an `ineligibleTiers` entry rejecting this account's tier with
-  the reason `VALIDATION_REQUIRED`
-- **WHEN** the verdict is computed
-- **THEN** the verdict is `ineligible` with denial reason
-  `VALIDATION_REQUIRED`
-
-#### Scenario: A rejection of another tier with a known reason is ignorable
-
-- **GIVEN** an `ineligibleTiers` block whose only entry rejects a different,
-  well-formed tier id with exactly one known reason code
-- **WHEN** the verdict is computed
-- **THEN** the block does not lower the verdict, and the remaining evidence
-  decides
-
-#### Scenario: Uninterpretable rejection blocks fail closed
-
-- **GIVEN** an `ineligibleTiers` block that is not a list, or whose entries
-  carry no usable tier id, an unknown reason code, or a malformed reason
-- **WHEN** the verdict is computed
-- **THEN** the verdict is `ineligible`
+- **GIVEN** responses naming a paid tier, only a current tier, only a
+  default allowed tier, or no tier at all
+- **WHEN** the eligibility tier is resolved
+- **THEN** it follows that resolution order, it is `None` exactly when the
+  verdict carries no explicit tier evidence, and it never falls back to
+  `free-tier`
 
 ### Requirement: Activation runs only on proven evidence and working probes
 
-The activation service SHALL read exactly one stored Antigravity account,
-decrypt its credentials only for the probe call, and run the eligibility
-probe first. The model-catalog probe SHALL run only on a confirmed verdict
-and SHALL return a non-empty catalog for activation; the quota-summary probe
-SHALL run only when the caller demands the stricter check. No upstream
-onboarding or provisioning call SHALL exist in this path.
+The activation service SHALL read exactly one stored Antigravity account and
+run the eligibility probe first. A `confirmed` verdict with a project and a
+non-empty catalog activates without any onboarding call; every other verdict
+is refused or onboarded by the requirements below. The model-catalog probe
+SHALL run only on a confirmed verdict and SHALL return a non-empty catalog;
+the quota-summary probe SHALL run only when the caller demands it.
 
 #### Scenario: Probe sequence follows the evidence
 
@@ -122,11 +197,26 @@ onboarding or provisioning call SHALL exist in this path.
   confirmed verdict runs the catalog probe with the discovered project, and
   the quota probe fires only when demanded
 
+#### Scenario: Credentials exist decrypted only inside the upstream calls
+
+- **GIVEN** an activation flow that decrypted the stored credentials
+- **WHEN** the probes and the onboarding run
+- **THEN** the plaintext tokens exist only as the probe and onboarding call
+  arguments, and the stored row keeps its ciphertext unchanged
+
+#### Scenario: The free-tier fallback is never an onboarding tier
+
+- **GIVEN** a `missing_project` verdict, so explicit tier evidence exists
+- **WHEN** the onboarding tier is resolved
+- **THEN** it is the explicitly named eligibility tier, never the
+  `free-tier` fallback, and a verdict without tier evidence never onboards
+
 ### Requirement: Activation writes exactly one program through the activation store
 
-The service SHALL write through `ProviderActivationRepository` only, only the
-`antigravity_account_activation` program, and only to `activated` along the
-declared activation graph.
+The service SHALL write through the provider activation repository only,
+only the `antigravity_account_activation` program, and only along the
+declared activation graph. A record the graph refuses on the final move is
+reported and stays unchanged.
 
 #### Scenario: A proven account activates only its own program
 
@@ -136,6 +226,15 @@ declared activation graph.
 - **THEN** the `antigravity_account_activation` record moves to `activated`
   and no other program, provider or lifecycle axis is written
 
+#### Scenario: The record moves through the declared graph only
+
+- **GIVEN** the onboarding-backed flow
+- **WHEN** the durable record advances
+- **THEN** the moves are exactly `not_activated`/`failed`/`revoked` ->
+  `pending` before the onboarding POST, `pending` -> `activated` after the
+  proof chain, `pending` -> `failed` on a definite refusal and
+  `not_activated`/`pending`/`failed` -> `activated` on proven evidence
+
 #### Scenario: Repeat activation is an idempotent fast path
 
 - **GIVEN** the account-activation record is already `activated`
@@ -143,18 +242,24 @@ declared activation graph.
 - **THEN** the store is read before any probe, the outcome is
   `already_activated` with no write and no upstream call
 
+#### Scenario: A revoked record refuses the final move without even the metadata stamp
+
+- **GIVEN** a revoked activation record and a `confirmed` verdict
+- **WHEN** activation runs
+- **THEN** the declared graph pre-check refuses the move to `activated`, the
+  metadata stamp is withheld and the record stays `revoked`
+
 ### Requirement: Refusals and failures write nothing and stay credential-safe
 
-Every refusal SHALL be a typed outcome: a missing account record, an
-unproven verdict, an empty catalog, a probe failure, or a record the
-activation graph refuses to move SHALL create no activation row and leave the
-stored account unchanged, and no outcome or error SHALL carry credential
-material.
+Every refusal SHALL be a typed outcome that leaves the stored account and
+the activation record unchanged unless a declared graph move itself is the
+outcome. No outcome, error or log line SHALL carry credential material or
+upstream free text.
 
 #### Scenario: Unproven evidence never activates
 
-- **GIVEN** a missing account record, or a verdict of `missing_project`,
-  `ineligible` or `unknown`, or an empty catalog probe
+- **GIVEN** a missing account record, or a verdict of `ineligible` or
+  `unknown`, or an empty catalog probe on a record that has not onboarded
 - **WHEN** activation runs
 - **THEN** the outcome names the refusal, no activation row is created and
   the stored account is unchanged
@@ -167,3 +272,21 @@ material.
 - **WHEN** activation runs
 - **THEN** the outcome names the failure, the activation record keeps its
   stored state and no error message carries credential material
+
+#### Scenario: Ambiguous outcomes stay pending, definite refusals go failed
+
+- **GIVEN** an onboarding that ended ambiguously, or one that upstream
+  definitively refused
+- **WHEN** the onboarding outcome is evaluated
+- **THEN** an ambiguous outcome keeps the record `pending` without a second
+  POST, and a definite refusal moves it to `failed` through the declared
+  graph with only the credential-safe client error code on the result
+
+#### Scenario: Results and logs stay credential-safe end to end
+
+- **GIVEN** an activation flow that decrypted the stored credentials for the
+  probe and onboarding calls
+- **WHEN** the outcome, its `repr`/string form and the service log lines are
+  inspected
+- **THEN** none of them contains the access token, the refresh token or
+  upstream operation names beyond the typed protocol identifiers

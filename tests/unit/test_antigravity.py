@@ -1170,6 +1170,9 @@ async def test_confirmed_verdict_requires_project_and_explicit_tier(monkeypatch:
     assert result.denial_reason is None
     assert result.project_id == PROJECT_ID
     assert result.paid_tier == "tier-pro"
+    # The eligibility tier follows the paidTier -> currentTier -> default
+    # allowedTiers resolution the verdict used, never the fallback.
+    assert result.eligibility_tier_id == "tier-pro"
 
 
 async def test_confirmed_verdict_from_current_tier_and_from_default_allowed_tier(
@@ -1179,6 +1182,7 @@ async def test_confirmed_verdict_from_current_tier_and_from_default_allowed_tier
         monkeypatch, {"cloudaicompanionProject": PROJECT_ID, "currentTier": {"id": "gk-pro"}}
     )
     assert from_current.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+    assert from_current.eligibility_tier_id == "gk-pro"
 
     from_allowed = await _load_verdict(
         monkeypatch,
@@ -1189,6 +1193,10 @@ async def test_confirmed_verdict_from_current_tier_and_from_default_allowed_tier
     )
     assert from_allowed.eligibility is AntigravityEligibilityVerdict.CONFIRMED
     assert from_allowed.default_tier == "free-tier"
+    # The default allowedTiers entry is the explicit tier evidence the
+    # verdict used -- here that entry is free-tier itself, named by the
+    # response rather than assumed by the fallback.
+    assert from_allowed.eligibility_tier_id == "free-tier"
 
 
 async def test_missing_project_verdict_when_tier_evidence_has_no_project(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1197,6 +1205,8 @@ async def test_missing_project_verdict_when_tier_evidence_has_no_project(monkeyp
     assert result.eligibility is AntigravityEligibilityVerdict.MISSING_PROJECT
     assert result.denial_reason is None
     assert result.project_id is None
+    # The named tier is exactly what an onboarding call may request.
+    assert result.eligibility_tier_id == "gk-pro"
 
 
 async def test_free_tier_fallback_is_not_eligibility_proof(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1208,6 +1218,7 @@ async def test_free_tier_fallback_is_not_eligibility_proof(monkeypatch: pytest.M
     assert result.default_tier == ANTIGRAVITY_DEFAULT_TIER
     assert result.eligibility is AntigravityEligibilityVerdict.UNKNOWN
     assert result.denial_reason is None
+    assert result.eligibility_tier_id is None
 
 
 async def test_allowed_tiers_without_a_default_entry_is_not_eligibility_proof(

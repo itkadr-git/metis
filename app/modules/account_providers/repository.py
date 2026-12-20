@@ -222,6 +222,48 @@ class ProviderAccountRepository:
         await self._session.commit()
         return True
 
+    async def set_provider_project_id_if_unchanged(
+        self,
+        provider_key: ProviderKey | str,
+        account_key: str,
+        *,
+        expected_access_token_encrypted: bytes,
+        provider_project_id: str,
+    ) -> bool:
+        """Conditionally stamp one proven provider project ID on the account.
+
+        The activation integration's metadata write: a single conditional
+        UPDATE that applies only while the row still holds the expected
+        credential ciphertext -- exactly the credential generation the
+        activation probes ran against. A fresher reimport re-encrypts the
+        credentials (Fernet ciphertext is per-write), so any upsert that
+        happened after the probes wins: the call then writes nothing, returns
+        `False`, and the reimported `provider_project_id` and
+        `access_expires_at` stay exactly as stored. Only the project column
+        is written -- lifecycle state, credentials and the access expiry are
+        never touched -- and no plaintext token is accepted, re-encrypted or
+        logged: the guard compares the stored ciphertext bytes themselves.
+        """
+
+        provider_value = self._resolve_provider_key(provider_key)
+        result = await self._session.execute(
+            update(ProviderAccount)
+            .where(ProviderAccount.provider_key == provider_value)
+            .where(ProviderAccount.account_key == account_key)
+            .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
+            .values(provider_project_id=provider_project_id)
+            .returning(ProviderAccount.account_key)
+            # "fetch" syncs the session's identity map from RETURNING, so a
+            # caller reusing the session reads the stamped row, not a cached
+            # pre-write copy (the same idiom as the reauth guard above).
+            .execution_options(synchronize_session="fetch")
+        )
+        if result.scalar_one_or_none() is None:
+            await self._session.rollback()
+            return False
+        await self._session.commit()
+        return True
+
     async def set_state(
         self,
         provider_key: ProviderKey | str,

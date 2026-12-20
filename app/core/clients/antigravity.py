@@ -285,6 +285,11 @@ class AntigravityLoadCodeAssistResult:
     response; unlike ``default_tier`` it never accepts the ``free-tier``
     fallback as evidence. ``denial_reason`` carries an upstream denial reason
     code only when it is on the known allowlist, else ``None``.
+    ``eligibility_tier_id`` is the explicitly named tier the verdict used --
+    the ``loginTierID`` resolution order ``paidTier`` -> ``currentTier`` ->
+    default ``allowedTiers`` entry, and ``None`` when the response named no
+    tier at all. It is the tier an ``onboardUser`` call may request, because
+    it exists exactly when the verdict carries explicit tier evidence.
     """
 
     project_id: str | None
@@ -293,6 +298,7 @@ class AntigravityLoadCodeAssistResult:
     default_tier: str
     eligibility: AntigravityEligibilityVerdict
     denial_reason: str | None = None
+    eligibility_tier_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -592,6 +598,7 @@ async def load_code_assist(
         default_tier=_default_tier_id(payload, current_tier),
         eligibility=eligibility,
         denial_reason=denial_reason,
+        eligibility_tier_id=_explicit_eligibility_tier(payload),
     )
 
 

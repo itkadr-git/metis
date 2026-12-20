@@ -350,3 +350,96 @@ async def test_undeclared_stored_state_fails_closed_with_safe_error(
         assert row is not None
         with pytest.raises(AccountProviderError):
             repo.to_snapshot(row)
+
+
+async def test_set_provider_project_id_stamps_only_the_matching_credential_generation(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        row = await repo.upsert(
+            _snapshot(ANTIGRAVITY_PROVIDER, "acct-1", ProviderAccountState.ACTIVE),
+            access_token="access-plain",
+            refresh_token="refresh-plain",
+            access_expires_at=utcnow() + FOUR_MINUTES,
+        )
+
+        assert (
+            await repo.set_provider_project_id_if_unchanged(
+                ProviderKey.ANTIGRAVITY,
+                "acct-1",
+                expected_access_token_encrypted=row.access_token_encrypted,
+                provider_project_id="proj-proven-1",
+            )
+            is True
+        )
+
+        stamped = await repo.get(ProviderKey.ANTIGRAVITY, "acct-1")
+        assert stamped is not None
+        assert stamped.provider_project_id == "proj-proven-1"
+        # Only the project column moved: lifecycle state, credentials and the
+        # access expiry stay exactly as stored.
+        assert stamped.state == ProviderAccountState.ACTIVE.value
+        assert stamped.access_expires_at == row.access_expires_at
+        assert repo.decrypt_credentials(stamped) == ProviderAccountCredentials(
+            access_token="access-plain",
+            refresh_token="refresh-plain",
+            id_token=None,
+        )
+
+
+async def test_set_provider_project_id_refuses_a_fresher_reimport(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        original = await repo.upsert(
+            _snapshot(ANTIGRAVITY_PROVIDER, "acct-1", ProviderAccountState.ACTIVE),
+            access_token="access-plain",
+            refresh_token="refresh-plain",
+        )
+        # Capture the guard bytes before the reimport: the upsert mutates the
+        # identity-mapped row in place, and a reimport re-encrypts even the
+        # same token values, so the stored ciphertext moves to a new
+        # generation.
+        expected_ciphertext = original.access_token_encrypted
+        reimported_expiry = utcnow() + FOUR_MINUTES
+        await repo.upsert(
+            _snapshot(ANTIGRAVITY_PROVIDER, "acct-1", ProviderAccountState.ACTIVE),
+            access_token="access-refreshed",
+            refresh_token="refresh-refreshed",
+            access_expires_at=reimported_expiry,
+            provider_project_id="proj-from-reimport",
+        )
+
+        assert (
+            await repo.set_provider_project_id_if_unchanged(
+                ProviderKey.ANTIGRAVITY,
+                "acct-1",
+                expected_access_token_encrypted=expected_ciphertext,
+                provider_project_id="proj-proven-stale",
+            )
+            is False
+        )
+
+        row = await repo.get(ProviderKey.ANTIGRAVITY, "acct-1")
+        assert row is not None
+        # The reimported project and access expiry stay exactly as reimported.
+        assert row.provider_project_id == "proj-from-reimport"
+        assert row.access_expires_at == reimported_expiry
+
+
+async def test_set_provider_project_id_refuses_a_missing_row(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        assert (
+            await repo.set_provider_project_id_if_unchanged(
+                ProviderKey.ANTIGRAVITY,
+                "absent-account",
+                expected_access_token_encrypted=b"no-such-ciphertext",
+                provider_project_id="proj-proven-1",
+            )
+            is False
+        )

@@ -33,19 +33,41 @@ record.
   non-empty), and `retrieveUserQuotaSummary` only when the caller demands the
   stricter check. The service moves
   `antigravity_account_activation` to `activated` through
-  `ProviderActivationRepository` only when the verdict is confirmed and the
-  catalog probe works. Every refusal (missing account, unproven verdict,
-  empty catalog, probe failure, activation-graph refusal) and the idempotent
-  already-activated fast path are typed outcomes that write nothing.
-- **Deterministic tests**: verdict and probe coverage with fake HTTP
-  responses, and service coverage on a throwaway in-memory SQLite store. No
-  network, no live accounts.
+  `ProviderActivationRepository` only when the proof chain holds. Every
+  refusal (missing account, unproven verdict, empty catalog, probe failure,
+  activation-graph refusal) and the idempotent already-activated fast path
+  are typed outcomes.
+- **One-shot `onboardUser` behind a durable `pending`**: an eligible account
+  whose verdict is `missing_project` first moves the activation record
+  durably to `pending`, then POSTs `onboardUser` exactly once with the
+  explicitly named eligibility tier (`eligibility_tier_id` added to the
+  `loadCodeAssist` result). The provisioned project is not trusted on its
+  own: a verify probe re-runs `loadCodeAssist` against that project plus the
+  catalog and must re-prove project, eligibility and a non-empty catalog
+  before the record moves on. A completed LRO without a project, a timeout
+  and every other ambiguous outcome stay `pending`; a definite upstream
+  refusal (rejected grant, ToS violation, HTTP 4xx, equivalent RPC status)
+  returns the typed `onboard_refused` failure and moves the record to
+  `failed` through the declared graph.
+- **Probe-first reconciliation and single-flight**: records that are already
+  `pending` or `failed` reconcile with probes only and never POST again;
+  activation calls are single-flight per (account, program) within the
+  process, so repeat or concurrent calls -- including through separate
+  service instances -- can never fire a second onboarding POST.
+- **Guarded metadata stamp**: the proven `provider_project_id` is persisted
+  through a new conditional repository write
+  (`ProviderAccountRepository.set_provider_project_id_if_unchanged`) that
+  applies only while the row still holds the credential ciphertext the
+  probes ran against, touches only the project column, and refuses a fresher
+  reimport -- whose project and `access_expires_at` then stay exactly as
+  reimported (`reimport_superseded`, nothing activates on stale evidence).
+- **Deterministic tests**: verdict, probe and onboarding coverage with fake
+  HTTP responses, and service coverage on throwaway in-memory and
+  file-based SQLite stores. No network, no live accounts.
 
-Not in this change: `onboardUser` mutations (a missing project refuses the
-activation instead of provisioning one), promo activation or lifecycle
-changes, OAuth flows, request routing or serving, dashboard/API surface, and
-canonical spec edits -- the OpenSpec capability sync is a separate step after
-the parallel provider work lands.
+Not in this change: promo redemption or lifecycle changes (tracked in the
+parallel `add-antigravity-promo-activation` change), OAuth flows, request
+routing or serving, and dashboard/API surface.
 
 ## Capabilities
 
@@ -61,12 +83,16 @@ the parallel provider work lands.
 
 ## Impact
 
-- Code: `app/core/clients/antigravity.py` (eligibility verdict),
-  `app/modules/account_providers/descriptors.py` (new program),
-  `app/modules/account_providers/antigravity_activation.py` (new).
+- Code: `app/core/clients/antigravity.py` (eligibility verdict +
+  eligibility tier), `app/modules/account_providers/descriptors.py` (new
+  program), `app/modules/account_providers/antigravity_activation.py` (new),
+  `app/modules/account_providers/repository.py` (guarded metadata write).
 - Tests: `tests/unit/test_antigravity.py` (verdict + probe),
   `tests/unit/test_antigravity_account_activation.py` (new),
+  `tests/unit/test_account_provider_repository.py` (metadata write),
   `tests/unit/test_account_providers.py` (descriptor surface).
-- OpenSpec: `openspec/changes/add-antigravity-activation/` (new).
+- OpenSpec: `openspec/changes/add-antigravity-activation/` (new) and the
+  canonical `antigravity-account-activation` capability (synced with the
+  onboarding behavior in this increment).
 - No settings, no schema migration (the activation store already persists
   programs), no dashboard-visible surface, no routing changes.
