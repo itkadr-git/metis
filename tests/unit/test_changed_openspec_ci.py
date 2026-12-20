@@ -44,10 +44,14 @@ def run_gate(repo: Path, event_name: str, event: dict, fail: str = "") -> subpro
     bin_dir.mkdir(exist_ok=True)
     validator = bin_dir / "npx"
     validator.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "print('VALIDATE ' + ' '.join(sys.argv[1:]))\n"
-        "sys.exit(1 if os.environ.get('FAIL_CHANGE') in sys.argv[1:] else 0)\n"
+        "#!/bin/sh\n"
+        "printf 'VALIDATE'\n"
+        "printf ' %s' \"$@\"\n"
+        "printf '\\n'\n"
+        "for arg in \"$@\"; do\n"
+        "  if [ \"$arg\" = \"$FAIL_CHANGE\" ]; then exit 1; fi\n"
+        "done\n"
+        "exit 0\n"
     )
     validator.chmod(0o755)
     return subprocess.run(
