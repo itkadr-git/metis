@@ -39,4 +39,5 @@
 - [x] 5.8 Add the unified attempt worker with owned OAuth polling and Accounts onboarding.
 - [x] 5.9 Port the real Chromium lifecycle and screen flow; pass isolated live Docker acceptance.
 - [x] 5.10 Connect the SMS provider autopilot to the internal driver.
-- [ ] 5.11 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
+- [x] 5.11 Add the offline existing-state migration helper (`app/modules/autologin/migration.py`): secret-free preview, stable pinned legacy-to-store numbers without reuse, encrypted credentials, queue/onboarding markers, safe handling of existing records, and read-only legacy access, with synthetic-fixture unit tests.
+- [ ] 5.12 Rehearse the migration against a restored legacy snapshot and prove a real new account enters only the current Metis database.

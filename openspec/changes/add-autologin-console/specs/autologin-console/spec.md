@@ -252,3 +252,47 @@ The page SHALL provide durable commands to request a new number, advance to the 
 - **WHEN** cdkfast returns HTTP 429
 - **THEN** the autopilot waits before retrying without consuming a claim attempt
 - **AND** after two consecutive rate limits it selects the next available link
+
+### Requirement: Existing-state migration
+
+Metis SHALL provide an offline migration helper from the legacy chatgpt-pool layout into `LocalAutologinStore`. The helper SHALL require explicit legacy base and store root paths and SHALL NOT modify the legacy base. Reports and previews SHALL carry no credential values. Every legacy account number SHALL stay pinned to one store number.
+
+#### Scenario: Secret-free preview
+
+- **WHEN** the helper previews a legacy base
+- **THEN** it reports per-record counts and markers only, such as field presence, state names, and queue membership
+- **AND** no password, TOTP secret, refresh token, inbox value, or onlinesim key is included or written
+
+#### Scenario: Numbers stay stable across reruns
+
+- **WHEN** the migration is applied twice over the same legacy base
+- **THEN** every legacy record keeps its pinned store number and no record, credential, queue entry, or marker is duplicated
+- **AND** a migrated record deleted on the store side is skipped on rerun and its number is not reallocated
+
+#### Scenario: Credentials are merged and encrypted
+
+- **WHEN** the migration copies sign-in data into the store
+- **THEN** values become readable only through the store decryptor as encrypted payloads
+- **AND** an existing store credential value is never overwritten and only missing fields are filled
+
+#### Scenario: Queue and onboarding markers migrate safely
+
+- **WHEN** a legacy record was queued with complete sign-in data
+- **THEN** the store queue keeps the legacy order and skips records with incomplete data
+- **AND** complete records receive a non-secret pending onboarding marker without claiming a done import
+- **AND** live legacy states become parked while legacy done states stay idle
+
+#### Scenario: Existing records are linked
+
+- **WHEN** the store already holds a record matching a legacy record by e-mail or label
+- **THEN** the migration links that record and creates no duplicate
+
+#### Scenario: Malformed legacy records
+
+- **WHEN** a legacy file is unreadable or a value is rejected by the store
+- **THEN** the run records a value-free error entry and continues with the remaining records
+
+#### Scenario: Legacy base is never modified
+
+- **WHEN** the helper previews or applies a migration
+- **THEN** every file under the legacy base keeps its previous content
