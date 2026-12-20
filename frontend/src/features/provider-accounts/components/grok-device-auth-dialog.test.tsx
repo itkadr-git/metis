@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 
 import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
@@ -132,6 +133,21 @@ describe("Grok device sign-in (provider accounts)", () => {
     expect(screen.getByTestId("provider-accounts-add")).toBeInTheDocument();
     expect(screen.getByTestId("provider-accounts-grok-device")).toBeInTheDocument();
     expect(state.startRequests).toBe(0);
+  });
+
+  it("keeps the dialog open when starting unmounts the focused Start button", async () => {
+    vi.useRealTimers();
+    const { state, handlers } = createGrokStore();
+    server.use(...handlers);
+    const user = userEvent.setup();
+
+    renderSection();
+    await user.click(screen.getByTestId("provider-accounts-grok-device"));
+    await user.click(screen.getByTestId("grok-device-start"));
+
+    expect(await screen.findByTestId("grok-device-user-code")).toHaveTextContent(USER_CODE);
+    expect(screen.getByTestId("grok-device-dialog")).toBeInTheDocument();
+    expect(state.startRequests).toBe(1);
   });
 
   it("shows the verification page, user code and lifetime, then polls on the announced interval", async () => {
