@@ -73,6 +73,13 @@ record.
   `changed=false` -- never rewritten into a success. Each completed request
   writes one audit event naming the principal identity and the outcome and
   changed facts only.
+- **Dashboard activation action** (frontend): the accounts table gains an
+  explicit, write-gated `Activate Antigravity` action on Antigravity rows
+  only. It invokes the operator API only on the operator click, keeps busy
+  state per row, refreshes the activation badges through the shared
+  provider-account invalidation, and presents `activated`/`already_activated`
+  as the only successes -- typed pending/refusal outcomes and safe error
+  envelopes never render as success.
 - **Deterministic tests**: verdict, probe and onboarding coverage with fake
   HTTP responses, service coverage on throwaway in-memory and file-based
   SQLite stores, and route-level coverage on the real route, database and
@@ -104,7 +111,13 @@ routing or serving, and any frontend.
   `app/modules/account_providers/api.py` (operator activation route +
   probe/onboarding seams), `app/modules/account_providers/schemas.py`
   (activation response model).
-- Tests: `tests/unit/test_antigravity.py` (verdict + probe),
+- Frontend: `frontend/src/features/provider-accounts/schemas.ts` (outcome
+  types and response schemas), `frontend/src/features/provider-accounts/api.ts`
+  (activation call), `frontend/src/features/provider-accounts/hooks/use-antigravity-actions.ts`
+  (new), `frontend/src/features/provider-accounts/components/provider-accounts-section.tsx`
+  (row action wiring).
+- Tests: `frontend/src/features/provider-accounts/components/provider-accounts-antigravity-activation.test.tsx`
+  (new row-action component coverage), `tests/unit/test_antigravity.py` (verdict + probe),
   `tests/unit/test_antigravity_account_activation.py` (new),
   `tests/unit/test_account_provider_repository.py` (metadata write),
   `tests/unit/test_account_providers.py` (descriptor surface),
@@ -113,4 +126,4 @@ routing or serving, and any frontend.
   canonical `antigravity-account-activation` capability (synced with the
   onboarding and operator-API behavior in this increment).
 - No settings, no schema migration (the activation store already persists
-  programs), no frontend, no routing changes.
+  programs), no routing changes.

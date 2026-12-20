@@ -459,3 +459,63 @@ audit row SHALL carry credential or raw upstream material.
 - **WHEN** the activation endpoint is called
 - **THEN** the answer is the safe permission envelope and no audit event or
   store write happens
+
+### Requirement: The dashboard row exposes an explicit write-gated account-activation action
+
+The accounts table SHALL offer an explicit `Activate Antigravity` action on
+Antigravity rows only, behind dashboard write access, and SHALL invoke
+`POST /api/provider-accounts/antigravity/activation/{account_key}` only when
+the operator clicks it. The action SHALL stay disabled while its own request
+is in flight for that row, other providers SHALL render no such action, and
+no activation SHALL run automatically on render, filtering or polling.
+
+#### Scenario: A write-enabled operator activates one row
+
+- **GIVEN** an Antigravity row and a principal with write access
+- **WHEN** the operator clicks the activation action
+- **THEN** exactly one activation request for that account key fires, the
+  action stays disabled until the request settles, and the activation
+  badges refresh through the shared provider-account invalidation
+
+#### Scenario: Without write access the action cannot start activation
+
+- **GIVEN** a principal with read access only
+- **WHEN** the accounts table renders an Antigravity row
+- **THEN** the activation action is disabled and no activation request fires
+
+#### Scenario: No activation runs without an operator click
+
+- **WHEN** the table renders, filters or refetches accounts
+- **THEN** no activation request is sent and no dialog or popup is opened
+
+### Requirement: The dashboard renders typed activation outcomes without rewriting them into success
+
+The dashboard SHALL present the `activated` and `already_activated` outcomes
+as the only successes and SHALL present every other typed outcome
+(`pending`, `eligibility_refused`, `catalog_refused`, `probe_failed`,
+`onboard_refused`, `reimport_superseded`) and every safe error envelope as a
+non-success warning or error. The rendering SHALL carry only the typed
+outcome label or the safe envelope message -- never credential, upstream or
+envelope-internal material.
+
+#### Scenario: A successful activation is the only success
+
+- **WHEN** the activation endpoint answers `activated` or `already_activated`
+- **THEN** the dashboard confirms success, refreshes the activation badges
+  and leaves the action usable
+
+#### Scenario: Pending and refusal outcomes are shown as non-successes
+
+- **GIVEN** a `pending`, `eligibility_refused`, `catalog_refused`,
+  `probe_failed`, `onboard_refused` or `reimport_superseded` outcome
+- **WHEN** the response arrives
+- **THEN** the dashboard names the typed outcome as a warning, shows no
+  success confirmation, refreshes the badges and re-enables the action for
+  another operator-initiated attempt
+
+#### Scenario: Errors carry the safe envelope text only
+
+- **WHEN** the activation request fails with a safe error envelope
+- **THEN** the dashboard shows that safe message (or a fixed fallback), no
+  success confirmation appears, and the stored activation state is
+  unchanged

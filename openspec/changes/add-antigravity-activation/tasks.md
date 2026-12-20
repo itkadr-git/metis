@@ -100,3 +100,20 @@
   credential/upstream leakage checks.
 - [x] 9.3 Sync the operator API requirements into the canonical
   `antigravity-account-activation` spec.
+
+## 10. Dashboard activation action
+
+- [x] 10.1 Add the `Activate Antigravity` row action: Antigravity rows only,
+  write-gated, busy per row, invoking
+  `POST /api/provider-accounts/antigravity/activation/{account_key}` only on
+  the operator click and refreshing the activation badges through the shared
+  provider-account invalidation.
+- [x] 10.2 Render typed outcomes truthfully: `activated`/`already_activated`
+  as the only successes, every typed pending/refusal outcome as a warning
+  naming the outcome, safe error envelopes as errors; no automatic
+  activation, no popup, no success rewriting.
+- [x] 10.3 Focused component tests: success, already-activated, typed
+  pending/refusal outcomes, write denial, safe error envelope, badge
+  invalidation (`provider-accounts-antigravity-activation.test.tsx`).
+- [x] 10.4 Sync the dashboard-action requirements into the canonical
+  `antigravity-account-activation` spec.

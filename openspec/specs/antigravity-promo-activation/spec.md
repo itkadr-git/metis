@@ -233,3 +233,69 @@ the principal actor and identity/outcome only; access denials write none.
 - **WHEN** a promo endpoint is called
 - **THEN** the answer is the safe permission envelope and no audit event or
   store write happens
+
+### Requirement: The promo dialog runs start, confirmation and completion only on operator actions
+
+Antigravity rows SHALL offer write-gated `Activate promo tariff`. Opening the
+dialog SHALL have no side effects. Start SHALL fire only on click, and the
+returned official plans URL SHALL appear unchanged as an external link. No
+cookie, payment or purchase artifact SHALL be stored.
+
+#### Scenario: Opening the dialog starts nothing
+
+- **GIVEN** an Antigravity row and a write-enabled operator
+- **WHEN** the operator opens the promo dialog
+- **THEN** no start request has fired, nothing opens automatically, and the
+  dialog offers the start step
+
+#### Scenario: Start renders the official URL as an external link
+
+- **WHEN** the operator clicks start and the response carries the official
+  plans URL
+- **THEN** the dialog renders exactly that URL as an external link, the
+  promo badge refreshes to `pending`, and no other URL variant is rendered
+
+#### Scenario: The action is write-gated
+
+- **GIVEN** a principal without write access
+- **WHEN** the accounts table renders an Antigravity row
+- **THEN** the promo action is disabled and no dialog opens
+
+### Requirement: The operator confirms exactly this promo on exactly this account, and completion reports typed outcomes
+
+Complete SHALL require explicit confirmation of the current account and MAY
+carry a bounded campaign reference. Only `activated` and `already_activated`
+are successes. `entitlement_pending` keeps the dialog pending with the plans
+URL and permits another completion without a new start; every other outcome
+or safe error renders as non-success.
+
+#### Scenario: Completion requires the explicit confirmation
+
+- **GIVEN** a started promo whose confirmation for this account is not given
+- **WHEN** the operator has not confirmed
+- **THEN** the complete control stays disabled and no complete request fires
+
+#### Scenario: A confirmed completion activates and refreshes the badge
+
+- **WHEN** the operator confirms this account's promo and completes with a
+  probe-proven entitlement, optionally naming a campaign reference
+- **THEN** the request carries `confirmed: true` and the optional campaign
+  reference, the dialog reports success and closes, and the promo badge
+  refreshes to `activated`
+
+#### Scenario: Entitlement pending keeps the flow pending without a new start
+
+- **GIVEN** a confirmed completion answered `entitlement_pending`
+- **WHEN** the dialog renders the outcome
+- **THEN** the dialog stays open in its pending state with the official
+  plans URL visible, reports no success, and the operator can complete
+  again later without any new start request
+
+#### Scenario: Typed refusals and errors never present success
+
+- **GIVEN** a `confirmation_refused`, `promo_not_started`, `probe_failed`
+  or `activation_graph_refused` outcome, or a safe error envelope
+- **WHEN** the dialog renders it
+- **THEN** it shows the typed outcome label or the safe envelope message
+  with no success confirmation, and no cookie, payment or campaign material
+  is stored beyond echoing the operator-typed reference in the request

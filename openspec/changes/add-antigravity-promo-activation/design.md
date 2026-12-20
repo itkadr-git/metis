@@ -101,3 +101,18 @@ requests write none.
 Integration tests drive the real routes over the shared test application
 and its real database with the probe seam overridden, so the full FastAPI
 dependency chain, audit pipeline and store writes run without network.
+
+### The dialog mirrors the two-factor flow without extra state
+
+The accounts table opens the promo dialog only through the row action: no
+auto-popup, and the start POST fires only on the dialog's start click. The
+dialog renders the official plans URL from the start response as an external
+link exactly as issued and keeps it visible while the flow is pending. The
+operator's confirmation is an explicit checkbox naming the current account;
+the optional campaign reference is bounded to the backend's 256 characters
+and never persisted client-side. Outcome rendering mirrors the API:
+`activated`/`already_activated` close the dialog as the only successes,
+`entitlement_pending` keeps the dialog pending and re-enabled for another
+completion without a new start, and every other typed outcome or safe error
+envelope renders as a non-success notice. Both answered steps invalidate the
+shared provider-account query family so the promo badge refreshes.

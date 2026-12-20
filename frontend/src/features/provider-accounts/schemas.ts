@@ -140,3 +140,89 @@ export const GrokDeviceStatusResponseSchema = z.object({
   previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
 });
 export type GrokDeviceStatusResponse = z.infer<typeof GrokDeviceStatusResponseSchema>;
+
+/**
+ * Typed outcomes of one Antigravity account-activation request, mirroring the
+ * backend enum. `activated`/`already_activated` are the only successes; every
+ * other outcome is a pending or refusal fact the UI must never show as success.
+ */
+export const ANTIGRAVITY_ACTIVATION_OUTCOMES = [
+  "activated",
+  "already_activated",
+  "account_missing",
+  "eligibility_refused",
+  "catalog_refused",
+  "probe_failed",
+  "pending",
+  "onboard_refused",
+  "reimport_superseded",
+  "activation_graph_refused",
+] as const;
+export type AntigravityActivationOutcome = (typeof ANTIGRAVITY_ACTIVATION_OUTCOMES)[number];
+
+/** Typed outcomes of one Antigravity promo start/complete step. */
+export const ANTIGRAVITY_PROMO_OUTCOMES = [
+  "pending",
+  "activated",
+  "already_activated",
+  "account_missing",
+  "promo_not_started",
+  "confirmation_refused",
+  "entitlement_pending",
+  "probe_failed",
+  "activation_graph_refused",
+] as const;
+export type AntigravityPromoOutcome = (typeof ANTIGRAVITY_PROMO_OUTCOMES)[number];
+
+/** Single source of truth for "this outcome may render as success". */
+const ANTIGRAVITY_SUCCESS_OUTCOMES: readonly string[] = ["activated", "already_activated"];
+
+export function isAntigravityActivationSuccess(outcome: string): boolean {
+  return ANTIGRAVITY_SUCCESS_OUTCOMES.includes(outcome);
+}
+
+export function isAntigravityPromoSuccess(outcome: string): boolean {
+  return ANTIGRAVITY_SUCCESS_OUTCOMES.includes(outcome);
+}
+
+/**
+ * Operator-facing result of one Antigravity account-activation call: outcome
+ * facts only -- no project id, tier, verdict, credential or raw upstream field.
+ */
+export const ProviderAccountActivationResponseSchema = z.object({
+  outcome: z.enum(ANTIGRAVITY_ACTIVATION_OUTCOMES).or(z.string()),
+  changed: z.boolean(),
+  denialReason: z.string().nullish(),
+  catalogModelCount: z.number().int().nonnegative(),
+});
+export type ProviderAccountActivationResponse = z.infer<
+  typeof ProviderAccountActivationResponseSchema
+>;
+
+/**
+ * Operator-facing result of one promo start/complete step: outcome facts and
+ * safe external references only. `plansUrl` is set by a pending start and is
+ * always the official plans URL the backend issued.
+ */
+export const ProviderAccountPromoResponseSchema = z.object({
+  outcome: z.enum(ANTIGRAVITY_PROMO_OUTCOMES).or(z.string()),
+  changed: z.boolean(),
+  plansUrl: z.string().url().nullish(),
+  campaignReference: z.string().nullish(),
+  denialReason: z.string().nullish(),
+  catalogModelCount: z.number().int().nonnegative(),
+});
+export type ProviderAccountPromoResponse = z.infer<typeof ProviderAccountPromoResponseSchema>;
+
+/**
+ * The operator's typed promo confirmation: an explicit `confirmed: true` plus
+ * an optional bounded campaign reference. The operator identity itself never
+ * travels here -- the backend derives it from the dashboard principal.
+ */
+export const ProviderAccountPromoCompleteRequestSchema = z.object({
+  confirmed: z.literal(true),
+  campaignReference: z.string().max(256).nullish(),
+});
+export type ProviderAccountPromoCompleteRequest = z.infer<
+  typeof ProviderAccountPromoCompleteRequestSchema
+>;

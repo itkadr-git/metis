@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { KeyRound, Pause, Play, Plus, Smartphone, Trash2 } from "lucide-react";
+import { Gift, KeyRound, Pause, Play, Plus, Smartphone, Trash2, Zap } from "lucide-react";
 
 import { AlertMessage } from "@/components/alert-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/table";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useAntigravityAccountActivation } from "@/features/provider-accounts/hooks/use-antigravity-actions";
 import {
   useProviderAccountMutations,
   useProviderAccounts,
@@ -46,6 +47,7 @@ import { formatDateTimeInline } from "@/utils/formatters";
 
 import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
 import { ProviderAccountOnboardDialog } from "./provider-account-onboard-dialog";
+import { ProviderAccountPromoDialog } from "./provider-account-promo-dialog";
 import { useGrokDeviceAuth } from "@/features/provider-accounts/hooks/use-grok-device-auth";
 
 type DeleteTarget = { provider: string; accountKey: string };
@@ -81,16 +83,24 @@ function ProviderAccountRow({
   canWrite,
   deleteBusy,
   stateBusy,
+  activationBusy,
+  promoDialogOpen,
   onDelete,
   onSetState,
+  onActivate,
+  onPromo,
 }: {
   account: ProviderAccount;
   activations: AccountActivationStates | null;
   canWrite: boolean;
   deleteBusy: boolean;
   stateBusy: boolean;
+  activationBusy: boolean;
+  promoDialogOpen: boolean;
   onDelete: (target: DeleteTarget) => void;
   onSetState: (account: ProviderAccount, target: ProviderAccountState) => void;
+  onActivate: (account: ProviderAccount) => void;
+  onPromo: (account: ProviderAccount) => void;
 }) {
   const { t } = useTranslation();
   const stateLabel = t(`providerAccounts.states.${account.state}`, { defaultValue: account.state });
@@ -153,6 +163,30 @@ function ProviderAccountRow({
       </TableCell>
       <TableCell className="text-right">
         <div className="flex items-center justify-end gap-1">
+          {account.provider === ANTIGRAVITY_PROVIDER_KEY ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="provider-account-activate-antigravity"
+                disabled={!canWrite || activationBusy}
+                onClick={() => onActivate(account)}
+              >
+                <Zap className="h-4 w-4" />
+                {t("providerAccounts.actions.activateAntigravity")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="provider-account-promo-action"
+                disabled={!canWrite || promoDialogOpen}
+                onClick={() => onPromo(account)}
+              >
+                <Gift className="h-4 w-4" />
+                {t("providerAccounts.actions.activatePromo")}
+              </Button>
+            </>
+          ) : null}
           {lifecycleAction ? (
             <Button
               variant="ghost"
@@ -189,6 +223,8 @@ export function ProviderAccountsSection() {
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
   const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
+  const activationMutation = useAntigravityAccountActivation();
+  const promoDialog = useDialogState<{ accountKey: string }>();
   const grokDevice = useGrokDeviceAuth({ onSuccess: () => closeGrokDeviceDialog(false) });
   const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
   const activationsQuery = useProviderActivations(canRead);
@@ -204,7 +240,8 @@ export function ProviderAccountsSection() {
   const error =
     getErrorMessageOrNull(query.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
-    getErrorMessageOrNull(stateMutation.error);
+    getErrorMessageOrNull(stateMutation.error) ||
+    getErrorMessageOrNull(activationMutation.error);
   const pendingStateKey = stateMutation.isPending
     ? `${stateMutation.variables?.provider}:${stateMutation.variables?.accountKey}`
     : null;
@@ -337,6 +374,13 @@ export function ProviderAccountsSection() {
                   canWrite={canWrite}
                   deleteBusy={deleteMutation.isPending}
                   stateBusy={pendingStateKey === `${account.provider}:${account.accountKey}`}
+                  activationBusy={
+                    activationMutation.isPending &&
+                    activationMutation.variables === account.accountKey
+                  }
+                  promoDialogOpen={
+                    promoDialog.open && promoDialog.data?.accountKey === account.accountKey
+                  }
                   onDelete={(target) => deleteDialog.show(target)}
                   onSetState={(rowAccount, target) => {
                     void stateMutation
@@ -346,6 +390,14 @@ export function ProviderAccountsSection() {
                         state: target,
                       })
                       .catch(() => null);
+                  }}
+                  onActivate={(rowAccount) => {
+                    void activationMutation
+                      .mutateAsync(rowAccount.accountKey)
+                      .catch(() => null);
+                  }}
+                  onPromo={(rowAccount) => {
+                    promoDialog.show({ accountKey: rowAccount.accountKey });
                   }}
                 />
               ))}
@@ -367,6 +419,14 @@ export function ProviderAccountsSection() {
         error={getErrorMessageOrNull(onboardMutation.error)}
         onOpenChange={onboardDialog.onOpenChange}
         onOnboard={(payload) => onboardMutation.mutateAsync(payload)}
+      />
+
+      <ProviderAccountPromoDialog
+        key={promoDialog.data?.accountKey ?? "provider-account-promo"}
+        open={promoDialog.open}
+        accountKey={promoDialog.data?.accountKey ?? ""}
+        onOpenChange={promoDialog.onOpenChange}
+        onActivated={promoDialog.hide}
       />
 
       <ConfirmDialog

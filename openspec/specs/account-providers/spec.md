@@ -829,7 +829,9 @@ Antigravity account rows SHALL group activation records by provider/account key 
 #### Scenario: Activation query failure preserves the list
 
 - **WHEN** the activation request fails while accounts are available
-- **THEN** rows stay visible and a separate safe warning appears### Requirement: Optional credential metadata stays serving-scoped
+- **THEN** rows stay visible and a separate safe warning appears
+
+### Requirement: Optional credential metadata stays serving-scoped
 
 A provider account MAY store access expiry and a provider project id as non-secret serving metadata. A replacing import SHALL write or clear both values. The selected lease SHALL carry them without rendering them; the project id SHALL NOT appear on dashboard/API views. Backup version 1 SHALL preserve them while accepting historical rows without either field.
 

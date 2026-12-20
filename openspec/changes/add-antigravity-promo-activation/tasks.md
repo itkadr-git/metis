@@ -66,3 +66,22 @@
   identity-plus-outcome audit event per request, no campaign reference in
   audit details, and no token, ciphertext, project-id or payment material in
   responses, captured logs or audit rows.
+
+## 5. Dashboard promo dialog
+
+- [x] 5.1 Add the `Activate promo tariff` row action and dialog: open only
+  on the operator action, write-gated, start on the explicit start click
+  only, render the response's official plans URL as an external link, never
+  store cookies or payment material.
+- [x] 5.2 Confirm-and-complete step: explicit confirmation naming the
+  current account, optional bounded campaign reference, typed outcome
+  rendering with success only for `activated`/`already_activated`.
+- [x] 5.3 Keep `entitlement_pending` pending in the dialog: the plans URL
+  stays visible and completion can repeat without a new start; every other
+  typed outcome and safe error envelope renders as a non-success notice.
+- [x] 5.4 Focused component tests: user-action-only start, confirm+complete
+  with the campaign reference, entitlement-pending retry, typed refusal,
+  safe start failure, write denial, badge invalidation
+  (`provider-account-promo-dialog.test.tsx`).
+- [x] 5.5 Sync the dialog requirements into the canonical
+  `antigravity-promo-activation` spec.

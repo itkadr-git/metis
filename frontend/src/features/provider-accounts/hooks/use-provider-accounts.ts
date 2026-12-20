@@ -14,7 +14,8 @@ import type {
   ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
 
-function invalidateProviderAccounts(queryClient: ReturnType<typeof useQueryClient>) {
+/** Shared invalidation root: lifecycle rows and the activation badge list refresh together. */
+export function invalidateProviderAccounts(queryClient: ReturnType<typeof useQueryClient>) {
   return queryClient.invalidateQueries({ queryKey: ["provider-accounts"] });
 }
 

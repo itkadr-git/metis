@@ -122,6 +122,18 @@ its audit event; every other typed refusal renders as itself with
 writes exactly one audit event (`provider_account_activated`) whose details
 carry the provider, program, outcome and changed facts only.
 
+### The dashboard action is click-only and outcome-truthful
+
+The accounts table renders one `Activate Antigravity` action per Antigravity
+row, write-gated like the other row mutations and busy per row while its own
+request is in flight. The action fires the operator API only on click:
+rendering, filtering and refetching never activate anything and never open a
+popup. Outcome rendering mirrors the API contract -- `activated` and
+`already_activated` are the only successes, every typed pending or refusal
+outcome surfaces as a warning naming the outcome, and safe error envelopes
+render their safe message. Every answered request invalidates the shared
+provider-account query family so the activation badges refresh together.
+
 ### Test isolation
 
 Service tests reuse the activation-repository harness: per-test in-memory

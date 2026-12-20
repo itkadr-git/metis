@@ -48,6 +48,16 @@ is landing in parallel.
   reason and the catalog count only; no project id, token, raw upstream or
   payment field. Each request that produces a typed outcome writes exactly
   one audit event with identity and outcome facts only.
+- **Dashboard promo dialog** (frontend): the accounts table gains an
+  explicit, write-gated `Activate promo tariff` action on Antigravity rows
+  that opens a dialog running the two steps only on operator actions. Start
+  renders the official plans URL from the start response as an external
+  link; the operator explicitly confirms the promo for the current account
+  (optional bounded campaign reference) before complete fires with
+  `confirmed: true`; `activated`/`already_activated` are the only successes;
+  `entitlement_pending` keeps the dialog pending with the URL visible and
+  re-completion allowed without a new start. No popup without a user action
+  and no cookie or payment material is stored.
 - **Deterministic tests** on a throwaway file SQLite store with a fake probe
   seam: start/pending, both-factors success, missing and mismatched
   confirmations, entitlement pending, repeat idempotence, and the isolation
@@ -59,7 +69,7 @@ is landing in parallel.
   leakage in responses, logs or audit rows.
 
 Not in this change: browser automation or any payments/redemption endpoint
-calls, frontend work, onboarding service changes or proxy routing, changes
+calls, onboarding service changes or proxy routing, changes
 to `antigravity_activation.py` or the account-activation program, lifecycle
 changes, canonical spec edits -- the capability sync stays a separate step.
 
@@ -86,10 +96,17 @@ changes, canonical spec edits -- the capability sync stays a separate step.
   dependency seam and the principal-derived operator identity);
   `app/modules/account_providers/schemas.py` (the promo request and
   response models).
-- Tests: `tests/unit/test_antigravity_promo.py` (new);
-  `tests/integration/test_provider_accounts_promo_api.py` (new).
+- Frontend: `frontend/src/features/provider-accounts/components/provider-account-promo-dialog.tsx`
+  (new), `frontend/src/features/provider-accounts/components/provider-accounts-section.tsx`
+  (row action wiring), `frontend/src/features/provider-accounts/schemas.ts`
+  (promo outcome types and schemas), `frontend/src/features/provider-accounts/api.ts`
+  and `frontend/src/features/provider-accounts/hooks/use-antigravity-actions.ts`
+  (promo calls).
+- Tests: `frontend/src/features/provider-accounts/components/provider-account-promo-dialog.test.tsx`
+  (new dialog component coverage); `tests/unit/test_antigravity_promo.py`
+  (new); `tests/integration/test_provider_accounts_promo_api.py` (new).
 - OpenSpec: `openspec/changes/add-antigravity-promo-activation/` (new).
 - No settings, no schema migration (the activation store already persists
-  the program), no routing changes, no frontend, no onboarding service
-  change, no proxy change, no browser automation, and no checkout/payment
-  material stored anywhere.
+  the program), no routing changes, no onboarding service change, no proxy
+  change, no browser automation, and no checkout/payment material stored
+  anywhere.

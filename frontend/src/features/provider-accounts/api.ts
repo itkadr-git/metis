@@ -4,9 +4,12 @@ import {
   GrokDevicePollRequestSchema,
   GrokDeviceStartResponseSchema,
   GrokDeviceStatusResponseSchema,
+  ProviderAccountActivationResponseSchema,
   ProviderAccountDeleteResponseSchema,
   ProviderAccountOnboardRequestSchema,
   ProviderAccountOnboardResponseSchema,
+  ProviderAccountPromoCompleteRequestSchema,
+  ProviderAccountPromoResponseSchema,
   ProviderAccountsResponseSchema,
   ProviderActivationsResponseSchema,
   ProviderAccountStateRequestSchema,
@@ -14,6 +17,7 @@ import {
 } from "@/features/provider-accounts/schemas";
 import type {
   ProviderAccountOnboardRequest,
+  ProviderAccountPromoCompleteRequest,
   ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
 
@@ -65,4 +69,39 @@ export function pollGrokDeviceAuth(flowId: string) {
   return post(`${GROK_DEVICE_AUTH_BASE_PATH}/poll`, GrokDeviceStatusResponseSchema, {
     body: GrokDevicePollRequestSchema.parse({ flowId }),
   });
+}
+
+const ANTIGRAVITY_BASE_PATH = `${PROVIDER_ACCOUNTS_BASE_PATH}/antigravity`;
+
+/** Runs the proof-gated account activation for one Antigravity account key. */
+export function activateAntigravityAccount(accountKey: string) {
+  return post(
+    `${ANTIGRAVITY_BASE_PATH}/activation/${encodeURIComponent(accountKey)}`,
+    ProviderAccountActivationResponseSchema,
+  );
+}
+
+/**
+ * Starts the operator-assisted promo flow: moves the promo record to pending
+ * and returns the official plans URL as the only external reference.
+ */
+export function startAntigravityPromo(accountKey: string) {
+  return post(
+    `${ANTIGRAVITY_BASE_PATH}/promo/${encodeURIComponent(accountKey)}/start`,
+    ProviderAccountPromoResponseSchema,
+  );
+}
+
+/** Completes the promo with the operator's explicit confirmation. */
+export function completeAntigravityPromo(
+  accountKey: string,
+  payload: ProviderAccountPromoCompleteRequest,
+) {
+  return post(
+    `${ANTIGRAVITY_BASE_PATH}/promo/${encodeURIComponent(accountKey)}/complete`,
+    ProviderAccountPromoResponseSchema,
+    {
+      body: ProviderAccountPromoCompleteRequestSchema.parse(payload),
+    },
+  );
 }
