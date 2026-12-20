@@ -13,8 +13,8 @@ for exactly this grant shape.
 - Goals: one operator surface that lands a Copilot account into the store
   safely, with every credential value confined to memory and ciphertext.
 - Non-Goals: request serving, account selection, model sources, refresh
-  scheduling, frontend, and any change to the Grok flow/store, Cursor,
-  Antigravity, or the proxy.
+  scheduling, and any change to the Grok flow/store, Cursor, Antigravity, or
+  the proxy.
 
 ## Decisions
 
@@ -43,7 +43,9 @@ for exactly this grant shape.
   oldest-first pruning) but is a distinct instance: the flows, their caps,
   and their lifecycle evolve independently, and a restart loses pending
   flows (documented recovery: start a new one, unknown ids answer
-  `copilot_flow_not_found`).
+  `copilot_flow_not_found`). The shared store lock covers state transitions
+  only; provider calls and persistence run under the per-flow poll lock
+  without blocking unrelated flows.
 - **Egress through the shared pooled session.** Both client calls run with
   `allow_direct_egress=True` and no resolved route, matching the Grok device
   flow's opted-in pooled-session path.

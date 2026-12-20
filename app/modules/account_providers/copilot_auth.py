@@ -444,7 +444,7 @@ class CopilotDeviceOnboardingService:
                 if isinstance(result, _ProviderFailure):
                     self._store.finish_error_locked(flow, status=result.status, message=result.message)
                     return self._outcome(flow)
-                return await self._complete_flow_locked(flow, result)
+            return await self._complete_flow(flow, result)
 
     async def claim_success_audit_facts(self, flow_id: str) -> CopilotDeviceFlowOutcome | None:
         """Return the stored success facts once, for the caller's audit event."""
@@ -473,71 +473,72 @@ class CopilotDeviceOnboardingService:
                 return _ProviderFailure(status="denied", message=exc.message)
             return _ProviderFailure(status="error", message=exc.message)
 
-    async def _complete_flow_locked(self, flow: _CopilotDeviceFlow, tokens: GitHubTokens) -> CopilotDeviceFlowOutcome:
-        """Prove access, then persist one successful poll through the encrypted path.
+    async def _complete_flow(self, flow: _CopilotDeviceFlow, tokens: GitHubTokens) -> CopilotDeviceFlowOutcome:
+        """Prove and persist outside the store lock, then publish the outcome atomically.
 
-        Called with the store lock held, which serializes concurrent polls of
-        the same flow so the single-use tokens are onboarded exactly once. The
-        Copilot session exchange runs first as proof that the durable GitHub
-        token works: a failed proof turns the flow terminal `error` and leaves
-        the store untouched. The session token itself is dropped when this
-        method returns; only its safe expiry/refresh metadata reaches the flow
-        record, and the durable GitHub token is stored as the access
-        credential with no refresh token (the Copilot profile) and no invented
-        identity subject.
+        The per-flow poll lock serializes completion of this flow. The shared
+        store lock is held only while publishing its result, so a slow Copilot
+        proof or database write does not block unrelated flows. A failed proof
+        leaves the provider-account store untouched; only safe session metadata
+        reaches the flow record on success.
         """
 
+        session = None
+        onboarded = None
+        error_message: str | None = None
         try:
             session = await exchange_copilot_session_token(github_token=tokens.github_token, allow_direct_egress=True)
         except CopilotOAuthError as exc:
-            self._store.finish_error_locked(flow, status="error", message=exc.message)
-            return self._outcome(flow)
+            error_message = exc.message
         except Exception as exc:
             logger.error(
                 "Copilot session proof failed request_id=%s exception_type=%s",
                 get_request_id(),
                 type(exc).__name__,
             )
-            self._store.finish_error_locked(flow, status="error", message=_INTERNAL_ERROR_MESSAGE)
-            return self._outcome(flow)
-        try:
-            onboarded = await self._onboarding.onboard_account(
-                ProviderAccountImport(
-                    provider_key=_COPILOT_PROVIDER_KEY,
-                    account_key=flow.account_key,
-                    # The durable GitHub user token is the stored access
-                    # credential; the Copilot descriptor declares the optional
-                    # refresh profile, so the import legitimately carries no
-                    # refresh token.
-                    access_token=tokens.github_token,
-                    refresh_token=None,
-                    id_token=None,
-                    # The device flow yields no verifiable upstream subject;
-                    # the operator-supplied account key is the whole identity.
-                    identity_subject=None,
+            error_message = _INTERNAL_ERROR_MESSAGE
+
+        if session is not None:
+            try:
+                onboarded = await self._onboarding.onboard_account(
+                    ProviderAccountImport(
+                        provider_key=_COPILOT_PROVIDER_KEY,
+                        account_key=flow.account_key,
+                        access_token=tokens.github_token,
+                        refresh_token=None,
+                        id_token=None,
+                        identity_subject=None,
+                    )
                 )
-            )
-        except AccountProviderError as exc:
-            # Safe by contract: onboarding errors carry only provider keys,
-            # account keys and state names, never credential values.
-            self._store.finish_error_locked(flow, status="error", message=str(exc))
+            except AccountProviderError as exc:
+                error_message = str(exc)
+            except Exception as exc:
+                logger.error(
+                    "Copilot device onboarding failed request_id=%s exception_type=%s",
+                    get_request_id(),
+                    type(exc).__name__,
+                )
+                error_message = _INTERNAL_ERROR_MESSAGE
+
+        async with self._store.lock:
+            current = self._store.get_locked(flow.flow_id)
+            if current is None:
+                raise CopilotDeviceFlowUnknownError()
+            if current is not flow or current.status in _TERMINAL_FLOW_STATUSES:
+                return self._outcome(current)
+            if error_message is not None:
+                self._store.finish_error_locked(flow, status="error", message=error_message)
+            elif session is not None and onboarded is not None:
+                self._store.finish_success_locked(
+                    flow,
+                    created=onboarded.created,
+                    previous_state=onboarded.previous_state,
+                    session_expires_at=session.expires_at,
+                    session_refresh_in_seconds=session.refresh_in_seconds,
+                )
+            else:
+                self._store.finish_error_locked(flow, status="error", message=_INTERNAL_ERROR_MESSAGE)
             return self._outcome(flow)
-        except Exception as exc:
-            logger.error(
-                "Copilot device onboarding failed request_id=%s exception_type=%s",
-                get_request_id(),
-                type(exc).__name__,
-            )
-            self._store.finish_error_locked(flow, status="error", message=_INTERNAL_ERROR_MESSAGE)
-            return self._outcome(flow)
-        self._store.finish_success_locked(
-            flow,
-            created=onboarded.created,
-            previous_state=onboarded.previous_state,
-            session_expires_at=session.expires_at,
-            session_refresh_in_seconds=session.refresh_in_seconds,
-        )
-        return self._outcome(flow)
 
     def _outcome(self, flow: _CopilotDeviceFlow) -> CopilotDeviceFlowOutcome:
         if flow.status == "pending":

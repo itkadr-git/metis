@@ -81,6 +81,19 @@ generic `validation_error` envelope.
 - **THEN** the unknown id answers `copilot_flow_not_found` (404) and the
   blank id answers `validation_error` (422)
 
+### Requirement: Concurrent polls of distinct flows stay independent
+
+The per-flow poll lock SHALL serialize completion of one flow. Provider
+exchanges, session proof and persistence SHALL NOT hold the shared flow-store
+lock, so concurrent polls of distinct flows proceed independently.
+
+#### Scenario: A pending proof does not block another flow
+
+- **GIVEN** one flow whose Copilot session proof is still pending
+- **WHEN** another pending flow is polled
+- **THEN** its GitHub token exchange proceeds before the first proof finishes,
+  and both flows can complete and persist their own account
+
 ### Requirement: Transport failures stay retryable pending
 
 A transport failure during a GitHub token poll SHALL keep the flow `pending`

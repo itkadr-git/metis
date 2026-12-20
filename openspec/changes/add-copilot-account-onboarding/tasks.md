@@ -44,6 +44,8 @@
   bounded store (pending cap, lazy expiry, pruning), concurrency sharing one
   provider exchange, admin/write gates, and leakage assertions over bodies,
   logs, ciphertext columns, and audit rows.
+- [x] 3.2 Prove that a pending session proof for one flow does not hold the
+  shared store lock or prevent a different flow's GitHub poll and completion.
 
 ## 4. Verification
 

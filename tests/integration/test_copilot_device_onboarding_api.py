@@ -349,6 +349,48 @@ async def test_concurrent_polls_share_one_provider_exchange(
 
 
 @pytest.mark.asyncio
+async def test_unrelated_flow_polls_while_another_session_proof_is_pending(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    first = await _start(async_client, "copilot-first")
+    second = await _start(async_client, "copilot-second")
+    proof_started = asyncio.Event()
+    second_polled = asyncio.Event()
+    release_proof = asyncio.Event()
+    poll_calls = 0
+
+    async def controlled_poll(**kwargs: Any) -> GitHubTokens:
+        nonlocal poll_calls
+        poll_calls += 1
+        if poll_calls == 2:
+            second_polled.set()
+        return _success_tokens()
+
+    async def controlled_exchange(**kwargs: Any) -> CopilotSessionToken:
+        proof_started.set()
+        await release_proof.wait()
+        return _session_token()
+
+    monkeypatch.setattr(copilot_auth, "poll_github_device_token", controlled_poll)
+    monkeypatch.setattr(copilot_auth, "exchange_copilot_session_token", controlled_exchange)
+    first_task = asyncio.create_task(async_client.post(POLL_URL, json={"flowId": first["flowId"]}))
+    await asyncio.wait_for(proof_started.wait(), timeout=1)
+    second_task = asyncio.create_task(async_client.post(POLL_URL, json={"flowId": second["flowId"]}))
+    try:
+        await asyncio.wait_for(second_polled.wait(), timeout=0.5)
+    finally:
+        release_proof.set()
+        responses = await asyncio.gather(first_task, second_task)
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert [response.json()["status"] for response in responses] == ["success", "success"]
+    assert poll_calls == 2
+    assert len(await _stored_copilot_rows()) == 2
+    assert len(await _audit_rows()) == 2
+
+
+@pytest.mark.asyncio
 async def test_transport_failure_keeps_flow_pending_then_recovers(
     async_client: AsyncClient, fake_copilot: _FakeCopilotClient
 ):
