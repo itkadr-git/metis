@@ -1468,7 +1468,8 @@ be listed by `GET /api/models`, `GET /v1/models`, or
 helper builds entries only from enabled `grok_subscription` source models --
 the public exact `grok/<slug>` id as the entry slug, the `upstream_model`
 mapping retained in raw metadata, `source_request_overrides` stripped -- and
-stays unwired from catalog routes while Grok routing is unactivated.
+stays unwired from catalog routes: activated Grok routing serves requests
+without listing Grok models in any client-visible catalog.
 
 #### Scenario: An enabled Grok source is not listed
 

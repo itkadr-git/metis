@@ -139,3 +139,77 @@ No repository, selection or proxy change: their existing kind filters are what
 keep a persisted, enabled Grok source unrouted. The delta codifies that
 inactivity as a requirement so a later activation change must relax it
 deliberately.
+
+## Decisions (increment 3: opt-in public streaming routing)
+
+### The reserved public id space is the ownership primitive
+
+Model rows already store the public exact id `grok/<slug>`; routing treats
+every request candidate carrying that prefix as Grok-owned before any
+database work. That is what makes the refusals deterministic: a
+`grok/`-prefixed model can never be served by a subscription account, so the
+unsupported shapes (`stream: false`, `previous_response_id`, uploaded file
+references, a terminal compaction trigger, an opaque continuity turn-state)
+are answered with fixed `400` envelopes before account selection, and the
+misses after the ordinary lookup and the disabled denial get their own
+verdicts (`404 model_not_found`, `403 model_source_not_assigned`, `503`)
+instead of a ChatGPT round trip. A request without a `grok/`-prefixed
+candidate spends no query and keeps every existing path byte-identical.
+
+### Selection widens the kind list; everything else keeps its gate
+
+`find_responses_source_for_model` matches both kinds; the Grok rows can only
+pass because the kind pins `supports_responses` on and everything else off,
+so chat, audio, embeddings, decisions and system one lookups keep their
+`openai_compatible` filter and the catalog projection is untouched. Grok
+candidates skip the continuity suppression helper: the surface guard has
+already refused every continuity-bearing shape, so a fresh synthesized
+turn-state cannot hide a source-owned model from routing. The WebSocket
+ownership lookup treats any `grok/<slug>` candidate as source-owned --
+whether or not a source declares it -- so unknown ids bounce to HTTP where
+the specific refusal answers, and the WebSocket prepare step refuses the
+continuity corners the bounce guard never sees.
+
+### One dispatch owner; the adapter and the pool plug in below it
+
+The route keeps using `SourceDispatch` unchanged: claims, reservation,
+disconnect-watched open, settlement generator, keepalives, failure synthesis
+and row writing are shared. Two seams were added. The opener branch in
+`_open_owned_source_stream` substitutes the source model's `upstream_model`
+mapping into the wire copy after payload shaping (public model everywhere
+else; a lost mapping fails closed before any account is acquired) and calls
+the new `grok_serving.open_grok_source_stream`. The dispatch records
+`grok_cli_http` as the row's upstream transport via the field the
+`SourceDispatch` already carries.
+
+### The serving pool is activated for exactly one consumer
+
+`grok_serving` holds the replica-local `ProviderServingPool` for the Grok
+provider and uses the existing egress policy verbatim: the resolved service
+route (`scope="service"`) when upstream proxy routing is enabled, direct
+egress only as the `route is None` degradation every account-serving path
+already uses. An empty pool answers `503 grok_no_active_account`; an
+unusable route answers `502 model_source_unreachable`; both before any relay
+traffic and with the reservation released. No retry on another account in
+this slice: the mapped failure surfaces and pool health is updated instead.
+
+### Lease health settles exactly once, keyed on the upstream outcome
+
+The opener wraps the adapted stream in a plain `SourceResponsesStream` whose
+body settles from the stream's own outcome (terminal kind, mapped error
+code, client departure) and whose transport latch settles the body that
+never started -- the one close path a generator's `finally` cannot reach.
+Success credits; credential rejection goes through the pool's conditional
+`reauth_required` transition; rate-limit and quota cool down; other mapped
+upstream failures cool as transient; a client departure during the open,
+before the body, or mid-stream is release-equivalent and never demotes the
+account. A settlement failure is logged and swallowed so pool health can
+never break the teardown that still owns the relay and the reservation.
+
+### Truncation, deadline and size semantics stay with the adapter
+
+The serving path passes the source idle budget (`source_stream_idle_seconds`)
+and keeps the adapter's default 600 s overall deadline and size bounds, so a
+Grok-owned stream has exactly the bounds the adapter increment specified;
+truncation still ends the body cleanly and lets the public wrapper
+synthesize the failure and the dispatch release the reservation.

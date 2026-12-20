@@ -72,17 +72,34 @@ against a stable, tested surface.
   `raw_metadata_json`, an immutable kind, and unknown kinds rejected. The
   `openai_compatible` default behavior is unchanged for payloads that omit
   `kind`.
-- **Narrow inert catalog helper**: `grok_source_models_to_upstream_models`
-  and `grok_source_upstream_model_id` map enabled Grok source models through
-  the existing `_to_upstream_model` invariants (override stripping, codex-lb
-  provider) without touching `source_models_to_upstream_models`. The helper
-  is unwired from any route.
+- **Narrow catalog helper**: `grok_source_models_to_upstream_models` and
+  `grok_source_upstream_model_id` map enabled Grok source models through the
+  existing `_to_upstream_model` invariants (override stripping, codex-lb
+  provider) without touching `source_models_to_upstream_models`. The mapping
+  half (`grok_source_upstream_model_id`) now feeds the activated serving
+  path; the list helper stays unwired from catalog routes.
 
-Not in this change: routing, selection or request forwarding for the kind --
-selection, the repository queries and the proxy stay gated on
-`openai_compatible`, so an enabled Grok source persists but is never routed;
-any dashboard/frontend surface for the kind; automatic source creation during
-provider onboarding.
+- **Opt-in public streaming routing** (third increment): the Responses
+  selection paths match `grok_subscription` sources alongside
+  `openai_compatible` sources, so an enabled, assigned Grok source with the
+  requested exact `grok/<slug>` model is selected on `/v1/responses` and the
+  native `/responses` routes and served through the standard
+  `SourceDispatch` chain. The reserved public id space is the ownership
+  primitive: Grok-owned requests are refused before any subscription
+  selection (non-streaming, `previous_response_id`, file pins, compaction,
+  opaque turn-state, unknown/disabled/unassigned sources), and the WebSocket
+  transport bounces them to HTTP. The opener acquires one ACTIVE Grok
+  provider account through `ProviderServingPool`, resolves the service
+  egress route (direct egress only as the existing routing-disabled
+  degradation), substitutes the `upstream_model` id into the wire copy after
+  source payload shaping, attributes request-log rows with
+  `grok_cli_http`, and settles the lease's serving health exactly once per
+  attempt. This slice allows no automatic retry on another account.
+
+Not in this change: any dashboard/frontend surface for the kind; automatic
+source creation during provider onboarding; the OAuth/token-refresh
+scheduler; non-stream Grok responses; cross-replica serving leases; a
+client-visible catalog listing for Grok models.
 
 ## Capabilities
 
@@ -99,7 +116,15 @@ provider onboarding.
 
 ### Modified Capabilities
 
-- (none -- `grok-serving` is still being introduced by the active change
+- `model-source-routing`: Grok subscription sources join the streaming
+  Responses selection, with the Grok-owned refusal matrix, the WebSocket
+  bounce, public-model identity and logging, serving-lease acquisition and
+  health, and the compact-surface refusals (the previous inactivity
+  requirement is removed and replaced).
+- `account-providers`: the provider serving pool gains its first activated
+  consumer -- the Grok model-source serving path -- while staying out of
+  ChatGPT routing and every other surface.
+- (`grok-serving` is still being introduced by the active change
   `add-grok-provider`; this change contributes two further requirements to it
   as ADDED deltas, not modifications of a canonical spec.)
 
@@ -111,12 +136,20 @@ provider onboarding.
   `app/core/openai/model_registry.py` (third source kind constant),
   `app/modules/model_sources/schemas.py`, `service.py` (kind-aware
   create/update validation), `catalog.py` (Grok helper constants and
-  mapping).
+  mapping), `repository.py` and `selection.py` (kind-aware Responses
+  selection plus the ownership probe), `grok_serving.py` (new: serving-pool
+  opener), `app/modules/proxy/api.py` (surface guards, refusals, dispatch
+  wiring), `app/modules/proxy/source_dispatch.py` (provider-specific
+  upstream transport attribution), `app/modules/proxy/_service/websocket/
+  mixin.py` (Grok continuity create refusal).
 - Tests: `tests/unit/test_model_sources_grok.py` (new),
   `tests/unit/test_grok.py` (terminal regression),
   `tests/unit/test_model_sources_service.py`,
   `tests/unit/test_model_sources_catalog.py`,
-  `tests/integration/test_model_source_grok_config.py` (new).
-- OpenSpec: `openspec/changes/add-grok-subscription-source/` (new).
-- No schema migration, no `CODEX_LB_*` settings, no routing or public-API
-  wiring, no dashboard surface.
+  `tests/integration/test_model_source_grok_config.py` (new),
+  `tests/integration/test_grok_subscription_responses.py` (new: routing,
+  refusals, settlement, pool health, disconnects, truncation).
+- OpenSpec: `openspec/changes/add-grok-subscription-source/` (new);
+  canonical `model-source-routing`, `account-providers`,
+  `model-catalog-compat` updated.
+- No schema migration, no `CODEX_LB_*` settings, no dashboard surface.

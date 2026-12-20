@@ -1,18 +1,4 @@
-## REMOVED Requirements
-
-### Requirement: Grok subscription sources stay outside request selection
-
-**Reason**: This increment activates Grok routing: selection now matches
-`grok_subscription` sources on the streaming Responses routes, so the
-inactivity rule no longer describes the system. The activated behavior is
-re-added below as "Grok subscription sources serve streaming Responses only"
-with the refusals that keep Grok-owned models off subscription accounts.
-
-**Migration**: None. An enabled Grok source created by the earlier increments
-starts receiving traffic for its declared `grok/<slug>` models once this
-change ships; operators who need the old behavior disable the source.
-
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Grok subscription sources serve streaming Responses only
 
@@ -22,7 +8,7 @@ requested exact `grok/<slug>` model with streaming support SHALL be selected
 for a streaming Responses request, inside the API key's assigned sources and
 exact allowlist. Every other route shape and the OpenAI-compatible catalog
 projection MUST keep matching `openai_compatible` sources only, and Grok
-sources MUST stay out of client-visible model lists.
+sources MUST stay out of client-visible lists.
 
 #### Scenario: An enabled assigned Grok source serves a streaming request
 

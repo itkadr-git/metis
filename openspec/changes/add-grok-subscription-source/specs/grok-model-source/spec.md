@@ -286,20 +286,23 @@ with a model-source validation error.
 - **WHEN** the operator creates a source with an unconfigured kind
 - **THEN** the request fails with a model-source validation error
 
-### Requirement: Grok subscription sources stay outside selection and routing
+### Requirement: Grok subscription sources are routable on streaming Responses only
 
-This change is configuration only: request selection and routing MUST keep
-treating only `openai_compatible` sources as routable, and the model lists
-that selection consults MUST NOT include `grok_subscription` entries. An
-enabled Grok source persists but is never selected, and no request is routed
-to it.
+This change activates the kind's routing: the Responses selection paths SHALL
+match `grok_subscription` sources, so an enabled, assigned Grok source with
+the requested exact `grok/<slug>` model is served through the model-source
+dispatch (refusals in the `model-source-routing` deltas). Every other route
+shape, the catalog projection, and the catalog routes MUST stay gated to
+`openai_compatible` sources: a Grok source is routable without appearing in
+any client-visible model list.
 
-#### Scenario: An enabled Grok source is never selected
+#### Scenario: An enabled Grok source is selected only for streaming Responses
 
 - **GIVEN** an enabled `grok_subscription` source declaring Responses support
   for `grok/<slug>`
-- **WHEN** a client requests that model through a model-source selection path
-- **THEN** no Grok source is selected and the request is not routed to it
+- **WHEN** a streaming `/v1/responses` request names that model
+- **THEN** the source is selected and the request is dispatched to it, while
+  every other route shape still matches `openai_compatible` sources only
 
 #### Scenario: Grok models stay out of the selection-visible model list
 

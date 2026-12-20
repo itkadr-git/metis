@@ -104,3 +104,61 @@
 - [x] 8.1 Add kind-aware create/edit forms with fixed Grok endpoint and capabilities.
 - [x] 8.2 Edit per-line public/upstream mappings without sending a source API key.
 - [x] 8.3 Cover create/edit/schema/helper behavior and all five locales; typecheck, lint and focused tests pass.
+
+## 9. Opt-in public streaming routing
+
+- [x] 9.1 Widen the Responses source query to both kinds and add the
+  state-agnostic `find_grok_subscription_claim_for_model` probe; keep chat,
+  audio, embeddings, decisions and system one gated on `openai_compatible`.
+- [x] 9.2 Add the `grok/<slug>` candidate helper and make the WebSocket
+  ownership lookup treat any Grok-owned candidate as source-owned; skip
+  continuity suppression for Grok-owned models on the HTTP routes.
+- [x] 9.3 Add the pre-selection surface guard on `/v1/responses` and the
+  native `/responses` (stream required, no `previous_response_id`, no file
+  pins, no compaction trigger, no opaque turn-state) and the ownership-miss
+  refusals (404/403/503) after the disabled denial; kind-aware
+  `model_source_disabled` messages.
+- [x] 9.4 Add `grok_serving.open_grok_source_stream`: pool acquire, service
+  egress route or the routing-disabled direct-egress degradation, adapter
+  open with the source idle budget, and exactly-once lease health
+  (success/auth/conditional reauth/rate/quota/transient, disconnect
+  release-equivalent).
+- [x] 9.5 Wire the dispatch: Grok opener branch with the wire-only
+  `upstream_model` substitution, `grok_cli_http` upstream transport
+  attribution, and the compact-route refusals; the WebSocket prepare step
+  refuses continuity-bearing Grok creates.
+- [x] 9.6 Keep the uncommitted `upstream_transport` field change in
+  `SourceDispatch` (default `openai_compatible_http`, Grok sources set
+  `grok_cli_http`) and its unit test intact.
+
+## 10. Tests
+
+- [x] 10.1 Integration through real `POST /v1/responses`
+  (`tests/integration/test_grok_subscription_responses.py`): success with
+  live SSE, usage, reservation settlement and request-log row; no-active
+  account 503; rate-limit 429 with pool cooldown; credential rejection 502
+  with conditional reauth; transport failure; unknown/disabled/unassigned
+  refusals without Codex fallback; allowlist key; stream:false /
+  previous_response_id / file pin / compaction refusals; WebSocket
+  ownership bounce evidence; disconnect during open / before body / after
+  delta; truncation; no second relay call.
+- [x] 10.2 Regression: source dispatch/routing, source selection errors,
+  forwarding, catalog, service, adapter and relay suites stay green on an
+  isolated database.
+
+## 11. Verification
+
+- [x] 11.1 `uv run pytest` focused battery (576 unit+integration) plus
+  `tests/integration/test_model_source_dispatch.py` and
+  `test_model_source_routing.py` (165) on
+  `/tmp/metis-grok-routing-tests.sqlite3`, removed afterwards.
+- [x] 11.2 `uv run ruff check` / `ruff format --check` clean on every touched
+  file; `uv run ty check` clean on every touched file; remaining whole-tree
+  diagnostics come from concurrent in-flight files outside this change.
+- [x] 11.3 `scripts/check_proxy_timing_seams.py`,
+  `scripts/check_cancellation_safety.py`, `scripts/check_proxy_architecture.py`,
+  `scripts/check_settings_tiers.py` pass.
+- [x] 11.4 `openspec validate --type change --strict` valid; canonical
+  `model-source-routing` and `account-providers` validate strict
+  (`model-catalog-compat` keeps its pre-existing long-requirement warnings
+  from earlier work, with only the stale routing-phase phrase updated).
