@@ -55,7 +55,7 @@ function loadSeparators() {
   }
 }
 
-export function AutologinPage() {
+export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [savedSeparators] = useState(() => loadSeparators());
@@ -212,10 +212,12 @@ export function AutologinPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
-      </div>
+      {embedded ? null : (
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
+        </div>
+      )}
 
       {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage> : null}
 

@@ -31,12 +31,18 @@ import { useOauth } from "@/features/accounts/hooks/use-oauth";
 import { useSettings, useUpstreamProxyAdmin } from "@/features/settings/hooks/use-settings";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
-import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
 const OauthDialog = lazy(() =>
   import("@/features/accounts/components/oauth-dialog").then((m) => ({
     default: m.OauthDialog,
+  })),
+);
+
+const AutologinDialog = lazy(() =>
+  import("@/features/autologin/components/autologin-dialog").then((m) => ({
+    default: m.AutologinDialog,
   })),
 );
 
@@ -82,6 +88,19 @@ export function AccountsPage() {
   } = useAccounts();
   const { settingsQuery } = useSettings();
   const canWrite = usePermission("accounts:write");
+  const role = useAuthStore((state) => state.role);
+  const canAutologin = canWrite && role === "admin";
+  const autologinOpen = canAutologin && searchParams.get("autologin") === "1";
+  const setAutologinOpen = (open: boolean) => {
+    const nextSearchParams = new URLSearchParams(searchParams);
+    if (open) {
+      nextSearchParams.set("autologin", "1");
+    } else {
+      nextSearchParams.delete("autologin");
+      void accountsQuery.refetch();
+    }
+    setSearchParams(nextSearchParams, { replace: true });
+  };
   // Upstream-proxy administration is an `ops:write` read on the backend; cached
   // data from an earlier admin session must not be rendered either.
   const canReadUpstreamProxy = usePermission("ops:write");
@@ -235,6 +254,7 @@ export function AccountsPage() {
                   setOauthAccountId(null);
                   oauthDialog.show();
                 }}
+                onOpenAutologin={canAutologin ? () => setAutologinOpen(true) : undefined}
                 readOnly={!canWrite}
               />
             </div>
@@ -341,6 +361,9 @@ export function AccountsPage() {
           }}
           onReset={oauth.reset}
         />
+        {autologinOpen ? (
+          <AutologinDialog open onOpenChange={setAutologinOpen} />
+        ) : null}
       </Suspense>
 
       <AuthExportDialog

@@ -146,6 +146,7 @@ describe("AppHeader", () => {
     await user.click(screen.getByRole("button", { name: "Advanced" }));
 
     expect(await screen.findByRole("menuitem", { name: "Automations" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Automatic sign-in" })).not.toBeInTheDocument();
   });
 
   it("marks the Advanced trigger active only while an advanced route is current", () => {

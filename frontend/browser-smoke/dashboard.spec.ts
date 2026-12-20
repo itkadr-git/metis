@@ -46,6 +46,13 @@ async function installMobileContainmentFixtures(page: Page, accounts = [
     "/api/settings/telemetry": createTelemetryConsent({ state: "enabled", source: "persisted", active: true }),
     "/api/settings": createDashboardSettings(),
     "/api/accounts": { accounts },
+    "/api/autologin": { accounts: [] },
+    "/api/autologin/settings": {
+      provider: "cdkfast",
+      onlinesimKeySet: false,
+      onlinesimCountry: "27",
+      links: { free: 0, used: 0, in_use: 0 },
+    },
   };
 
   await page.route("**/api/**", async (route) => {
@@ -277,6 +284,46 @@ test("dashboard usage donuts stay within supported viewports", async ({ page }) 
     expect(tableMetrics.tableScrollWidth).toBeGreaterThan(tableMetrics.scrollerClientWidth);
     expect(tableMetrics.scrollerLeft).toBeGreaterThanOrEqual(0);
     expect(tableMetrics.scrollerRight).toBeLessThanOrEqual(documentMetrics.clientWidth);
+  }
+});
+
+test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    await resizeViewportAndSettle(page, size);
+    await page.goto("/accounts", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Add account" }).click();
+    const chooser = page.getByRole("dialog", { name: "Add account" });
+    await chooser.getByRole("button", { name: /Automatic sign-in/ }).click();
+
+    const consoleDialog = page.getByRole("dialog", { name: "Automatic sign-in" });
+    await expect(consoleDialog).toBeVisible();
+    await expect(consoleDialog.getByRole("textbox", { name: "Account batch" })).toBeVisible();
+    const scroller = consoleDialog.getByTestId("autologin-dialog-scroll");
+    await expect(scroller).toHaveCSS("overflow-y", "auto");
+    const geometry = await consoleDialog.evaluate((dialog) => {
+      const bounds = dialog.getBoundingClientRect();
+      return {
+        left: bounds.left,
+        right: bounds.right,
+        viewportWidth: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+      };
+    });
+    expect(geometry.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth);
+    expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewportWidth);
+
+    if (size.width === 390) {
+      await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    }
+
+    await consoleDialog.getByRole("button", { name: "Close" }).click();
+    await expect(consoleDialog).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Accounts", exact: true })).toBeVisible();
   }
 });
 

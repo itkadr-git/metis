@@ -12,7 +12,7 @@ afterEach(async () => {
 
 function upstreamKeys(resource: Record<string, string>) {
   return Object.keys(resource).filter(
-    (key) => key !== "common.russian" && key !== "nav.autologin" && !key.startsWith("autologin."),
+    (key) => key !== "common.russian" && !key.startsWith("autologin."),
   ).sort();
 }
 
@@ -65,14 +65,14 @@ describe("locale resources", () => {
 
     expect(i18n.resolvedLanguage).toBe("ru");
     expect(i18n.t("common.russian")).toBe("Русский");
-    expect(i18n.t("nav.autologin")).toBe("Автовход");
+    expect(i18n.t("autologin.title")).toBe("Автоматический вход");
   });
 
   it("keeps Metis branding and falls back to English for untranslated sign-in strings", async () => {
     await i18n.changeLanguage("ja");
 
     expect(i18n.t("auth.appTitle")).toBe("Metis");
-    expect(i18n.t("nav.autologin")).toBe("Sign-in");
+    expect(i18n.t("autologin.title")).toBe("Automatic sign-in");
     expect(i18n.t("common.russian")).toBe("Русский");
   });
 

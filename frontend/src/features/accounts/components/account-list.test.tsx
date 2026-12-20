@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -475,6 +475,26 @@ describe("AccountList", () => {
     expect(
       screen.getByText(/Individual requests can still skip an Active account/i),
     ).toBeInTheDocument();
+  });
+
+  it("opens automatic sign-in from the add account chooser", async () => {
+    const user = userEvent.setup();
+    const onOpenAutologin = vi.fn();
+    render(
+      <AccountList
+        accounts={[]}
+        selectedAccountId={null}
+        onSelect={() => {}}
+        onOpenImport={() => {}}
+        onOpenOauth={() => {}}
+        onOpenAutologin={onOpenAutologin}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: /Automatic sign-in/ }));
+
+    await waitFor(() => expect(onOpenAutologin).toHaveBeenCalledOnce());
   });
 
   it("keeps the add account action outside the scrollable account list", () => {

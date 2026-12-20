@@ -35,6 +35,7 @@ export type AccountListProps = {
   onSelect: (accountId: string) => void;
   onOpenImport: () => void;
   onOpenOauth: () => void;
+  onOpenAutologin?: () => void;
   /** Number of accounts that can redeem a reset credit; the action is hidden at zero. */
   redeemAllAccountCount?: number;
   onRedeemAllResetCredits?: () => void;
@@ -50,6 +51,7 @@ export function AccountList({
   onSelect,
   onOpenImport,
   onOpenOauth,
+  onOpenAutologin,
   redeemAllAccountCount = 0,
   onRedeemAllResetCredits,
   sortMode,
@@ -231,6 +233,7 @@ export function AccountList({
         onOpenChange={setChooserOpen}
         onImport={onOpenImport}
         onAddAccount={onOpenOauth}
+        onAutologin={onOpenAutologin}
       />
     </div>
   );

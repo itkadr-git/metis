@@ -24,3 +24,5 @@
 - [x] 4.4 Verify the deployed page at desktop and mobile widths, including errors and state restoration.
 - [x] 4.5 Verify adding cdkfast links with an empty account batch through the dedicated action and live API.
 - [x] 4.6 Verify confirmed deletion of the selected direct sign-in account.
+- [x] 4.7 Open the existing autologin console from the Accounts add-account chooser and remove its separate navigation entry.
+- [x] 4.8 Verify the chooser path, legacy URL redirect, dialog scrolling, and account-list refresh after closing.

@@ -8,7 +8,7 @@ import { AutologinPage } from "@/features/autologin/components/autologin-page";
 import { decodeSeparator } from "@/features/autologin/utils";
 import { server } from "@/test/mocks/server";
 
-function renderPage() {
+function renderPage(embedded = false) {
   server.use(http.get("/api/autologin/settings", () => HttpResponse.json({
     provider: "cdkfast",
     onlinesimKeySet: false,
@@ -18,7 +18,7 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <AutologinPage />
+      <AutologinPage embedded={embedded} />
     </QueryClientProvider>,
   );
 }
@@ -37,6 +37,13 @@ describe("AutologinPage", () => {
   beforeEach(() => {
     localStorage.removeItem("codex-lb-autologin-account");
     localStorage.removeItem("codex-lb-autologin-separators");
+  });
+
+  it("omits the standalone page heading when embedded in Accounts", () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })));
+    renderPage(true);
+    expect(screen.queryByRole("heading", { name: "Automatic sign-in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Account batch" })).toBeInTheDocument();
   });
 
   it("decodes supported separator escapes", () => {

@@ -22,12 +22,6 @@ import { getSettings } from "@/features/settings/api";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
 
-export const AUTOLOGIN_NAV_ITEM = {
-  to: "/autologin",
-  labelKey: "nav.autologin",
-  requires: "conversations:read",
-} as const;
-
 export type AppHeaderProps = {
   onLogout: () => void;
   onAdminLogin?: () => void;
@@ -54,7 +48,7 @@ export function AppHeader({
   // so the indicator is a sibling of the chip, not an item inside its menu.
   const breakGlassSession = useAuthStore((state) => state.breakGlassSession);
   const coreNavItems = CORE_NAV_ITEMS.filter((item) => hasPermission(permissions, item.requires));
-  const advancedNavItems = [...ADVANCED_NAV_ITEMS, AUTOLOGIN_NAV_ITEM].filter(
+  const advancedNavItems = ADVANCED_NAV_ITEMS.filter(
     (item) => hasPermission(permissions, item.requires),
   );
   // Individual installs keep today's Logout button; from the team tier the
