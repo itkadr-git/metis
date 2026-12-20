@@ -16,6 +16,7 @@ from app.modules.dashboard.builders import (
     build_overview_timeframe,
     resolve_overview_timeframe,
 )
+from app.modules.dashboard.pool import build_pool_summary
 from app.modules.dashboard.repository import DashboardRepository
 from app.modules.dashboard.schemas import (
     DashboardMetricsComparison,
@@ -176,6 +177,7 @@ class DashboardService:
             activity_metrics=activity_metrics,
             activity_cost=activity_cost,
             comparison=comparison,
+            pool=build_pool_summary(accounts, account_summaries, now=now, encryptor=self._encryptor),
         )
 
         secondary_minutes = usage_core.resolve_window_minutes("secondary", secondary_rows)

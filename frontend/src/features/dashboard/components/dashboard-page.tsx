@@ -33,6 +33,7 @@ import { OverviewTimeframeSelect } from "@/features/dashboard/components/filters
 import { RequestFilters } from "@/features/dashboard/components/filters/request-filters";
 import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
 import { RequestActivityHeatmap } from "@/features/dashboard/components/request-activity-heatmap";
+import { PoolSummary } from "@/features/dashboard/components/pool-summary";
 import { StatsGrid } from "@/features/dashboard/components/stats-grid";
 import { UsageDonuts } from "@/features/dashboard/components/usage-donuts";
 import { WeeklyCreditsPaceCard } from "@/features/dashboard/components/weekly-credits-pace-card";
@@ -558,6 +559,7 @@ export function DashboardPage() {
           {!fullscreenAccounts ? (
             <>
               <StatsGrid stats={view.stats} />
+              {overview?.summary.pool ? <PoolSummary pool={overview.summary.pool} /> : null}
 
               {view.weeklyCreditPace || dashboardDisplayMode === "requestHeatmap" ? (
                 <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">

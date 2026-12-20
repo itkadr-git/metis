@@ -77,6 +77,46 @@ def test_weekly_credit_pace_timing_treats_naive_reset_as_utc():
 
 
 @pytest.mark.asyncio
+async def test_dashboard_overview_pool_summary(async_client, db_setup):
+    from app.core.balancer import PERMANENT_FAILURE_CODES
+
+    today = utcnow().date()
+    plus = _make_account("plus", "plus@example.com")
+    plus.subscription_expires_on = today
+    paused = _make_account("paused", "paused@example.com", "pro", AccountStatus.PAUSED)
+    warning = _make_account("warning", "warning@example.com", status=AccountStatus.REAUTH_REQUIRED)
+    warning.deactivation_reason = PERMANENT_FAILURE_CODES["refresh_token_expired"]
+    revoked = _make_account("revoked", "revoked@example.com", "pro", AccountStatus.REAUTH_REQUIRED)
+    revoked.deactivation_reason = PERMANENT_FAILURE_CODES["token_revoked"]
+    revoked.subscription_expires_on = today - timedelta(days=1)
+    free = _make_account("free", "free@example.com", "free")
+    expired = _make_account("expired", "expired@example.com", "free")
+    expired.subscription_expires_on = today - timedelta(days=1)
+    deleted = _make_account("deleted", "deleted@example.com", "pro")
+    deleted.delete_requested_at = utcnow()
+    blocked = _make_account("blocked", "blocked@example.com", "pro", AccountStatus.QUOTA_EXCEEDED)
+    deactivated = _make_account("deactivated", "deactivated@example.com", "pro", AccountStatus.DEACTIVATED)
+
+    async with SessionLocal() as session:
+        session.add_all([plus, paused, warning, revoked, free, expired, deleted, blocked, deactivated])
+        await session.commit()
+
+    await prepare_read_snapshot("/api/dashboard/overview")
+    response = await async_client.get("/api/dashboard/overview?timeframe=1d")
+    assert response.status_code == 200
+    assert response.json()["summary"]["pool"] == {
+        "totalAccounts": 8,
+        "activeAccounts": 3,
+        "routableAccounts": 4,
+        "reauthRequiredAccounts": 2,
+        "expiredSubscriptionAccounts": 2,
+        "capacityCreditsPrimary": 450,
+        "capacityCreditsSecondary": 15120,
+        "capacityCreditsMonthly": 2268,
+    }
+
+
+@pytest.mark.asyncio
 async def test_dashboard_overview_combines_data(async_client, db_setup):
     now = utcnow().replace(microsecond=0)
     primary_time = now - timedelta(minutes=5)

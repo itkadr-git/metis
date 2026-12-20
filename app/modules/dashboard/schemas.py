@@ -48,7 +48,19 @@ class DashboardMetricsComparison(DashboardModel):
     previous: DashboardMetricsComparisonPrevious
 
 
+class DashboardPoolSummary(DashboardModel):
+    total_accounts: int = Field(ge=0)
+    active_accounts: int = Field(ge=0)
+    routable_accounts: int = Field(ge=0)
+    reauth_required_accounts: int = Field(ge=0)
+    expired_subscription_accounts: int = Field(ge=0)
+    capacity_credits_primary: float = Field(ge=0)
+    capacity_credits_secondary: float = Field(ge=0)
+    capacity_credits_monthly: float = Field(ge=0)
+
+
 class DashboardOverviewSummary(DashboardModel):
+    pool: DashboardPoolSummary | None = None
     primary_window: UsageWindow
     secondary_window: UsageWindow | None = None
     cost: DashboardUsageCost

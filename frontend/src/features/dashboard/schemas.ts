@@ -164,12 +164,26 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+const DashboardPoolSummarySchema = z.object({
+  totalAccounts: z.number().int().nonnegative(),
+  activeAccounts: z.number().int().nonnegative(),
+  routableAccounts: z.number().int().nonnegative(),
+  reauthRequiredAccounts: z.number().int().nonnegative(),
+  expiredSubscriptionAccounts: z.number().int().nonnegative(),
+  capacityCreditsPrimary: z.number().nonnegative(),
+  capacityCreditsSecondary: z.number().nonnegative(),
+  capacityCreditsMonthly: z.number().nonnegative(),
+});
+
+export type DashboardPoolSummary = z.infer<typeof DashboardPoolSummarySchema>;
+
 export const DashboardOverviewSchema = z.object({
   snapshot: ReadSnapshotSchema.optional(),
   lastSyncAt: z.iso.datetime({ offset: true }).nullable(),
   timeframe: DashboardOverviewTimeframeSchema,
   accounts: z.array(AccountSummarySchema),
   summary: z.object({
+    pool: DashboardPoolSummarySchema.nullish(),
     primaryWindow: UsageSummaryWindowSchema,
     secondaryWindow: UsageSummaryWindowSchema.nullable(),
     cost: UsageCostSchema,
