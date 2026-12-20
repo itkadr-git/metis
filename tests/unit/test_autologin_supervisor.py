@@ -179,3 +179,34 @@ async def test_supervisor_close_stops_owned_task_and_rejects_new_start(tmp_path)
     assert store.current_attempt() is None
     with pytest.raises(LocalAutologinConflictError):
         await supervisor.start(n)
+
+
+@pytest.mark.asyncio
+async def test_supervisor_delegates_ready_browser_to_attempt_worker(tmp_path) -> None:
+    store, n = _store(tmp_path)
+    factory = FakeFactory()
+    calls = []
+
+    class Worker:
+        def __init__(self, attempt_id: str) -> None:
+            self.attempt_id = attempt_id
+
+        async def run(self) -> None:
+            calls.append(self.attempt_id)
+            store.finish_attempt(n, self.attempt_id, status="done")
+
+    supervisor = LocalAutologinSupervisor(
+        store,
+        factory,
+        worker_factory=lambda account, attempt_id, browser: Worker(attempt_id),
+    )
+    await supervisor.start(n)
+    for _ in range(100):
+        if store.load_state(n).get("state") == "done":
+            break
+        await asyncio.sleep(0.01)
+
+    assert calls and store.load_state(n)["state"] == "done"
+    assert factory.browser.closed is True
+    assert store.current_attempt() is None
+    await supervisor.close()

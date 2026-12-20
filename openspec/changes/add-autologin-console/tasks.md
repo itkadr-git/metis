@@ -36,5 +36,6 @@
 - [x] 5.5 Add atomic single-slot browser attempt ownership, stale-completion rejection, and credential readiness checks.
 - [x] 5.6 Add the shared browser supervisor and wire retry/cancel/screen/input/reload/back with isolated fakes.
 - [x] 5.7 Add attempt-scoped device OAuth with cancellation and nested AuthFile output.
-- [ ] 5.8 Port the real Chromium lifecycle, screen flow, and SMS provider autopilot.
-- [ ] 5.9 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
+- [x] 5.8 Add the unified attempt worker with owned OAuth polling and Accounts onboarding.
+- [ ] 5.9 Port the real Chromium lifecycle, screen flow, and SMS provider autopilot.
+- [ ] 5.10 Rehearse existing-state migration and prove a real new account enters only the current Metis database.

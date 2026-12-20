@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -410,3 +411,29 @@ def test_concurrent_claims_have_exactly_one_global_owner(store) -> None:
         "n": claimed[0]["n"],
         "attempt_id": claimed[0]["attempt_id"],
     }
+
+
+@pytest.mark.asyncio
+async def test_onboarding_rejects_a_different_oauth_identity_before_import(store) -> None:
+    n = store.create_account("first@example.org")
+    payload = base64.urlsafe_b64encode(json.dumps({"email": "other@example.org"}).encode()).decode().rstrip("=")
+    raw = json.dumps(
+        {
+            "tokens": {
+                "idToken": f"header.{payload}.signature",
+                "accessToken": "access-test",
+                "refreshToken": "refresh-test",
+            }
+        }
+    ).encode()
+    accounts = SimpleNamespace(import_account=AsyncMock())
+    onboarding = LocalAutologinOnboarding(store, cast(AccountsService, accounts))
+
+    with pytest.raises(ValueError, match="does not match"):
+        await onboarding.import_auth(n, raw)
+
+    accounts.import_account.assert_not_awaited()
+    marker = store.view_onboarding(n)
+    assert marker["state"] == "failed"
+    assert marker["error"] == "ValueError"
+    assert "access-test" not in json.dumps(marker)

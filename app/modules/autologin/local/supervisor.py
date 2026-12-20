@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -40,6 +41,10 @@ class BrowserFactory(Protocol):
     async def start(self, n: int, attempt_id: str, profile_dir: Path) -> BrowserHandle: ...
 
 
+class AttemptWorker(Protocol):
+    async def run(self) -> None: ...
+
+
 @dataclass(slots=True)
 class _Attempt:
     n: int
@@ -49,9 +54,15 @@ class _Attempt:
 
 
 class LocalAutologinSupervisor:
-    def __init__(self, store: LocalAutologinStore, browser_factory: BrowserFactory | None = None) -> None:
+    def __init__(
+        self,
+        store: LocalAutologinStore,
+        browser_factory: BrowserFactory | None = None,
+        worker_factory: Callable[[int, str, BrowserHandle], AttemptWorker] | None = None,
+    ) -> None:
         self.store = store
         self._browser_factory = browser_factory
+        self._worker_factory = worker_factory
         self._attempts: dict[int, _Attempt] = {}
         self._lock = asyncio.Lock()
         self._accepting = True
@@ -82,6 +93,9 @@ class LocalAutologinSupervisor:
             )
             attempt.browser = browser
             if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser"):
+                return
+            if self._worker_factory is not None:
+                await self._worker_factory(attempt.n, attempt.attempt_id, browser).run()
                 return
             await browser.wait()
             self.store.finish_attempt(

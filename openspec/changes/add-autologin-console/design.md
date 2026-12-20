@@ -10,6 +10,8 @@ Browser workers retain the existing one-account-at-a-time flow and Chromium agen
 
 A shared-lock attempt registry assigns a random ID to each browser run and permits one active run across the local queue. Every heartbeat and terminal write must match that ID; stale workers lose ownership without changing a replacement run. The browser flow requires the same email, password, and TOTP fields as batch import.
 
+The attempt worker owns the OAuth polling child, cancels and awaits it on every exit, checks ownership before importing tokens, and publishes terminal `done` only after Accounts accepts them. Accounts onboarding uses a fresh background session and rejects an OAuth identity whose email differs from the imported record before writing an account.
+
 Device OAuth uses the lower-level OAuth client directly, outside the public singleton flow. Device auth IDs remain attempt-local memory; only the public code, verification URL, and expiry enter non-secret state. Token results are checked against attempt ownership and serialized to the nested AuthFile contract before Accounts onboarding. No child task or account write belongs to the OAuth helper.
 
 One application-owned supervisor owns every worker task and browser handle. Its narrow browser interface supports start, readiness, screenshot, click, reload, back, wait, and close. Dashboard controls address only the current handle; cancel, delete, and application shutdown cancel and await the worker before releasing ownership. Native click coordinates are bounded to 1280×800.

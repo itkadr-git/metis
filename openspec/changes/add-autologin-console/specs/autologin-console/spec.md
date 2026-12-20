@@ -48,6 +48,19 @@ Internal automatic sign-in SHALL use the lower-level device OAuth client without
 
 After automatic sign-in, the internal backend SHALL pass the resulting auth.json payload directly to the existing Accounts service. It SHALL preserve workspace identity, encrypted token storage, account status rules, and duplicate-slot behavior. Retrying onboarding for an existing identity SHALL update that identity without creating a duplicate account.
 
+#### Scenario: Browser completion commits onboarding before success
+
+- **WHEN** the browser driver reaches its completion screen
+- **THEN** the attempt worker awaits the owned OAuth polling task and checks attempt ownership
+- **AND** it marks the attempt done only after Accounts import succeeds
+- **AND** cancellation or driver failure cancels and awaits the polling task
+
+#### Scenario: OAuth identity differs from the imported record
+
+- **WHEN** the OAuth result contains a different email from the autologin record
+- **THEN** onboarding fails before Accounts import
+- **AND** the failure marker contains no token or credential values
+
 #### Scenario: OAuth result enters the current Metis database
 
 - **WHEN** a browser worker obtains a completed auth.json payload
