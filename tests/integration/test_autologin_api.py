@@ -264,6 +264,22 @@ async def test_internal_autologin_api_import_list_delete(async_client, app_insta
     assert listed.json()["accounts"][0]["email"] == "internal@example.org"
     assert listed.json()["accounts"][0]["queue"] == {"pos": 1, "total": 1}
 
+    links = await async_client.post(
+        "/api/autologin/sms-links",
+        json={"text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222"},
+    )
+    assert links.status_code == 200, links.text
+    assert links.json() == {"added": 2, "found": 2}
+    settings = await async_client.put(
+        "/api/autologin/settings",
+        json={"provider": "onlinesim", "onlinesimKey": "test-api-key", "onlinesimCountry": "267"},
+    )
+    assert settings.status_code == 200, settings.text
+    assert settings.json()["onlinesimKeySet"] is True
+    assert "test-api-key" not in settings.text
+    conflict = await async_client.post("/api/autologin/1/sms-control", json={"action": "next_link"})
+    assert conflict.status_code == 409
+
     deleted = await async_client.delete("/api/autologin/1")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"ok": True}

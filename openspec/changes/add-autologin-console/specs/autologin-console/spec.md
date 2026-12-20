@@ -140,6 +140,12 @@ The autologin page SHALL expose manual, cdkfast, and onlinesim provider settings
 - **THEN** the response reports only whether the onlinesim key is configured
 - **AND** the stored key is never returned
 
+#### Scenario: Internal SMS state is durable and encrypted
+
+- **WHEN** the internal backend stores provider settings or an SMS attempt containing a phone number
+- **THEN** the settings and attempt are encrypted with the existing Metis key
+- **AND** cdkfast links and operator commands survive a process restart below the Metis data directory
+
 ### Requirement: Automatic Cloudflare checkbox handling
 
 When automatic sign-in shows Cloudflare human verification, the browser worker SHALL attempt up to three clicks inside the displayed checkbox before requesting operator help. It SHALL use the visible iframe position when available and the known checkbox position in the fixed browser viewport otherwise. An unresolved attempt SHALL retain the live browser window and expose the existing help state.

@@ -14,7 +14,7 @@ from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
-from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
 pytestmark = pytest.mark.unit
@@ -257,3 +257,54 @@ async def test_local_delete_removes_only_the_linked_metis_account(store) -> None
     accounts.delete_account.assert_awaited_once_with("account-1")
     assert store.get_account(first) is None
     assert store.get_account(second) is not None
+
+
+def test_sms_settings_links_and_attempt_are_durable_without_secret_files(store) -> None:
+    text = (
+        "https://phone.cdkfast.com/cdk/AAA11111\n"
+        "https://phone.cdkfast.com/cdk/AAA11111\n"
+        "https://phone.cdkfast.com/cdk/BBB22222"
+    )
+    assert store.add_sms_links(text) == {"added": 2, "found": 2}
+    assert store.add_sms_links(text) == {"added": 0, "found": 2}
+    assert store.sms_settings_view()["provider"] == "cdkfast"
+    assert store.sms_settings_view()["links"]["free"] == 2
+
+    view = store.update_sms_settings(provider="onlinesim", onlinesim_key="test-api-key", onlinesim_country="267")
+    assert view["onlinesim_key_set"] is True
+    assert "test-api-key" not in json.dumps(view)
+    assert "test-api-key" not in (store.root / "sms" / "settings.enc").read_bytes().decode()
+
+    n = store.create_account("first@example.org")
+    store.save_sms_state({"attempt": {"n": n, "code": "AAA11111", "phone": "+26771234567"}})
+    state_path = store.root / "sms" / "state.enc"
+    assert b"+26771234567" not in state_path.read_bytes()
+    assert store.sms_link_counts() == {"total": 2, "free": 1, "in_use": 1, "used": 0, "failed": 0}
+
+    restored = LocalAutologinStore(store.root, store._encryptor)
+    assert restored.load_sms_state()["attempt"]["phone"] == "+26771234567"
+    assert restored.sms_settings_view()["onlinesim_key_set"] is True
+
+
+def test_sms_commands_require_matching_attempt_and_survive_restart(store) -> None:
+    first = store.create_account("first@example.org")
+    second = store.create_account("second@example.org")
+    with pytest.raises(LocalAutologinConflictError):
+        store.request_sms_control(first, "next_link")
+
+    store.save_sms_state({"attempt": {"n": first, "code": "AAA11111"}})
+    assert store.request_sms_control(first, "refresh")["accepted"] is True
+    assert store.request_sms_control(first, "next_link")["accepted"] is True
+    assert store.request_sms_control(second, "retry")["accepted"] is True
+    with pytest.raises(LocalAutologinConflictError):
+        store.request_sms_control(second, "refresh")
+
+    restored = LocalAutologinStore(store.root, store._encryptor)
+    assert [command["action"] for command in restored.take_sms_commands()] == ["refresh", "next_link", "retry"]
+    assert restored.take_sms_commands() == []
+
+    store.request_sms_control(first, "next_link")
+    store.request_sms_control(second, "retry")
+    store.purge(first)
+    assert store.load_sms_state()["attempt"] is None
+    assert [(command["n"], command["action"]) for command in store.take_sms_commands()] == [(second, "retry")]

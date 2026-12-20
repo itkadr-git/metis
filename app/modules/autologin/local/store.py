@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +18,13 @@ from app.modules.autologin.local.totp import normalize_secret, totp
 
 _CREDENTIAL_FIELDS = ("email", "password", "totp_secret", "refresh_token")
 _ACTIVE_STATES = frozenset({"running", "need_phone", "need_sms_code", "need_help", "waiting_owner"})
+_SMS_PROVIDERS = frozenset({"manual", "cdkfast", "onlinesim"})
+_SMS_ACTIONS = frozenset({"refresh", "next_link", "retry"})
+_CDK_LINK_RE = re.compile(r"https?://phone\.cdkfast\.com/cdk/([A-Za-z0-9]+)", re.IGNORECASE)
+
+
+class LocalAutologinConflictError(Exception):
+    pass
 
 
 class LocalAutologinStore:
@@ -70,6 +78,25 @@ class LocalAutologinStore:
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         path.chmod(0o600)
+
+    def _read_encrypted_json(self, path: Path, label: str) -> dict[str, Any]:
+        try:
+            encrypted = path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            raise ValueError(f"{label} cannot be read") from exc
+        try:
+            value = json.loads(self._encryptor.decrypt(encrypted))
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{label} cannot be decrypted") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{label} is invalid")
+        return value
+
+    def _write_encrypted_json(self, path: Path, value: dict[str, Any]) -> None:
+        payload = json.dumps(value, ensure_ascii=False)
+        self._write_bytes(path, self._encryptor.encrypt(payload))
 
     def _registry(self) -> dict[str, Any]:
         registry = self._read_json(self.root / "registry.json")
@@ -255,6 +282,123 @@ class LocalAutologinStore:
             return current
         return self.mark_onboarding(n, "pending")
 
+    def _sms_path(self, name: str, suffix: str = ".json") -> Path:
+        return self.root / "sms" / f"{name}{suffix}"
+
+    def _sms_settings(self) -> dict[str, Any]:
+        return self._read_encrypted_json(self._sms_path("settings", ".enc"), "SMS settings")
+
+    def load_sms_state(self) -> dict[str, Any]:
+        state = self._read_encrypted_json(self._sms_path("state", ".enc"), "SMS state")
+        state.setdefault("attempt", None)
+        state.setdefault("cooldown", {})
+        state.setdefault("gave_up", {})
+        state.setdefault("os_close", [])
+        state.setdefault("pause_until", 0)
+        return state
+
+    def save_sms_state(self, state: dict[str, Any]) -> None:
+        with self._locked():
+            state["updated"] = time.time()
+            self._write_encrypted_json(self._sms_path("state", ".enc"), state)
+
+    def sms_link_counts(self) -> dict[str, int]:
+        links = self._read_json(self._sms_path("links")).get("links", [])
+        attempt = self.load_sms_state().get("attempt") or {}
+        statuses = [link.get("status", "free") for link in links]
+        in_use = int(
+            bool(attempt.get("code"))
+            and any(link.get("code") == attempt["code"] and link.get("status", "free") == "free" for link in links)
+        )
+        return {
+            "total": len(links),
+            "free": sum(status == "free" for status in statuses) - in_use,
+            "in_use": in_use,
+            "used": sum(status in ("used", "revoked") for status in statuses),
+            "failed": sum(status not in ("free", "used", "revoked") for status in statuses),
+        }
+
+    def add_sms_links(self, text: str) -> dict[str, int]:
+        codes = list(dict.fromkeys(match.group(1).upper() for match in _CDK_LINK_RE.finditer(text)))
+        if not codes:
+            raise ValueError("Ссылки cdkfast не найдены")
+        with self._locked():
+            data = self._read_json(self._sms_path("links"))
+            links = data.setdefault("links", [])
+            existing = {str(link.get("code")).upper() for link in links}
+            added = 0
+            for code in codes:
+                if code not in existing:
+                    links.append({"code": code, "status": "free", "added": time.time()})
+                    existing.add(code)
+                    added += 1
+            self._write_json(self._sms_path("links"), data)
+        return {"added": added, "found": len(codes)}
+
+    def sms_settings_view(self) -> dict[str, Any]:
+        settings = self._sms_settings()
+        counts = self.sms_link_counts()
+        provider = settings.get("provider")
+        if provider not in _SMS_PROVIDERS:
+            provider = "cdkfast" if counts["free"] > 0 else "manual"
+        return {
+            "provider": provider,
+            "onlinesim_key_set": bool(settings.get("onlinesim_key")),
+            "onlinesim_country": str(settings.get("onlinesim_country") or "27"),
+            "links": counts,
+        }
+
+    def update_sms_settings(
+        self,
+        *,
+        provider: str | None = None,
+        onlinesim_key: str | None = None,
+        onlinesim_country: str | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            settings = self._sms_settings()
+            if provider is not None:
+                if provider not in _SMS_PROVIDERS:
+                    raise ValueError("Неизвестный способ получения СМС")
+                settings["provider"] = provider
+            if onlinesim_key is not None:
+                key = onlinesim_key.strip()
+                if key and (len(key) > 200 or any(character.isspace() for character in key)):
+                    raise ValueError("Ключ onlinesim должен быть одной строкой без пробелов")
+                if key:
+                    settings["onlinesim_key"] = key
+            if onlinesim_country is not None:
+                country = onlinesim_country.strip()
+                if not country.isdigit() or not 1 <= len(country) <= 4:
+                    raise ValueError("Код страны onlinesim — только цифры (например, 27)")
+                settings["onlinesim_country"] = country
+            self._write_encrypted_json(self._sms_path("settings", ".enc"), settings)
+        return self.sms_settings_view()
+
+    def request_sms_control(self, n: int, action: str) -> dict[str, Any]:
+        if action not in _SMS_ACTIONS:
+            raise ValueError("Неизвестная команда SMS-автопилота")
+        with self._locked():
+            if self.get_account(n) is None:
+                raise LookupError("Autologin account not found")
+            attempt = self.load_sms_state().get("attempt")
+            if action != "retry" and (not attempt or attempt.get("n") != n):
+                raise LocalAutologinConflictError("No matching active SMS attempt")
+            command = {"id": uuid.uuid4().hex, "n": n, "action": action, "created": time.time()}
+            path = self._sms_path("commands")
+            data = self._read_json(path)
+            data.setdefault("commands", []).append(command)
+            self._write_json(path, data)
+        return {"accepted": True, "id": command["id"], "n": n, "action": action}
+
+    def take_sms_commands(self) -> list[dict[str, Any]]:
+        with self._locked():
+            path = self._sms_path("commands")
+            commands = self._read_json(path).get("commands", [])
+            if commands:
+                self._write_json(path, {"commands": []})
+            return list(commands)
+
     def purge(self, n: int) -> None:
         with self._locked():
             registry = self._registry()
@@ -269,4 +413,13 @@ class LocalAutologinStore:
                 self._path("onboarding", n),
             ):
                 path.unlink(missing_ok=True)
+            sms_state = self.load_sms_state()
+            attempt = sms_state.get("attempt") or {}
+            if attempt.get("n") == n:
+                sms_state["attempt"] = None
+                self._write_encrypted_json(self._sms_path("state", ".enc"), sms_state)
+            commands_path = self._sms_path("commands")
+            commands = self._read_json(commands_path)
+            commands["commands"] = [command for command in commands.get("commands", []) if command.get("n") != n]
+            self._write_json(commands_path, commands)
             shutil.rmtree(self.browser_dir(n), ignore_errors=True)

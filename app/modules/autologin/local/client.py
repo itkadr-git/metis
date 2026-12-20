@@ -5,7 +5,7 @@ from typing import Any
 from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
-from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
 _ACTIVE_STATES = frozenset({"running", "need_phone", "need_sms_code", "need_help", "waiting_owner"})
@@ -45,8 +45,24 @@ class LocalAutologinClient(AutologinClient):
                     password_totp_separator=data.get("password_totp_separator"),
                     keep_profiles=bool(data.get("keep_profiles")),
                 )
+            if method == "POST" and path == "/sms/links":
+                return self._store.add_sms_links(str((payload or {})["text"]))
+            if method == "GET" and path == "/sms/settings":
+                return self._store.sms_settings_view()
+            if method == "PUT" and path == "/sms/settings":
+                data = payload or {}
+                return self._store.update_sms_settings(
+                    provider=data.get("provider"),
+                    onlinesim_key=data.get("onlinesim_key"),
+                    onlinesim_country=data.get("onlinesim_country"),
+                )
+            if method == "POST" and path == "/sms/control":
+                data = payload or {}
+                return self._store.request_sms_control(int(data["n"]), str(data["action"]))
         except LookupError as exc:
             raise AutologinUpstreamError(404, "Autologin account not found") from exc
+        except LocalAutologinConflictError as exc:
+            raise AutologinUpstreamError(409, str(exc)) from exc
         except ValueError as exc:
             raise AutologinUpstreamError(400, str(exc)[:300]) from exc
         raise AutologinUpstreamError(409, "Internal browser or SMS worker is not available")
