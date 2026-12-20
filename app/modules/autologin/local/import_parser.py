@@ -57,7 +57,7 @@ def parse_line(line: str, *, require_totp: bool = True) -> tuple[str, str, str]:
         raise ValueError("первое поле не похоже на почту")
     if not password:
         raise ValueError("пустой пароль")
-    if not has_secret and not require_totp:
+    if not require_totp and (not has_secret or not parts[-1].strip()):
         return email, password, ""
     try:
         secret = _validated_secret(parts[-1])
@@ -132,7 +132,7 @@ def parse_custom(
                 raise ValueError("первое поле не похоже на почту")
             if not password:
                 raise ValueError("пустой пароль")
-            secret = _validated_secret(secret) if has_secret else ""
+            secret = _validated_secret(secret) if has_secret and (require_totp or secret.strip()) else ""
             _push(recs, errs, seen, ln, email, password, secret)
         except ValueError as ex:
             errs.append({"line": ln, "reason": str(ex)[:150]})
@@ -225,7 +225,7 @@ def parse(
                 if not p:
                     raise ValueError("пустой пароль")
                 raw_secret = str(it.get("totp") or it.get("totp_secret") or "")
-                sec = _validated_secret(raw_secret) if raw_secret or require_totp else ""
+                sec = _validated_secret(raw_secret) if raw_secret.strip() or require_totp else ""
                 _push(recs, errs, seen, ln, e, p, sec)
             except ValueError as ex:
                 reason = str(ex)[:150] if "base32" not in str(ex) else "секрет 2FA должен быть в формате base32"
@@ -262,7 +262,7 @@ def parse(
         m = _START.match(raw.lstrip())
         try:
             if m and m.group(2) == ":":
-                if nxt is not None and not _START.match(nxt[1].lstrip()):
+                if nxt is not None and not _START.match(nxt[1].lstrip()) and (require_totp or raw.count(":") == 1):
                     password = raw.lstrip()[m.end() :].rstrip("\r\n")
                     if not password:
                         k += 1
@@ -271,6 +271,10 @@ def parse(
                     try:
                         sec = _validated_secret(nxt[1])
                     except ValueError:
+                        if not require_totp:
+                            k -= 1
+                            _push(recs, errs, seen, ln, m.group(1), password, "")
+                            continue
                         errs.append(
                             {
                                 "line": nxt[0],
@@ -283,6 +287,8 @@ def parse(
                 try:
                     e, p, sec = parse_line(raw, require_totp=require_totp)
                 except ValueError:
+                    if not require_totp:
+                        raise
                     raise ValueError("после строки «почта:пароль» нет строки с секретом 2FA") from None
             else:
                 e, p, sec = parse_line(raw, require_totp=require_totp)

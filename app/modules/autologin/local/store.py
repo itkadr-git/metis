@@ -25,7 +25,7 @@ _RETRY_GAP_SECONDS = 30 * 60
 _QUEUE_START_GAP_SECONDS = 90
 _MAX_FAILURES = 3
 _INBOX_KINDS = frozenset({"phone", "phone_replace", "sms_code", "country"})
-_PROVIDERS = frozenset({"openai", "github_copilot"})
+_PROVIDERS = frozenset({"openai", "github_copilot", "grok"})
 # Required credential fields per record provider. The OpenAI/ChatGPT record
 # keeps its original completeness rule (email, password and a TOTP secret);
 # a GitHub Copilot record needs only email and password -- GitHub two-factor
@@ -34,6 +34,7 @@ _PROVIDERS = frozenset({"openai", "github_copilot"})
 _PROVIDER_REQUIRED_CREDENTIALS = {
     "openai": ("email", "password", "totp_secret"),
     "github_copilot": ("email", "password"),
+    "grok": ("email", "password"),
 }
 
 
@@ -148,8 +149,14 @@ class LocalAutologinStore:
     def account_provider(self, n: int) -> str:
         """The record's provider; records created before providers default to ``openai``."""
         account = self.get_account(n)
-        provider = str((account or {}).get("provider") or "openai")
-        return provider if provider in _PROVIDERS else "openai"
+        if account is None:
+            raise LookupError("Autologin account not found")
+        provider = account.get("provider")
+        if provider is None:
+            return "openai"
+        if provider not in _PROVIDERS:
+            raise ValueError("Unknown autologin record provider")
+        return str(provider)
 
     def set_account_email(self, n: int, email: str) -> None:
         with self._locked():
@@ -256,7 +263,13 @@ class LocalAutologinStore:
             if self.get_account(n) is None:
                 raise LookupError("Autologin account not found")
             if not self.credentials_complete(n):
-                raise ValueError("Данные входа не заданы: укажите почту, пароль и секрет TOTP")
+                raise ValueError(
+                    (
+                        "Данные входа не заданы: укажите почту, пароль и секрет TOTP"
+                        if self.account_provider(n) == "openai"
+                        else "Данные входа не заданы: укажите почту и пароль"
+                    )
+                )
             if self.current_attempt(timestamp) is not None or self.is_active(n, timestamp):
                 raise LocalAutologinConflictError("Автоматический вход уже выполняется")
             state = self.load_state(n)

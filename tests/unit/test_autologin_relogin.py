@@ -356,7 +356,7 @@ class _DrainFactory:
     def __init__(self) -> None:
         self.browser = _DrainBrowser()
 
-    async def start(self, n: int, attempt_id: str, profile_dir) -> _DrainBrowser:
+    async def start(self, n: int, attempt_id: str, profile_dir, *, allowed_hosts=None) -> _DrainBrowser:
         return self.browser
 
 

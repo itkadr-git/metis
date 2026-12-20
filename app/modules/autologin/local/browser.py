@@ -407,8 +407,8 @@ def _page_snapshot(data: dict[str, Any]) -> PageSnapshot:
 def _navigation_allowed(url: str, allowed_hosts: Sequence[str]) -> bool:
     """Whether the https URL targets one of the attempt's allowlisted domains.
 
-    The default allowlist stays the OpenAI sign-in pair; a GitHub Copilot
-    attempt passes its own hosts (``github.com``) so the device-flow page can
+    The default allowlist stays the OpenAI sign-in pair; a GitHub Copilot or Grok
+    attempt passes its own hosts (GitHub or xAI sign-in hosts) so the device-flow page can
     be opened.
     """
 

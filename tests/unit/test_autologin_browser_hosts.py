@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 import pytest
 
 from app.modules.autologin.local.browser import BrowserAgentClient, _navigation_allowed
+from app.modules.autologin.local.grok_worker import GROK_BROWSER_HOSTS
 from app.modules.autologin.local.launcher import ChromiumBrowserFactory
 
 pytestmark = pytest.mark.unit
@@ -43,3 +45,40 @@ def test_invalid_allowlists_are_refused() -> None:
 def test_launcher_start_takes_the_allowlist() -> None:
     signature = inspect.signature(ChromiumBrowserFactory.start)
     assert signature.parameters["allowed_hosts"].default is None
+
+
+def test_grok_attempts_widen_the_allowlist_to_the_xai_hosts_only() -> None:
+    client = BrowserAgentClient(BASE_URL, TOKEN, allowed_hosts=GROK_BROWSER_HOSTS)
+    assert client._allowed_hosts == ("accounts.x.ai", "auth.x.ai")
+    assert _navigation_allowed("https://accounts.x.ai/device", client._allowed_hosts) is True
+    assert _navigation_allowed("https://auth.x.ai/oauth2/device", client._allowed_hosts) is True
+    assert _navigation_allowed("https://sub.accounts.x.ai/path", client._allowed_hosts) is True
+    for foreign in (
+        "https://github.com/login/device",
+        "https://x.ai/",
+        "https://example.com/login",
+        "http://accounts.x.ai/device",
+    ):
+        assert _navigation_allowed(foreign, client._allowed_hosts) is False
+
+
+def test_launcher_passes_the_same_hosts_to_the_browser_container() -> None:
+    factory = ChromiumBrowserFactory("sha256:" + "a" * 64, network="metis-test")
+    args = factory._create_args(
+        "metis-login-test",
+        "owner",
+        Path("/tmp/metis-test-profile"),
+        allowed_hosts=GROK_BROWSER_HOSTS,
+    )
+    assert "RB_ALLOWED_HOSTS=accounts.x.ai,auth.x.ai" in args
+    assert "RB_ALLOW_ANY=0" in args
+    assert args[-1] == "sha256:" + "a" * 64
+
+
+def test_launcher_keeps_the_container_default_for_legacy_attempts() -> None:
+    factory = ChromiumBrowserFactory("sha256:" + "a" * 64, network="metis-test")
+    args = factory._create_args(
+        "metis-login-test", "owner", Path("/tmp/metis-test-profile"), ("openai.com", "chatgpt.com")
+    )
+    assert "RB_ALLOWED_HOSTS=openai.com,chatgpt.com" in args
+    assert "RB_ALLOW_ANY=0" in args

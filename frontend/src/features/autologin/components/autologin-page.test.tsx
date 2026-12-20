@@ -139,6 +139,36 @@ describe("AutologinPage", () => {
     }
   });
 
+  it("imports Grok credentials with an optional TOTP secret", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({
+          created: 1,
+          queuedLogin: 1,
+          items: [{ line: 1, n: 8, result: "created" }],
+          queue: { length: 1 },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sign-in provider" }), "grok");
+    expect(screen.queryByLabelText("Number links (optional)")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Account batch"), "grok@example.com:password");
+    await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
+
+    await waitFor(() => expect(received).toEqual({
+      text: "grok@example.com:password",
+      provider: "grok",
+      keepProfiles: false,
+    }));
+    expect(JSON.stringify(localStorage)).not.toContain("grok@example.com");
+  });
+
   it("adds number links without importing an account batch", async () => {
     let received: unknown;
     let accountImports = 0;

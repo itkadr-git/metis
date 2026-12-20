@@ -201,7 +201,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
       emailPasswordSeparator: emailPasswordSeparator ? decodeSeparator(emailPasswordSeparator) : undefined,
       passwordTotpSeparator: passwordTotpSeparator ? decodeSeparator(passwordTotpSeparator) : undefined,
       keepProfiles,
-      smsLinks: smsLinks.trim() || undefined,
+      smsLinks: provider === "openai" ? smsLinks.trim() || undefined : undefined,
     });
   };
 
@@ -246,6 +246,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
                 onChange={(event) => setProvider(event.target.value as AutologinImportProvider)}
               >
                 <option value="openai">{t("autologin.import.providerOpenai")}</option>
+                <option value="grok">{t("autologin.import.providerGrok")}</option>
                 <option value="github_copilot">{t("autologin.import.providerCopilot")}</option>
               </select>
             </label>
@@ -256,12 +257,12 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
               className="min-h-36 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={isCopilot ? undefined : t("autologin.import.placeholder")}
+              placeholder={isCopilot ? undefined : t(provider === "grok" ? "autologin.import.placeholderGrok" : "autologin.import.placeholder")}
               aria-label={t("autologin.import.batchLabel")}
               aria-describedby={isCopilot ? copilotFormatId : undefined}
               required
             />
-            <label className="block space-y-1 text-xs">
+            {provider === "openai" ? <label className="block space-y-1 text-xs">
               <span>{t("autologin.import.smsLinks")}</span>
               <textarea
                 className="min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -278,7 +279,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
               >
                 {linksMutation.isPending ? t("autologin.import.running") : t("autologin.import.smsLinksSubmit")}
               </Button>
-            </label>
+            </label> : null}
             <div className="grid gap-3 sm:grid-cols-3">
               <label className="space-y-1 text-xs">
                 <span>{t("autologin.import.recordSeparator")}</span>

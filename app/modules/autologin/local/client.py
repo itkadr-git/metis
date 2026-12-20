@@ -168,6 +168,7 @@ class LocalAutologinClient(AutologinClient):
         result: dict[str, Any] = {
             "n": n,
             "label": account["label"],
+            "provider": self._store.account_provider(n),
             "email": account.get("email"),
             "state": "active" if onboarding.get("state") == "done" else "not_logged_in",
             "state_ru": "работает" if onboarding.get("state") == "done" else "вход не выполнен",

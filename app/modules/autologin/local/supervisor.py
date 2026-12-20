@@ -15,6 +15,11 @@ from app.modules.autologin.local.driver import (
     BrowserAutomation,
     clear_phone_in_browser,
 )
+from app.modules.autologin.local.grok_worker import (
+    GROK_AUTOLOGIN_PROVIDER,
+    GROK_BROWSER_HOSTS,
+    build_local_grok_attempt_worker,
+)
 from app.modules.autologin.local.sms_autopilot import TICK as SMS_TICK_SECONDS
 from app.modules.autologin.local.sms_autopilot import Autopilot, LocalAccountPort, LocalSmsStore
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
@@ -65,6 +70,10 @@ class BrowserFactory(Protocol):
         *,
         allowed_hosts: Sequence[str] | None = None,
     ) -> BrowserHandle: ...
+
+
+def _provider_browser_hosts(provider: str) -> tuple[str, ...] | None:
+    return {"github_copilot": ("github.com",), GROK_AUTOLOGIN_PROVIDER: GROK_BROWSER_HOSTS}.get(provider)
 
 
 class AttemptWorker(Protocol):
@@ -138,7 +147,8 @@ class LocalAutologinSupervisor:
             if self._browser_factory is None:
                 raise RuntimeError("Browser factory disappeared")
             provider = self.store.account_provider(attempt.n)
-            browser_kwargs = {"allowed_hosts": ("github.com",)} if provider == "github_copilot" else {}
+            hosts = _provider_browser_hosts(provider)
+            browser_kwargs = {"allowed_hosts": hosts} if hosts is not None else {}
             browser = await self._browser_factory.start(
                 attempt.n,
                 attempt.attempt_id,
@@ -401,11 +411,10 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
             )
 
             def worker_factory(n: int, attempt_id: str, browser: BrowserHandle) -> AttemptWorker:
-                builder = (
-                    build_local_copilot_attempt_worker
-                    if store.account_provider(n) == "github_copilot"
-                    else build_local_attempt_worker
-                )
+                builder = {
+                    "github_copilot": build_local_copilot_attempt_worker,
+                    GROK_AUTOLOGIN_PROVIDER: build_local_grok_attempt_worker,
+                }.get(store.account_provider(n), build_local_attempt_worker)
                 return builder(
                     store,
                     n,

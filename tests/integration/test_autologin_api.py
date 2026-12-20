@@ -55,7 +55,7 @@ class _BrowserFactory:
         self.browser = _Browser()
         self.started = asyncio.Event()
 
-    async def start(self, n, attempt_id, profile_dir):
+    async def start(self, n, attempt_id, profile_dir, *, allowed_hosts=None):
         self.started.set()
         return self.browser
 
@@ -143,6 +143,7 @@ async def test_autologin_import_forwards_copilot_provider(async_client, monkeypa
     )
 
     assert response.status_code == 200, response.text
+    assert request.await_args is not None
     assert request.await_args.kwargs["payload"]["provider"] == "github_copilot"
 
 
@@ -389,3 +390,23 @@ async def test_internal_autologin_api_import_list_delete(async_client, app_insta
     assert empty.json() == {"accounts": []}
     app_instance.dependency_overrides.pop(AutologinClient.from_settings, None)
     await supervisor.close()
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_forwards_the_requested_provider(async_client, monkeypatch):
+    request = _request_mock(monkeypatch)
+    response = await async_client.post("/api/autologin/import", json={"text": "a@x.org;pw1", "provider": "grok"})
+    assert response.status_code == 200, response.text
+    request.assert_awaited_once_with(
+        "POST",
+        "/accounts/import",
+        payload={
+            "text": "a@x.org;pw1",
+            "provider": "grok",
+            "record_separator": None,
+            "email_password_separator": None,
+            "password_totp_separator": None,
+            "keep_profiles": False,
+            "onboard_codex_lb": True,
+        },
+    )

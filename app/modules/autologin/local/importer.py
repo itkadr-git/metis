@@ -43,13 +43,14 @@ class LocalAutologinImporter:
         keep_profiles: bool = False,
         provider: str = "openai",
     ) -> dict[str, Any]:
-        if provider not in {"openai", "github_copilot"}:
+        if provider not in {"openai", "github_copilot", "grok"}:
             raise ValueError("Unknown autologin record provider")
         for record in records:
             n = self._find_account(record)
             if n is not None and self._store.account_provider(n) != provider:
                 raise LocalAutologinConflictError(
-                    f"Учётка из строки {record['line']} уже принадлежит другому провайдеру"
+                    f"Учётка из строки {record['line']} уже принадлежит другому провайдеру "
+                    f"{self._store.account_provider(n)}; импорт для {provider} отклонён"
                 )
         result: dict[str, Any] = {
             "linked_active": 0,
