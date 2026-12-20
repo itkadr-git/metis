@@ -1,7 +1,7 @@
 ## 1. Scheduler core
 
 - [x] 1.1 Add `app/modules/autologin/relogin.py` with identity mapping (marker first, unique email fallback), eligibility pre-checks, per-tick scan/enqueue budgets, and a secret-free tick report.
-- [x] 1.2 Keep the module enqueue-only: no attempt claims, no supervisor or browser access; provide `build_auto_relogin_scheduler()` for future wiring without starting anything.
+- [x] 1.2 Keep the module enqueue-only: no attempt claims, no supervisor or browser access; provide `build_auto_relogin_tick()` for future wiring without starting anything.
 
 ## 2. Tests
 

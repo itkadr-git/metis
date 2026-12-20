@@ -105,7 +105,7 @@ from app.modules.autologin.local.supervisor import (
     close_local_autologin_supervisor,
     get_local_autologin_supervisor,
 )
-from app.modules.autologin.relogin import build_auto_relogin_scheduler
+from app.modules.autologin.relogin import build_auto_relogin_tick
 from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
@@ -1024,7 +1024,7 @@ async def lifespan(app: FastAPI):
         # One owned loop for the auto-relogin scheduler tick plus the bounded
         # queue drain; shutdown cancels and awaits it (with the SMS loop and
         # every attempt worker) through close_local_autologin_supervisor().
-        autologin_supervisor.start_relogin_scheduler(build_auto_relogin_scheduler())
+        autologin_supervisor.start_relogin_scheduler(build_auto_relogin_tick())
     startup_module._startup_complete = True
 
     async def _shutdown_lifespan() -> None:

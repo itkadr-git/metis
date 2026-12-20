@@ -232,6 +232,11 @@ class AutoReloginScheduler:
         return snapshots
 
 
-def build_auto_relogin_scheduler() -> AutoReloginScheduler:
-    """Build the scheduler owned by the supervisor's relogin loop (internal backend only)."""
+def build_auto_relogin_tick() -> AutoReloginScheduler:
+    """Build the tick runner owned by the supervisor's relogin loop (internal backend only).
+
+    Deliberately not named ``build_*_scheduler``: the supervisor owns the loop
+    (like the SMS autopilot), so this is not one of the app lifespan's
+    background schedulers.
+    """
     return AutoReloginScheduler(LocalAutologinStore.from_settings())
