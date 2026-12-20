@@ -26,6 +26,8 @@ Connector and browser values are typed Settings fields with aliases for the exis
 
 `AUTOLOGIN_BROWSER_IMAGE` and `AUTOLOGIN_BROWSER_NETWORK` together enable the real Chromium factory. The image must be pinned by digest, the Docker socket remains confined to the launcher, and no host port is published. `AUTOLOGIN_BROWSER_HOST_DATA_ROOT` maps the named-volume runtime path to the Docker daemon path. OAuth uses the existing route resolver and permits direct egress only for a routeless result.
 
+The supervisor owns one serialized SMS autopilot loop when the internal backend starts. Its account port rechecks attempt identity and state before writing phone/code values into the encrypted inbox; the browser driver consumes them on its next iteration. Shutdown cancels and awaits this loop before closing attempts.
+
 Manual phone, replacement, country, and SMS-code values use an encrypted one-shot inbox. The driver consumes them only for the matching visible step, confirms country and SMS channel before submission, and never overwrites a filled field. Terminal cleanup and account deletion erase the inbox.
 
 `AUTOLOGIN_BACKEND=internal` is the server-only rehearsal switch. The internal adapter serves list, import, delete, SMS provider settings, cdkfast links, and durable operator commands. Browser actions return an explicit conflict when no browser worker is configured. SMS settings and phone-bearing attempts use authenticated encryption; links and commands contain no account credentials. Delete uses the request-scoped Accounts service so a completed onboarding marker removes the linked Metis account through the standard deletion path.

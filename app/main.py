@@ -101,7 +101,10 @@ from app.modules.api_keys.reset_scheduler import build_api_key_limit_reset_sched
 from app.modules.audit import api as audit_api
 from app.modules.auth_providers import api as auth_providers_api
 from app.modules.autologin import api as autologin_api
-from app.modules.autologin.local.supervisor import close_local_autologin_supervisor
+from app.modules.autologin.local.supervisor import (
+    close_local_autologin_supervisor,
+    get_local_autologin_supervisor,
+)
 from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
@@ -1014,6 +1017,8 @@ async def lifespan(app: FastAPI):
                 warn_threshold_seconds=settings.event_loop_lag_warn_threshold_seconds,
             )
         )
+    if settings.autologin_backend == "internal":
+        get_local_autologin_supervisor().start_autopilot()
     startup_module._startup_complete = True
 
     async def _shutdown_lifespan() -> None:

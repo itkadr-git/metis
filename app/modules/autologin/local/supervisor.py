@@ -14,6 +14,8 @@ from app.modules.autologin.local.driver import (
     BrowserAutomation,
     clear_phone_in_browser,
 )
+from app.modules.autologin.local.sms_autopilot import TICK as SMS_TICK_SECONDS
+from app.modules.autologin.local.sms_autopilot import Autopilot, LocalAccountPort, LocalSmsStore
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.local.worker import build_local_attempt_worker
 from app.modules.oauth.service import _oauth_route
@@ -68,10 +70,15 @@ class LocalAutologinSupervisor:
         store: LocalAutologinStore,
         browser_factory: BrowserFactory | None = None,
         worker_factory: Callable[[int, str, BrowserHandle], AttemptWorker] | None = None,
+        sms_pilot: Any = None,
     ) -> None:
         self.store = store
         self._browser_factory = browser_factory
         self._worker_factory = worker_factory
+        self._sms_pilot = (
+            sms_pilot if sms_pilot is not None else Autopilot(LocalAccountPort(store), LocalSmsStore(store))
+        )
+        self._sms_task: asyncio.Task[None] | None = None
         self._attempts: dict[int, _Attempt] = {}
         self._lock = asyncio.Lock()
         self._accepting = True
@@ -223,8 +230,24 @@ class LocalAutologinSupervisor:
         except Exception as exc:
             raise BrowserControlError(f"Browser {operation} failed") from exc
 
+    def start_autopilot(self) -> None:
+        if self._sms_task is None or self._sms_task.done():
+            self._sms_task = asyncio.create_task(self._run_autopilot(), name="local-autologin-sms-autopilot")
+
+    async def _run_autopilot(self) -> None:
+        while True:
+            try:
+                await self._sms_pilot.tick()
+            except Exception as exc:
+                logger.warning("Local SMS autopilot tick failed: %s", type(exc).__name__)
+            await asyncio.sleep(SMS_TICK_SECONDS)
+
     async def close(self) -> None:
         self._accepting = False
+        if self._sms_task is not None:
+            self._sms_task.cancel()
+            await asyncio.gather(self._sms_task, return_exceptions=True)
+            self._sms_task = None
         async with self._lock:
             attempts = list(self._attempts.values())
         for attempt in attempts:

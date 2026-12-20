@@ -242,3 +242,28 @@ async def test_supervisor_maps_driver_terminal_states(tmp_path, failure, expecte
     assert factory.browser.closed is True
     assert store.current_attempt() is None
     await supervisor.close()
+
+
+@pytest.mark.asyncio
+async def test_autopilot_loop_has_one_owner_and_stops_on_close(tmp_path) -> None:
+    store, _ = _store(tmp_path)
+
+    class Pilot:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+
+        async def tick(self) -> None:
+            self.started.set()
+
+    pilot = Pilot()
+    supervisor = LocalAutologinSupervisor(store, sms_pilot=pilot)
+    supervisor.start_autopilot()
+    task = supervisor._sms_task
+    supervisor.start_autopilot()
+    assert supervisor._sms_task is task
+    await asyncio.wait_for(pilot.started.wait(), timeout=1)
+
+    await supervisor.close()
+
+    assert task is not None and task.done()
+    assert supervisor._sms_task is None

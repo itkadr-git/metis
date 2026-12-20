@@ -38,5 +38,5 @@
 - [x] 5.7 Add attempt-scoped device OAuth with cancellation and nested AuthFile output.
 - [x] 5.8 Add the unified attempt worker with owned OAuth polling and Accounts onboarding.
 - [x] 5.9 Port the real Chromium lifecycle and screen flow; pass isolated live Docker acceptance.
-- [ ] 5.10 Connect the SMS provider autopilot to the internal driver.
+- [x] 5.10 Connect the SMS provider autopilot to the internal driver.
 - [ ] 5.11 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
