@@ -36,10 +36,13 @@ class ProviderAccountCredentials:
 
     Plaintext exists only inside this value object, in memory: it is never
     persisted, never logged and never carried by an ORM row or an error.
+    The refresh token is `None` exactly when the stored row carries a NULL
+    refresh column -- the typed credential profile of profile-optional
+    providers (see `ProviderDescriptor.refresh_required`).
     """
 
     access_token: str
-    refresh_token: str
+    refresh_token: str | None
     id_token: str | None
 
 
@@ -84,7 +87,7 @@ class ProviderAccountRepository:
         snapshot: ProviderAccountSnapshot,
         *,
         access_token: str,
-        refresh_token: str,
+        refresh_token: str | None = None,
         id_token: str | None = None,
         email: str | None = None,
         display_name: str | None = None,
@@ -98,11 +101,20 @@ class ProviderAccountRepository:
         The identity pair is (provider key, account key); a second upsert for
         the same pair replaces credentials, metadata and lifecycle state in
         place and never creates a second row.
+
+        The refresh token is optional exactly when the provider descriptor
+        declares the optional refresh-token credential profile: an omitted
+        value stores a NULL column (never an empty ciphertext). A provider
+        whose profile requires a refresh token refuses an omitted value
+        before any write, so required-profile rows always carry ciphertext.
         """
 
-        provider_key = self._registry.get(snapshot.provider.key).key.value
+        descriptor = self._registry.get(snapshot.provider.key)
+        if descriptor.refresh_required and refresh_token is None:
+            raise AccountProviderError(f"provider {descriptor.key.value!r} requires a non-empty refresh token")
+        provider_key = descriptor.key.value
         encrypted_access = self._encryptor.encrypt(access_token)
-        encrypted_refresh = self._encryptor.encrypt(refresh_token)
+        encrypted_refresh = None if refresh_token is None else self._encryptor.encrypt(refresh_token)
         encrypted_id = None if id_token is None else self._encryptor.encrypt(id_token)
         refreshed_at = last_refresh if last_refresh is not None else utcnow()
 
@@ -313,11 +325,17 @@ class ProviderAccountRepository:
         )
 
     def decrypt_credentials(self, row: ProviderAccount) -> ProviderAccountCredentials:
-        """Decrypt the stored credential ciphertext for immediate upstream use."""
+        """Decrypt the stored credential ciphertext for immediate upstream use.
+
+        A NULL refresh column decrypts to `None`; the other credential
+        columns are required on every row and decrypt to their values.
+        """
 
         return ProviderAccountCredentials(
             access_token=self._encryptor.decrypt(row.access_token_encrypted),
-            refresh_token=self._encryptor.decrypt(row.refresh_token_encrypted),
+            refresh_token=None
+            if row.refresh_token_encrypted is None
+            else self._encryptor.decrypt(row.refresh_token_encrypted),
             id_token=None if row.id_token_encrypted is None else self._encryptor.decrypt(row.id_token_encrypted),
         )
 

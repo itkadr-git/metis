@@ -54,7 +54,7 @@ def _import(
     account_key: str = "acct-google-1",
     subject: str | None = "sub-google-1",
     access_token: str = ACCESS_PLAIN,
-    refresh_token: str = REFRESH_PLAIN,
+    refresh_token: str | None = REFRESH_PLAIN,
     id_token: str | None = ID_PLAIN,
     email: str | None = "user@gmail.com",
     display_name: str | None = "Primary Google account",
@@ -365,6 +365,92 @@ async def test_same_subject_stays_independent_across_providers(
     assert await _stored_row_count(session) == 2
 
 
+# ------------------------------------------------- refresh credential profile
+
+
+@pytest.mark.asyncio
+async def test_optional_profile_provider_imports_without_a_refresh_token(
+    service: ProviderAccountOnboardingService, repository: ProviderAccountRepository
+) -> None:
+    result = await service.onboard_account(
+        _import(provider=ProviderKey.CURSOR, account_key="cursor-1", subject="cursor-sub-1", refresh_token=None)
+    )
+
+    assert result.snapshot.identity == (ProviderKey.CURSOR.value, "cursor-1")
+    assert result.snapshot.state is ProviderAccountState.ACTIVE
+    row = await repository.get(ProviderKey.CURSOR, "cursor-1")
+    assert row is not None
+    assert row.refresh_token_encrypted is None
+    assert repository.decrypt_credentials(row) == ProviderAccountCredentials(
+        access_token=ACCESS_PLAIN,
+        refresh_token=None,
+        id_token=ID_PLAIN,
+    )
+
+
+@pytest.mark.asyncio
+async def test_optional_profile_reimport_rotates_null_refresh_to_value_and_back(
+    service: ProviderAccountOnboardingService, repository: ProviderAccountRepository
+) -> None:
+    await service.onboard_account(
+        _import(provider=ProviderKey.CURSOR, account_key="cursor-1", subject="cursor-sub-1", refresh_token=None)
+    )
+
+    minted = await service.onboard_account(
+        _import(
+            provider=ProviderKey.CURSOR,
+            account_key="cursor-1",
+            subject="cursor-sub-1",
+            refresh_token=ROTATED_REFRESH,
+        )
+    )
+    assert minted.created is False
+    row = await repository.get(ProviderKey.CURSOR, "cursor-1")
+    assert row is not None
+    assert repository.decrypt_credentials(row).refresh_token == ROTATED_REFRESH
+
+    cleared = await service.onboard_account(
+        _import(provider=ProviderKey.CURSOR, account_key="cursor-1", subject="cursor-sub-1", refresh_token=None)
+    )
+    assert cleared.created is False
+    row = await repository.get(ProviderKey.CURSOR, "cursor-1")
+    assert row is not None
+    assert row.refresh_token_encrypted is None
+
+
+@pytest.mark.asyncio
+async def test_required_profile_provider_refuses_an_absent_refresh_token(
+    service: ProviderAccountOnboardingService, repository: ProviderAccountRepository
+) -> None:
+    with pytest.raises(IncompleteProviderAccountCredentialsError) as error:
+        await service.onboard_account(_import(refresh_token=None))
+
+    assert error.value.role == "refresh token"
+    assert error.value.provider_key == ProviderKey.GEMINI.value
+    assert REFRESH_PLAIN not in str(error.value)
+    assert await repository.list() == []
+
+
+@pytest.mark.asyncio
+async def test_optional_profile_provider_accepts_a_provided_refresh_token(
+    service: ProviderAccountOnboardingService, repository: ProviderAccountRepository
+) -> None:
+    await service.onboard_account(
+        _import(
+            provider=ProviderKey.CURSOR,
+            account_key="cursor-1",
+            subject="cursor-sub-1",
+            refresh_token=REFRESH_PLAIN,
+            id_token=None,
+        )
+    )
+
+    row = await repository.get(ProviderKey.CURSOR, "cursor-1")
+    assert row is not None
+    assert row.refresh_token_encrypted is not None
+    assert repository.decrypt_credentials(row).refresh_token == REFRESH_PLAIN
+
+
 # ---------------------------------------------------------------- validation
 
 
@@ -392,6 +478,9 @@ async def test_scoped_registry_rejects_providers_it_does_not_declare(
         ({"access_token": ""}, "access token"),
         ({"access_token": "   "}, "access token"),
         ({"refresh_token": ""}, "refresh token"),
+        ({"refresh_token": "   "}, "refresh token"),
+        ({"provider": ProviderKey.CURSOR, "refresh_token": ""}, "refresh token"),
+        ({"provider": ProviderKey.CURSOR, "refresh_token": "   "}, "refresh token"),
         ({"id_token": ""}, "id token"),
     ],
 )

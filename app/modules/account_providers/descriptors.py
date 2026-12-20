@@ -74,7 +74,11 @@ class ProviderDescriptor:
     """Immutable declaration of one upstream account provider.
 
     Fields carry identifiers and capability flags only; credentials, tokens
-    and secrets have no place on the descriptor.
+    and secrets have no place on the descriptor. The typed credential
+    profile (`refresh_required`) declares whether the provider's
+    upstream grant yields a refresh token: required by default, optional
+    for the providers whose grant (Cursor API-key exchange, GitHub Copilot
+    device flow) mints none.
     """
 
     key: ProviderKey
@@ -82,6 +86,7 @@ class ProviderDescriptor:
     identity_family: ProviderIdentityFamily
     capabilities: frozenset[ProviderCapability]
     activation_programs: frozenset[ActivationProgram] = frozenset()
+    refresh_required: bool = True
 
 
 OPENAI_CODEX_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
@@ -126,6 +131,9 @@ CURSOR_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
     display_name="Cursor",
     identity_family=ProviderIdentityFamily.CURSOR,
     capabilities=frozenset({ProviderCapability.REQUEST_SERVING}),
+    # `exchange_user_api_key` trades a Cursor API key for a short-lived
+    # access token and mints no refresh token: profile-optional.
+    refresh_required=False,
 )
 
 GITHUB_COPILOT_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
@@ -133,6 +141,9 @@ GITHUB_COPILOT_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
     display_name="GitHub Copilot",
     identity_family=ProviderIdentityFamily.GITHUB,
     capabilities=frozenset({ProviderCapability.REQUEST_SERVING}),
+    # The device flow yields the durable `ghu_` user token; refresh fields
+    # stay reserved for a future GitHub refresh behavior: profile-optional.
+    refresh_required=False,
 )
 
 DECLARED_PROVIDERS: Final[tuple[ProviderDescriptor, ...]] = (

@@ -304,6 +304,7 @@ async def test_activation_succeeds_on_proven_evidence_and_writes_only_the_activa
     assert account.provider_project_id == PROVEN_PROJECT
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(account.access_token_encrypted) == ACCESS_TOKEN
+    assert account.refresh_token_encrypted is not None
     assert encryptor.decrypt(account.refresh_token_encrypted) == REFRESH_TOKEN
 
     assert len(install_seams.calls) == 1

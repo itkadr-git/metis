@@ -2912,7 +2912,11 @@ class ProviderAccount(Base):
         nullable=False,
     )
     access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # The refresh token follows the provider's typed credential profile:
+    # profile-optional providers (Cursor, GitHub Copilot) store NULL until
+    # their upstream grant mints one; required-profile rows always carry
+    # ciphertext (see app.modules.account_providers.descriptors).
+    refresh_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     id_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     last_refresh: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     access_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

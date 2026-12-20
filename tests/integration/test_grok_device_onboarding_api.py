@@ -313,6 +313,7 @@ async def test_poll_success_stores_all_three_tokens_encrypted(async_client: Asyn
     assert len(rows) == 1
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(rows[0].access_token_encrypted) == _success_tokens().access_token
+    assert rows[0].refresh_token_encrypted is not None
     assert encryptor.decrypt(rows[0].refresh_token_encrypted) == REFRESH_TOKEN
     assert rows[0].id_token_encrypted is not None
     assert encryptor.decrypt(rows[0].id_token_encrypted) == ID_TOKEN

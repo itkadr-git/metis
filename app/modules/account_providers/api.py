@@ -30,6 +30,9 @@ backup and any frontend are separate changes.
 
 from __future__ import annotations
 
+from dataclasses import asdict
+from typing import Final
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,12 +45,14 @@ from app.core.auth.dependencies import (
     set_dashboard_error_format,
     validate_dashboard_session,
 )
+from app.core.clients.cursor import CursorClientError
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import (
     AppError,
     DashboardBadRequestError,
     DashboardConflictError,
     DashboardNotFoundError,
+    DashboardUpstreamError,
 )
 from app.db.models import ProviderAccount
 from app.db.session import get_session
@@ -71,6 +76,8 @@ from app.modules.account_providers.antigravity_promo import (
     AntigravityPromoOutcome,
     AntigravityPromoResult,
 )
+from app.modules.account_providers.cursor import CursorAccountOnboardingService, CursorAccountUsageFacts
+from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import (
     AccountProviderError,
     InvalidAccountIdentityError,
@@ -85,6 +92,11 @@ from app.modules.account_providers.onboarding import (
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
+    CursorAccountOnboardRequest,
+    CursorAccountOnboardResponse,
+    CursorAccountUsageView,
+    CursorPlanUsageView,
+    CursorSpendLimitUsageView,
     ProviderAccountActivationResponse,
     ProviderAccountDeleteResponse,
     ProviderAccountOnboardRequest,
@@ -322,6 +334,86 @@ async def set_provider_account_state(
         account=_view(context.repository, row),
         previous_state=outcome.current,
         changed=outcome.changed,
+    )
+
+
+_CURSOR_AUDIT_ACTION: Final[str] = "cursor_provider_account_onboarded"
+
+
+def _cursor_service(context: ProviderAccountsContext) -> CursorAccountOnboardingService:
+    """One request-scoped Cursor exchange-prove-persist workflow."""
+
+    return CursorAccountOnboardingService(context.service)
+
+
+def _usage_view(usage: CursorAccountUsageFacts) -> CursorAccountUsageView:
+    """Render the service's safe usage facts for the operator surface.
+
+    The service result already excludes upstream text and raw payload data,
+    so only the declared numeric/cycle/enabled fields are forwarded.
+    """
+
+    return CursorAccountUsageView(
+        billing_cycle_start_ms=usage.billing_cycle_start_ms,
+        billing_cycle_end_ms=usage.billing_cycle_end_ms,
+        enabled=usage.enabled,
+        plan_usage=CursorPlanUsageView(**asdict(usage.plan_usage)),
+        spend_limit_usage=(
+            None if usage.spend_limit_usage is None else CursorSpendLimitUsageView(**asdict(usage.spend_limit_usage))
+        ),
+    )
+
+
+@router.post("/cursor/onboard", response_model=CursorAccountOnboardResponse)
+async def onboard_cursor_account(
+    payload: CursorAccountOnboardRequest,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> CursorAccountOnboardResponse:
+    """Onboard one Cursor account from an operator user API key.
+
+    The service exchanges the API key exactly once, proves access through
+    the current-period usage endpoint, and persists the exchanged access
+    token without a refresh token under the operator-supplied account key.
+    A failed exchange or proof answers the safe upstream envelope with
+    nothing written and no audit event; the API key and tokens never enter
+    the response, the log, or the audit details.
+    """
+
+    try:
+        result = await _cursor_service(context).onboard_account(
+            api_key=payload.api_key,
+            account_key=payload.account_key,
+        )
+    except CursorClientError as exc:
+        # Fixed credential-safe message and allowlisted code from the client;
+        # no store write precedes a failed proof.
+        raise DashboardUpstreamError(exc.message, code=exc.code) from None
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    cursor_provider = ProviderKey.CURSOR.value
+    row = await context.repository.get(cursor_provider, payload.account_key)
+    if row is None:  # pragma: no cover - the onboarding commit precedes this read
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+    AuditService.log_async(
+        _CURSOR_AUDIT_ACTION,
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(cursor_provider, payload.account_key)),
+        details={
+            "provider": cursor_provider,
+            "account_key": payload.account_key,
+            "created": result.created,
+            "previous_state": None if result.previous_state is None else result.previous_state.value,
+        },
+    )
+    return CursorAccountOnboardResponse(
+        account=_view(context.repository, row),
+        created=result.created,
+        previous_state=result.previous_state,
+        usage=_usage_view(result.usage),
     )
 
 

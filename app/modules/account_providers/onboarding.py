@@ -102,12 +102,21 @@ class ProviderAccountImport:
     memory: their fields are excluded from `repr`, they are never logged,
     and they reach persistence only as repository arguments that the
     repository encrypts.
+
+    The refresh token follows the provider's typed credential profile: the
+    provider descriptor (`refresh_required`) decides whether an
+    absent refresh token is an incomplete import, so profile-optional
+    providers (Cursor, GitHub Copilot) import without one. Construction
+    alone already refuses a present-but-blank refresh token for every
+    provider -- no empty string ever reaches the store -- while the
+    absent-vs-required verdict is the onboarding service's, which resolves
+    the provider descriptor through the registry.
     """
 
     provider_key: str | ProviderKey
     account_key: str
     access_token: str = field(repr=False)
-    refresh_token: str = field(repr=False)
+    refresh_token: str | None = field(default=None, repr=False)
     id_token: str | None = field(default=None, repr=False)
     email: str | None = None
     display_name: str | None = None
@@ -120,7 +129,7 @@ class ProviderAccountImport:
             raise InvalidAccountIdentityError(_key_value(self.provider_key))
         if not self.access_token.strip():
             raise IncompleteProviderAccountCredentialsError(_key_value(self.provider_key), "access token")
-        if not self.refresh_token.strip():
+        if self.refresh_token is not None and not self.refresh_token.strip():
             raise IncompleteProviderAccountCredentialsError(_key_value(self.provider_key), "refresh token")
         if self.id_token is not None and not self.id_token.strip():
             raise IncompleteProviderAccountCredentialsError(_key_value(self.provider_key), "id token")
@@ -195,6 +204,8 @@ class ProviderAccountOnboardingService:
         """
 
         descriptor: ProviderDescriptor = self._registry.get(request.provider_key)
+        if descriptor.refresh_required and request.refresh_token is None:
+            raise IncompleteProviderAccountCredentialsError(descriptor.key.value, "refresh token")
         await self._reject_duplicate_identity(descriptor, request)
         existing = await self._repository.get(descriptor.key, request.account_key)
         previous_state = None if existing is None else self._repository.to_snapshot(existing).state

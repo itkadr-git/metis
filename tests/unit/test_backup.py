@@ -354,6 +354,46 @@ async def test_backup_round_trip_restores_provider_accounts(db_setup) -> None:
     assert decode_backup_document(raw).manifest.provider_account_count == 2
 
 
+async def test_backup_round_trip_restores_a_null_refresh_provider_account(db_setup) -> None:
+    del db_setup
+    encryptor = TokenEncryptor()
+    await _insert_provider_accounts(
+        # Profile-optional provider (cursor) stores a NULL refresh column.
+        _make_provider_account("cursor", "pa-opt", encryptor=encryptor, refresh_token_encrypted=None),
+        _make_provider_account("gemini", "pa-req", encryptor=encryptor),
+    )
+    before = await _provider_accounts_snapshot()
+    assert before[("cursor", "pa-opt")]["refresh_token_encrypted"] is None
+    assert before[("gemini", "pa-req")]["refresh_token_encrypted"] is not None
+
+    raw = await BackupService().create_backup()
+    await _wipe_restorable_state()
+
+    result = await BackupService().restore_backup(raw)
+
+    assert sorted(result.provider_accounts_created) == [("cursor", "pa-opt"), ("gemini", "pa-req")]
+    assert await _provider_accounts_snapshot() == before
+
+
+async def test_restore_accepts_a_hand_written_null_refresh_provider_row(db_setup) -> None:
+    del db_setup
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_accounts=[_make_provider_account("cursor", "pa-null", refresh_token_encrypted=None)],
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    wrapper = document["provider_accounts"][0]["refresh_token_encrypted"]
+    assert wrapper is None  # a NULL column encodes as JSON null, not a wrapper object
+
+    result = await BackupService().restore_backup(serialize_backup_document(document))
+
+    assert result.provider_accounts_created == [("cursor", "pa-null")]
+    row = (await _provider_accounts_snapshot())[("cursor", "pa-null")]
+    assert row["refresh_token_encrypted"] is None
+    assert row["access_token_encrypted"] is not None
+
+
 async def test_backup_payload_preserves_provider_ciphertext_without_plaintext(db_setup) -> None:
     del db_setup
     await _insert_provider_accounts(_make_provider_account())

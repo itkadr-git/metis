@@ -20,6 +20,7 @@ from alembic.script import ScriptDirectory
 from anyio import to_thread
 from sqlalchemy import event, text
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db.migrate import _build_alembic_config, run_upgrade
@@ -30,6 +31,7 @@ PARENT_REVISION = "20261219_000000_scale_api_key_credit_counters"
 PROVIDER_ACCOUNTS_REVISION = "20261220_050000_add_provider_accounts"
 PROVIDER_ACTIVATIONS_REVISION = "20261220_060000_add_provider_activations"
 CREDENTIAL_METADATA_REVISION = "20261220_070000_add_provider_account_credential_metadata"
+OPTIONAL_REFRESH_REVISION = "20261220_080000_optional_provider_account_refresh_token"
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 EXPECTED_COLUMNS = {
@@ -69,7 +71,7 @@ def _table_state(sync_conn: Any) -> dict[str, Any] | None:
 
 @pytest.mark.asyncio
 async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path):
-    assert CREDENTIAL_METADATA_REVISION in _script_heads()
+    assert OPTIONAL_REFRESH_REVISION in _script_heads()
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-accounts.sqlite'}"
 
     # Below the revision the table does not exist.
@@ -118,7 +120,7 @@ async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path)
     # Single-head sanity: upgrading to head from the parent must pass through
     # the provider-accounts revision without a multi-head failure.
     result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-    assert result.current_revision == CREDENTIAL_METADATA_REVISION
+    assert result.current_revision == OPTIONAL_REFRESH_REVISION
     engine = create_async_engine(db_url, future=True)
     try:
         async with engine.connect() as conn:
@@ -126,7 +128,7 @@ async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path)
         assert state == {"columns": EXPECTED_COLUMNS, "pk": ["provider_key", "account_key"]}
         async with engine.connect() as conn:
             revision_rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).fetchall()
-        assert {str(row[0]) for row in revision_rows} == {CREDENTIAL_METADATA_REVISION}
+        assert {str(row[0]) for row in revision_rows} == {OPTIONAL_REFRESH_REVISION}
     finally:
         await engine.dispose()
 
@@ -181,7 +183,7 @@ def _fk_enforcing_engine(db_url: str):
 
 @pytest.mark.asyncio
 async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_path: Path):
-    assert _script_heads() == {CREDENTIAL_METADATA_REVISION}
+    assert _script_heads() == {OPTIONAL_REFRESH_REVISION}
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-activations.sqlite'}"
 
     # Below the revision the table does not exist.
@@ -258,7 +260,7 @@ async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_
     # Single-head sanity: upgrading to head from the parent revision passes
     # through both provider revisions without a multi-head failure.
     result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-    assert result.current_revision == CREDENTIAL_METADATA_REVISION
+    assert result.current_revision == OPTIONAL_REFRESH_REVISION
     engine = _fk_enforcing_engine(db_url)
     try:
         async with engine.connect() as conn:
@@ -266,7 +268,7 @@ async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_
         assert state is not None and state["pk"] == ["provider_key", "account_key", "program"]
         async with engine.connect() as conn:
             revision_rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).fetchall()
-        assert {str(row[0]) for row in revision_rows} == {CREDENTIAL_METADATA_REVISION}
+        assert {str(row[0]) for row in revision_rows} == {OPTIONAL_REFRESH_REVISION}
     finally:
         await engine.dispose()
 
@@ -312,5 +314,97 @@ async def test_credential_metadata_migration_preserves_existing_accounts(tmp_pat
             count = (await conn.execute(text("SELECT COUNT(*) FROM provider_accounts"))).scalar_one()
         assert not {"access_expires_at", "provider_project_id"} & columns
         assert count == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_optional_refresh_token_migration_preserves_rows_and_round_trips(tmp_path: Path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-optional-refresh.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, CREDENTIAL_METADATA_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts "
+                    "(provider_key, account_key, state, access_token_encrypted, refresh_token_encrypted, last_refresh) "
+                    "VALUES ('gemini', 'legacy-row', 'active', :access, :refresh, '2026-12-20 00:00:00')"
+                ),
+                {"access": b"cipher-a", "refresh": b"cipher-r"},
+            )
+        await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]: column
+                for column in await conn.run_sync(lambda sync: sa_inspect(sync).get_columns(TABLE_NAME))
+            }
+        assert columns["refresh_token_encrypted"]["nullable"] is True
+
+        # A profile-optional row stores a NULL refresh at head; the legacy
+        # row's ciphertext is untouched by the upgrade.
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts "
+                    "(provider_key, account_key, state, access_token_encrypted, refresh_token_encrypted, last_refresh) "
+                    "VALUES ('cursor', 'optional-row', 'active', :access, NULL, '2026-12-20 00:00:00')"
+                ),
+                {"access": b"cipher-c"},
+            )
+            rows = (
+                await conn.execute(text("SELECT account_key, refresh_token_encrypted FROM provider_accounts"))
+            ).fetchall()
+        assert sorted(rows) == [("legacy-row", b"cipher-r"), ("optional-row", None)]
+    finally:
+        await engine.dispose()
+
+    # The downgrade refuses the move while a NULL-refresh row exists: the
+    # database enforces NOT NULL instead of the migration deleting or
+    # inventing credential values. A failed SQLite batch recreate leaves its
+    # temp table behind, so the recovery below drops it before retrying --
+    # the documented manual step for an interrupted batch migration.
+    with pytest.raises(IntegrityError):
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), CREDENTIAL_METADATA_REVISION))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP TABLE IF EXISTS _alembic_tmp_provider_accounts"))
+    finally:
+        await engine.dispose()
+
+    # Giving the optional row a refresh value lets the downgrade land and
+    # restore NOT NULL without touching the legacy ciphertext.
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE provider_accounts SET refresh_token_encrypted = :refresh WHERE account_key = 'optional-row'"
+                ),
+                {"refresh": b"cipher-o"},
+            )
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), CREDENTIAL_METADATA_REVISION))
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]: column
+                for column in await conn.run_sync(lambda sync: sa_inspect(sync).get_columns(TABLE_NAME))
+            }
+            rows = (
+                await conn.execute(text("SELECT account_key, refresh_token_encrypted FROM provider_accounts"))
+            ).fetchall()
+        assert columns["refresh_token_encrypted"]["nullable"] is False
+        assert sorted(rows) == [("legacy-row", b"cipher-r"), ("optional-row", b"cipher-o")]
+    finally:
+        await engine.dispose()
+
+    # The revision stays the single head and re-upgrades cleanly.
+    result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+    assert result.current_revision == OPTIONAL_REFRESH_REVISION
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.connect() as conn:
+            revision_rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).fetchall()
+        assert {str(row[0]) for row in revision_rows} == {OPTIONAL_REFRESH_REVISION}
     finally:
         await engine.dispose()

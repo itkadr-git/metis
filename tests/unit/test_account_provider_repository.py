@@ -20,6 +20,7 @@ from app.db.models import Base, ProviderAccount
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import (
     ANTIGRAVITY_PROVIDER,
+    CURSOR_PROVIDER,
     GEMINI_PROVIDER,
     OPENAI_CODEX_PROVIDER,
     ProviderDescriptor,
@@ -288,6 +289,74 @@ async def test_stored_token_blobs_never_contain_plaintext(
         assert isinstance(blob, bytes) and blob.startswith(b"gAAAA")  # Fernet ciphertext
         assert plaintext.encode() not in blob
         assert plaintext not in str(row.email)
+
+
+@pytest.mark.asyncio
+async def test_optional_refresh_profile_stores_a_null_refresh_column(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        row = await repo.upsert(
+            _snapshot(CURSOR_PROVIDER, "cursor-acct-1"),
+            access_token="access-plain",
+        )
+
+        assert row.refresh_token_encrypted is None
+        assert row.access_token_encrypted.startswith(b"gAAAA")
+        assert repo.decrypt_credentials(row) == ProviderAccountCredentials(
+            access_token="access-plain",
+            refresh_token=None,
+            id_token=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_optional_refresh_null_is_replaced_by_a_later_upsert(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        await repo.upsert(
+            _snapshot(CURSOR_PROVIDER, "cursor-acct-1"),
+            access_token="access-old",
+        )
+        replaced = await repo.upsert(
+            _snapshot(CURSOR_PROVIDER, "cursor-acct-1"),
+            access_token="access-new",
+            refresh_token="refresh-new",
+        )
+
+        assert repo.decrypt_credentials(replaced) == ProviderAccountCredentials(
+            access_token="access-new",
+            refresh_token="refresh-new",
+            id_token=None,
+        )
+        # The reverse rotation also replaces in place: a refresh value never
+        # survives as a leftover when the fresh import omits one.
+        cleared = await repo.upsert(
+            _snapshot(CURSOR_PROVIDER, "cursor-acct-1"),
+            access_token="access-newest",
+        )
+        assert cleared.refresh_token_encrypted is None
+        assert repo.decrypt_credentials(cleared).access_token == "access-newest"
+
+
+@pytest.mark.asyncio
+async def test_required_refresh_profile_refuses_an_omitted_refresh_token(
+    session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor
+) -> None:
+    async with session_factory() as session:
+        repo = _repository(session, encryptor)
+        with pytest.raises(AccountProviderError) as error:
+            await repo.upsert(
+                _snapshot(GEMINI_PROVIDER, "acct-google-1"),
+                access_token="access-plain",
+            )
+
+        assert "refresh token" in str(error.value)
+        assert "access-plain" not in str(error.value)
+        assert (await repo.list()) == []
 
 
 @pytest.mark.asyncio

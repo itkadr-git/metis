@@ -274,6 +274,7 @@ async def test_complete_with_both_factors_activates_exactly_once(async_client: A
     assert account.state == "active"
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(account.access_token_encrypted) == ACCESS_TOKEN
+    assert account.refresh_token_encrypted is not None
     assert encryptor.decrypt(account.refresh_token_encrypted) == REFRESH_TOKEN
 
     assert len(install_probe.calls) == 1

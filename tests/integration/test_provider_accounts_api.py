@@ -220,6 +220,7 @@ async def test_onboard_reimport_updates_one_record_in_place(async_client: AsyncC
     row = rows[0]
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(row.access_token_encrypted) == ROTATED_ACCESS_TOKEN
+    assert row.refresh_token_encrypted is not None
     assert encryptor.decrypt(row.refresh_token_encrypted) == ROTATED_REFRESH_TOKEN
     assert row.id_token_encrypted is None
     assert ROTATED_ACCESS_TOKEN.encode() not in row.access_token_encrypted
@@ -514,6 +515,7 @@ async def test_state_transition_round_trip_pause_and_resume(async_client: AsyncC
     encryptor = TokenEncryptor()
     assert rows[0].state == "active"
     assert encryptor.decrypt(rows[0].access_token_encrypted) == ACCESS_TOKEN
+    assert rows[0].refresh_token_encrypted is not None
     assert encryptor.decrypt(rows[0].refresh_token_encrypted) == REFRESH_TOKEN
 
 
@@ -678,6 +680,7 @@ async def test_state_transitions_never_carry_token_material(async_client: AsyncC
         assert row.state == "banned"
         encryptor = TokenEncryptor()
         assert encryptor.decrypt(row.access_token_encrypted) == ACCESS_TOKEN
+        assert row.refresh_token_encrypted is not None
         assert encryptor.decrypt(row.refresh_token_encrypted) == REFRESH_TOKEN
         for column in (row.access_token_encrypted, row.refresh_token_encrypted, row.id_token_encrypted):
             if column is None:
@@ -704,3 +707,77 @@ async def test_state_transitions_never_carry_token_material(async_client: AsyncC
     for ciphertext in ciphertext_strings:
         assert ciphertext not in rendered
         assert ciphertext not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_onboard_without_refresh_token_lands_null_refresh_for_profile_optional(async_client: AsyncClient):
+    created = await async_client.post(
+        ONBOARD_URL,
+        json=_onboard_payload(
+            provider="cursor",
+            accountKey="cursor-acct-1",
+            identitySubject="cursor-sub-1",
+            email=None,
+            displayName=None,
+            idToken=None,
+            refreshToken=None,
+        ),
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()
+    assert body["created"] is True
+    account = body["account"]
+    assert account["provider"] == "cursor"
+    assert account["state"] == "active"
+    # The response schema is unchanged: identity, metadata, lifecycle and
+    # timestamps only, no credential field.
+    assert set(account) == {
+        "provider",
+        "accountKey",
+        "state",
+        "email",
+        "displayName",
+        "identitySubject",
+        "lastRefresh",
+        "createdAt",
+        "updatedAt",
+    }
+
+    rows = await _stored_rows()
+    assert len(rows) == 1
+    assert rows[0].refresh_token_encrypted is None
+    encryptor = TokenEncryptor()
+    assert encryptor.decrypt(rows[0].access_token_encrypted) == ACCESS_TOKEN
+    assert ACCESS_TOKEN not in created.text
+
+
+@pytest.mark.asyncio
+async def test_onboard_without_refresh_token_is_refused_for_profile_required(async_client: AsyncClient):
+    refused = await async_client.post(
+        ONBOARD_URL,
+        json=_onboard_payload(refreshToken=None),
+    )
+    assert refused.status_code == 400, refused.text
+    body = refused.json()
+    error = body.get("error", body)
+    assert error["code"] == "incomplete_provider_account_credentials"
+    assert REFRESH_TOKEN not in refused.text
+    assert await _stored_rows() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["gemini", "cursor"])
+async def test_onboard_blank_refresh_token_is_refused_for_every_profile(async_client: AsyncClient, provider: str):
+    refused = await async_client.post(
+        ONBOARD_URL,
+        json=_onboard_payload(
+            provider=provider,
+            accountKey=f"{provider}-acct-blank",
+            refreshToken="   ",
+        ),
+    )
+    assert refused.status_code == 400, refused.text
+    body = refused.json()
+    error = body.get("error", body)
+    assert error["code"] == "incomplete_provider_account_credentials"
+    assert await _stored_rows() == []

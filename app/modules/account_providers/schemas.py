@@ -50,13 +50,17 @@ class ProviderAccountOnboardRequest(DashboardModel):
 
     The token fields exist only to hand the credential values to the
     onboarding service, which encrypts them at the repository write path;
-    they are never logged, echoed, or carried by any response.
+    they are never logged, echoed, or carried by any response. The refresh
+    token is optional in the body: the onboarding service applies the
+    provider's typed credential profile, refusing an absent value exactly
+    on a profile-required provider and refusing a present-but-blank value
+    for every provider.
     """
 
     provider: str = Field(min_length=1, max_length=64)
     account_key: str = Field(min_length=1, max_length=512)
     access_token: str = Field(min_length=1, max_length=_TOKEN_FIELD_MAX_LENGTH)
-    refresh_token: str = Field(min_length=1, max_length=_TOKEN_FIELD_MAX_LENGTH)
+    refresh_token: str | None = Field(default=None, max_length=_TOKEN_FIELD_MAX_LENGTH)
     id_token: str | None = Field(default=None, max_length=_TOKEN_FIELD_MAX_LENGTH)
     email: str | None = Field(default=None, max_length=320)
     display_name: str | None = Field(default=None, max_length=256)
@@ -215,3 +219,77 @@ class ProviderAccountActivationResponse(DashboardModel):
     changed: bool
     denial_reason: str | None = None
     catalog_model_count: int = 0
+
+
+class CursorPlanUsageView(DashboardModel):
+    """Safe public plan-usage facts of one Cursor account (amounts in cents).
+
+    Carries declared numeric fields only; upstream text and any raw payload
+    have no field on this model and cannot enter a response.
+    """
+
+    total_spend_cents: int | None = None
+    included_spend_cents: int | None = None
+    bonus_spend_cents: int | None = None
+    remaining_cents: int | None = None
+    limit_cents: int | None = None
+    auto_percent_used: float | None = None
+    api_percent_used: float | None = None
+    total_percent_used: float | None = None
+
+
+class CursorSpendLimitUsageView(DashboardModel):
+    """Safe public spend-limit facts of one Cursor account (amounts in cents)."""
+
+    total_spend_cents: int | None = None
+    pooled_limit_cents: int | None = None
+    pooled_used_cents: int | None = None
+    pooled_remaining_cents: int | None = None
+    individual_limit_cents: int | None = None
+    individual_used_cents: int | None = None
+    individual_remaining_cents: int | None = None
+
+
+class CursorAccountUsageView(DashboardModel):
+    """Safe public usage proof fetched during one Cursor onboarding.
+
+    Billing-cycle bounds are the upstream unix milliseconds; plan and
+    spend-limit facts are the declared numeric blocks only.
+    """
+
+    billing_cycle_start_ms: int | None = None
+    billing_cycle_end_ms: int | None = None
+    enabled: bool | None = None
+    plan_usage: CursorPlanUsageView
+    spend_limit_usage: CursorSpendLimitUsageView | None = None
+
+
+class CursorAccountOnboardRequest(DashboardModel):
+    """One operator Cursor onboarding request.
+
+    The operator supplies the Cursor user API key and a stable, operator-
+    chosen opaque account key; no request field names an identity subject.
+    The API key exists only to be handed to the exchange client; it is never
+    logged, echoed, or carried by any response or audit detail.
+    """
+
+    api_key: str = Field(min_length=1, max_length=_TOKEN_FIELD_MAX_LENGTH)
+    account_key: str = Field(min_length=1, max_length=512)
+
+    @field_validator("api_key", "account_key")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("value must not be blank")
+        return value
+
+
+class CursorAccountOnboardResponse(DashboardModel):
+    """Outcome of one Cursor onboarding: the stored view, lifecycle facts,
+    and the safe usage proof. Deliberately has no API-key or token field, and
+    no raw upstream payload field."""
+
+    account: ProviderAccountView
+    created: bool
+    previous_state: ProviderAccountState | None = None
+    usage: CursorAccountUsageView

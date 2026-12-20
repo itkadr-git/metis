@@ -83,6 +83,29 @@ def test_every_declared_provider_serves_requests() -> None:
         assert ProviderCapability.REQUEST_SERVING in descriptor.capabilities
 
 
+def test_descriptors_declare_the_refresh_credential_profile() -> None:
+    optional = {descriptor.key for descriptor in DECLARED_PROVIDERS if not descriptor.refresh_required}
+    required = {descriptor.key for descriptor in DECLARED_PROVIDERS if descriptor.refresh_required}
+
+    assert optional == {ProviderKey.CURSOR, ProviderKey.GITHUB_COPILOT}
+    assert required == {
+        ProviderKey.OPENAI_CODEX,
+        ProviderKey.GEMINI,
+        ProviderKey.ANTIGRAVITY,
+        ProviderKey.GROK,
+    }
+
+
+def test_refresh_profile_defaults_to_required_and_is_immutable() -> None:
+    fields = {field.name: field for field in dataclasses.fields(ProviderDescriptor)}
+
+    assert fields["refresh_required"].default is True
+    assert ProviderDescriptor.__dataclass_params__.frozen is True
+    cursor = cast("Any", DEFAULT_REGISTRY.get(ProviderKey.CURSOR))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        cursor.refresh_required = True
+
+
 def test_registry_lookup_accepts_string_keys() -> None:
     assert DEFAULT_REGISTRY.get("gemini").key is ProviderKey.GEMINI
     assert DEFAULT_REGISTRY.find("no-such-provider") is None
