@@ -277,6 +277,8 @@ Provider account rows SHALL offer active→pause and paused/reauth→resume acti
 - **WHEN** the principal lacks write access or the row is banned/retired
 - **THEN** no lifecycle mutation can be started from that row
 
+## ADDED Requirements
+
 ### Requirement: Activation state is readable without credentials
 
 `GET /api/provider-accounts/activations` SHALL return activation identity,
@@ -293,3 +295,17 @@ or provider response contents.
 
 - **WHEN** the filter names an unregistered provider
 - **THEN** the route returns the safe unknown-provider error
+
+### Requirement: Antigravity rows render independent activation states
+
+Antigravity account rows SHALL group activation records by provider/account key and show account-activation and promo states independently of lifecycle. Other providers SHALL NOT show these badges. Loading or activation-query failure SHALL preserve the account list and show a separate non-secret indicator. Shared provider-account invalidation SHALL refresh activations after mutations.
+
+#### Scenario: Independent badges on one row
+
+- **WHEN** account activation is activated and promo is pending
+- **THEN** the row shows both states next to, but distinct from, its lifecycle state
+
+#### Scenario: Activation query failure preserves the list
+
+- **WHEN** the activation request fails while accounts are available
+- **THEN** rows stay visible and a separate safe warning appears

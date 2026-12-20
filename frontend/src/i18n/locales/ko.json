@@ -2239,5 +2239,14 @@
   "providerAccounts.toasts.deleteFailed": "공급자 계정을 삭제하지 못했습니다",
   "providerAccounts.toasts.stateChanged": "공급자 계정 상태가 업데이트되었습니다",
   "providerAccounts.toasts.stateUnchanged": "공급자 계정이 이미 이 상태입니다",
-  "providerAccounts.toasts.stateFailed": "공급자 계정 상태를 업데이트하지 못했습니다"
+  "providerAccounts.toasts.stateFailed": "공급자 계정 상태를 업데이트하지 못했습니다",
+  "providerAccounts.activations.program.antigravity_account_activation": "계정 활성화",
+  "providerAccounts.activations.program.antigravity_promo": "프로모",
+  "providerAccounts.activations.state.not_activated": "미활성화",
+  "providerAccounts.activations.state.pending": "대기 중",
+  "providerAccounts.activations.state.activated": "활성화됨",
+  "providerAccounts.activations.state.failed": "실패",
+  "providerAccounts.activations.state.revoked": "취소됨",
+  "providerAccounts.activations.loading": "Antigravity 활성화 상태를 확인하는 중...",
+  "providerAccounts.activations.error": "현재 Antigravity 활성화 상태를 사용할 수 없습니다. 계정 목록에는 영향이 없습니다."
 }

@@ -2239,5 +2239,14 @@
   "providerAccounts.toasts.deleteFailed": "无法删除服务商账号",
   "providerAccounts.toasts.stateChanged": "服务商账号状态已更新",
   "providerAccounts.toasts.stateUnchanged": "服务商账号已处于该状态",
-  "providerAccounts.toasts.stateFailed": "更新服务商账号状态失败"
+  "providerAccounts.toasts.stateFailed": "更新服务商账号状态失败",
+  "providerAccounts.activations.program.antigravity_account_activation": "账号激活",
+  "providerAccounts.activations.program.antigravity_promo": "促销活动",
+  "providerAccounts.activations.state.not_activated": "未激活",
+  "providerAccounts.activations.state.pending": "等待中",
+  "providerAccounts.activations.state.activated": "已激活",
+  "providerAccounts.activations.state.failed": "失败",
+  "providerAccounts.activations.state.revoked": "已撤销",
+  "providerAccounts.activations.loading": "正在检查 Antigravity 激活状态...",
+  "providerAccounts.activations.error": "暂时无法获取 Antigravity 激活状态。账号列表不受影响。"
 }

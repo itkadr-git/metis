@@ -28,9 +28,16 @@ import { usePermission } from "@/features/auth/hooks/use-auth";
 import {
   useProviderAccountMutations,
   useProviderAccounts,
+  useProviderActivations,
 } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import {
+  activationGroupKey,
+  groupActivationsByAccount,
+  type AccountActivationStates,
+} from "@/features/provider-accounts/activations";
+import {
   PROVIDER_ACCOUNT_PROVIDERS,
+  PROVIDER_ACTIVATION_PROGRAMS,
   type ProviderAccount,
   type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -57,6 +64,12 @@ const LIFECYCLE_ACTIONS: Partial<
   reauth_required: { target: "active", labelKey: "providerAccounts.actions.resume", Icon: Play },
 };
 
+/**
+ * Antigravity-only activation axis: badges for its two programs render on
+ * Antigravity rows alone; every other provider surfaces none of them.
+ */
+const ANTIGRAVITY_PROVIDER_KEY = "antigravity";
+
 function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t"]): string {
   const option = PROVIDER_ACCOUNT_PROVIDERS.find((item) => item.value === provider);
   return option ? t(option.labelKey) : provider;
@@ -64,6 +77,7 @@ function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t
 
 function ProviderAccountRow({
   account,
+  activations,
   canWrite,
   deleteBusy,
   stateBusy,
@@ -71,6 +85,7 @@ function ProviderAccountRow({
   onSetState,
 }: {
   account: ProviderAccount;
+  activations: AccountActivationStates | null;
   canWrite: boolean;
   deleteBusy: boolean;
   stateBusy: boolean;
@@ -98,6 +113,33 @@ function ProviderAccountRow({
           >
             {t("providerAccounts.reauthHint")}
           </p>
+        ) : null}
+        {account.provider === ANTIGRAVITY_PROVIDER_KEY && activations ? (
+          <div data-testid="provider-account-activations" className="mt-1 flex flex-wrap gap-1">
+            {PROVIDER_ACTIVATION_PROGRAMS.map((program) => {
+              const activation = activations[program];
+              if (!activation) {
+                return null;
+              }
+              const programLabel = t(`providerAccounts.activations.program.${program}`, {
+                defaultValue: program,
+              });
+              return (
+                <Badge
+                  key={program}
+                  variant="outline"
+                  data-testid={`provider-account-activation-${program}`}
+                  title={programLabel}
+                >
+                  {programLabel}
+                  {": "}
+                  {t(`providerAccounts.activations.state.${activation.state}`, {
+                    defaultValue: activation.state,
+                  })}
+                </Badge>
+              );
+            })}
+          </div>
         ) : null}
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
@@ -149,7 +191,16 @@ export function ProviderAccountsSection() {
   const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
   const grokDevice = useGrokDeviceAuth({ onSuccess: () => closeGrokDeviceDialog(false) });
   const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
+  const activationsQuery = useProviderActivations(canRead);
   const accounts = useMemo(() => query.data ?? [], [query.data]);
+  const activationGroups = useMemo(
+    () => groupActivationsByAccount(activationsQuery.data ?? []),
+    [activationsQuery.data],
+  );
+  const hasAntigravityRows = useMemo(
+    () => accounts.some((account) => account.provider === ANTIGRAVITY_PROVIDER_KEY),
+    [accounts],
+  );
   const error =
     getErrorMessageOrNull(query.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
@@ -226,6 +277,23 @@ export function ProviderAccountsSection() {
 
       {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
 
+      {hasAntigravityRows && activationsQuery.isPending ? (
+        <div
+          data-testid="provider-accounts-activations-loading"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <Skeleton className="h-3.5 w-3.5 rounded-full" />
+          {t("providerAccounts.activations.loading")}
+        </div>
+      ) : null}
+      {hasAntigravityRows && getErrorMessageOrNull(activationsQuery.error) ? (
+        <AlertMessage variant="warning">
+          <span data-testid="provider-accounts-activations-error">
+            {t("providerAccounts.activations.error")}
+          </span>
+        </AlertMessage>
+      ) : null}
+
       {query.isPending ? (
         <div data-testid="provider-accounts-loading" className="space-y-2">
           <Skeleton className="h-8 w-full" />
@@ -259,6 +327,13 @@ export function ProviderAccountsSection() {
                 <ProviderAccountRow
                   key={`${account.provider}:${account.accountKey}`}
                   account={account}
+                  activations={
+                    account.provider === ANTIGRAVITY_PROVIDER_KEY
+                      ? (activationGroups.get(
+                          activationGroupKey(account.provider, account.accountKey),
+                        ) ?? null)
+                      : null
+                  }
                   canWrite={canWrite}
                   deleteBusy={deleteMutation.isPending}
                   stateBusy={pendingStateKey === `${account.provider}:${account.accountKey}`}

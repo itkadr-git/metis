@@ -8,6 +8,7 @@ import {
   ProviderAccountOnboardRequestSchema,
   ProviderAccountOnboardResponseSchema,
   ProviderAccountsResponseSchema,
+  ProviderActivationsResponseSchema,
   ProviderAccountStateRequestSchema,
   ProviderAccountStateResponseSchema,
 } from "@/features/provider-accounts/schemas";
@@ -21,6 +22,10 @@ const PROVIDER_ACCOUNTS_BASE_PATH = "/api/provider-accounts";
 export function listProviderAccounts(provider?: string) {
   const suffix = provider ? `?provider=${encodeURIComponent(provider)}` : "";
   return get(`${PROVIDER_ACCOUNTS_BASE_PATH}${suffix}`, ProviderAccountsResponseSchema);
+}
+
+export function listProviderActivations() {
+  return get(`${PROVIDER_ACCOUNTS_BASE_PATH}/activations`, ProviderActivationsResponseSchema);
 }
 
 export function onboardProviderAccount(payload: ProviderAccountOnboardRequest) {

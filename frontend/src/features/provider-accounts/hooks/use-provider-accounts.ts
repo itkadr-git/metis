@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   deleteProviderAccount,
   listProviderAccounts,
+  listProviderActivations,
   onboardProviderAccount,
   setProviderAccountState,
 } from "@/features/provider-accounts/api";
@@ -23,6 +24,21 @@ export function useProviderAccounts(provider: string | null, enabled: boolean) {
     queryFn: () => listProviderAccounts(provider ?? undefined),
     enabled,
     select: (data) => data.accounts,
+  });
+}
+
+/**
+ * Read-only activation axis (`antigravity_account_activation`, `antigravity_promo`),
+ * one flat list grouped by (provider, accountKey) at render time. The query key
+ * sits under the shared `provider-accounts` prefix, so every lifecycle
+ * invalidation - including the post-mutation ones below - refreshes it too.
+ */
+export function useProviderActivations(enabled: boolean) {
+  return useQuery({
+    queryKey: ["provider-accounts", "activations"],
+    queryFn: () => listProviderActivations(),
+    enabled,
+    select: (data) => data.activations,
   });
 }
 

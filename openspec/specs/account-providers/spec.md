@@ -816,7 +816,20 @@ or provider response contents.
 
 - **WHEN** the filter names an unregistered provider
 - **THEN** the route returns the safe unknown-provider error
-### Requirement: Optional credential metadata stays serving-scoped
+
+### Requirement: Antigravity rows render independent activation states
+
+Antigravity account rows SHALL group activation records by provider/account key and show account-activation and promo states independently of lifecycle. Other providers SHALL NOT show these badges. Loading or activation-query failure SHALL preserve the account list and show a separate non-secret indicator. Shared provider-account invalidation SHALL refresh activations after mutations.
+
+#### Scenario: Independent badges on one row
+
+- **WHEN** account activation is activated and promo is pending
+- **THEN** the row shows both states next to, but distinct from, its lifecycle state
+
+#### Scenario: Activation query failure preserves the list
+
+- **WHEN** the activation request fails while accounts are available
+- **THEN** rows stay visible and a separate safe warning appears### Requirement: Optional credential metadata stays serving-scoped
 
 A provider account MAY store access expiry and a provider project id as non-secret serving metadata. A replacing import SHALL write or clear both values. The selected lease SHALL carry them without rendering them; the project id SHALL NOT appear on dashboard/API views. Backup version 1 SHALL preserve them while accepting historical rows without either field.
 

@@ -2322,5 +2322,14 @@
   "providerAccounts.toasts.deleteFailed": "Failed to delete provider account",
   "providerAccounts.toasts.stateChanged": "Provider account state updated",
   "providerAccounts.toasts.stateUnchanged": "Provider account already holds this state",
-  "providerAccounts.toasts.stateFailed": "Failed to update provider account state"
+  "providerAccounts.toasts.stateFailed": "Failed to update provider account state",
+  "providerAccounts.activations.program.antigravity_account_activation": "Account activation",
+  "providerAccounts.activations.program.antigravity_promo": "Promo",
+  "providerAccounts.activations.state.not_activated": "Not activated",
+  "providerAccounts.activations.state.pending": "Pending",
+  "providerAccounts.activations.state.activated": "Activated",
+  "providerAccounts.activations.state.failed": "Failed",
+  "providerAccounts.activations.state.revoked": "Revoked",
+  "providerAccounts.activations.loading": "Checking Antigravity activation states...",
+  "providerAccounts.activations.error": "Antigravity activation states are unavailable right now. The account list is unaffected."
 }

@@ -72,6 +72,41 @@ export const ProviderAccountStateResponseSchema = z.object({
 });
 export type ProviderAccountStateResponse = z.infer<typeof ProviderAccountStateResponseSchema>;
 
+/**
+ * Independent activation axis: one record per (provider, account, program).
+ * Activation states never feed back into the lifecycle state above.
+ */
+export const PROVIDER_ACTIVATION_STATES = [
+  "not_activated",
+  "pending",
+  "activated",
+  "failed",
+  "revoked",
+] as const;
+export type ProviderActivationState = (typeof PROVIDER_ACTIVATION_STATES)[number];
+
+/** Programs the backend tracks per account; Antigravity-only today. */
+export const PROVIDER_ACTIVATION_PROGRAMS = [
+  "antigravity_account_activation",
+  "antigravity_promo",
+] as const;
+export type ProviderActivationProgram = (typeof PROVIDER_ACTIVATION_PROGRAMS)[number];
+
+export const ProviderActivationSchema = z.object({
+  provider: z.string(),
+  accountKey: z.string(),
+  program: z.enum(PROVIDER_ACTIVATION_PROGRAMS).or(z.string()),
+  state: z.enum(PROVIDER_ACTIVATION_STATES).or(z.string()),
+  createdAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type ProviderActivation = z.infer<typeof ProviderActivationSchema>;
+
+export const ProviderActivationsResponseSchema = z.object({
+  activations: z.array(ProviderActivationSchema),
+});
+export type ProviderActivationsResponse = z.infer<typeof ProviderActivationsResponseSchema>;
+
 export const GROK_DEVICE_FLOW_STATUSES = [
   "pending",
   "success",

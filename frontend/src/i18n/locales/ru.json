@@ -1629,5 +1629,14 @@
   "providerAccounts.toasts.deleteFailed": "Не удалось удалить аккаунт провайдера",
   "providerAccounts.toasts.stateChanged": "Состояние аккаунта провайдера обновлено",
   "providerAccounts.toasts.stateUnchanged": "Аккаунт провайдера уже в этом состоянии",
-  "providerAccounts.toasts.stateFailed": "Не удалось обновить состояние аккаунта провайдера"
+  "providerAccounts.toasts.stateFailed": "Не удалось обновить состояние аккаунта провайдера",
+  "providerAccounts.activations.program.antigravity_account_activation": "Активация аккаунта",
+  "providerAccounts.activations.program.antigravity_promo": "Промо",
+  "providerAccounts.activations.state.not_activated": "Не активировано",
+  "providerAccounts.activations.state.pending": "Ожидает",
+  "providerAccounts.activations.state.activated": "Активировано",
+  "providerAccounts.activations.state.failed": "Ошибка",
+  "providerAccounts.activations.state.revoked": "Отозвано",
+  "providerAccounts.activations.loading": "Проверяем состояния активаций Antigravity...",
+  "providerAccounts.activations.error": "Состояния активаций Antigravity сейчас недоступны. Список аккаунтов не затронут."
 }

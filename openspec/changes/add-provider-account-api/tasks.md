@@ -71,3 +71,5 @@
       five locales and focused component tests.
 - [x] Add a credential-free activation list route with provider/account filters
       and route-level independence coverage.
+- [x] Render grouped Antigravity account/promo badges with loading, safe error,
+      non-Antigravity isolation and mutation-refresh tests.

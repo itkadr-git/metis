@@ -2239,5 +2239,14 @@
   "providerAccounts.toasts.deleteFailed": "プロバイダーアカウントを削除できませんでした",
   "providerAccounts.toasts.stateChanged": "プロバイダーアカウントの状態を更新しました",
   "providerAccounts.toasts.stateUnchanged": "プロバイダーアカウントはすでにこの状態です",
-  "providerAccounts.toasts.stateFailed": "プロバイダーアカウントの状態を更新できませんでした"
+  "providerAccounts.toasts.stateFailed": "プロバイダーアカウントの状態を更新できませんでした",
+  "providerAccounts.activations.program.antigravity_account_activation": "アカウント有効化",
+  "providerAccounts.activations.program.antigravity_promo": "プロモ",
+  "providerAccounts.activations.state.not_activated": "未有効化",
+  "providerAccounts.activations.state.pending": "保留中",
+  "providerAccounts.activations.state.activated": "有効化済み",
+  "providerAccounts.activations.state.failed": "失敗",
+  "providerAccounts.activations.state.revoked": "取り消し済み",
+  "providerAccounts.activations.loading": "Antigravityのアクティベーション状態を確認中...",
+  "providerAccounts.activations.error": "現在Antigravityのアクティベーション状態を取得できません。アカウント一覧には影響ありません。"
 }
