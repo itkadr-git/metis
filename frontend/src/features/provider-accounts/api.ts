@@ -1,6 +1,8 @@
 import { del, get, post } from "@/lib/api-client";
 
 import {
+  CursorAccountOnboardRequestSchema,
+  CursorAccountOnboardResponseSchema,
   GrokDevicePollRequestSchema,
   GrokDeviceStartResponseSchema,
   GrokDeviceStatusResponseSchema,
@@ -16,6 +18,7 @@ import {
   ProviderAccountStateResponseSchema,
 } from "@/features/provider-accounts/schemas";
 import type {
+  CursorAccountOnboardRequest,
   ProviderAccountOnboardRequest,
   ProviderAccountPromoCompleteRequest,
   ProviderAccountState,
@@ -35,6 +38,13 @@ export function listProviderActivations() {
 export function onboardProviderAccount(payload: ProviderAccountOnboardRequest) {
   return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/onboard`, ProviderAccountOnboardResponseSchema, {
     body: ProviderAccountOnboardRequestSchema.parse(payload),
+  });
+}
+
+/** Exchanges the operator's Cursor user API key once through the dedicated onboarding route. */
+export function onboardCursorAccount(payload: CursorAccountOnboardRequest) {
+  return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/cursor/onboard`, CursorAccountOnboardResponseSchema, {
+    body: CursorAccountOnboardRequestSchema.parse(payload),
   });
 }
 

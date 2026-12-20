@@ -32,11 +32,19 @@ account through the existing encrypted onboarding path.
   stored account view, lifecycle facts, and the safe usage view; one
   `cursor_provider_account_onboarded` audit event per completed onboarding
   with identity/lifecycle details only.
+- **Dashboard add-form Cursor path**: the existing provider account add
+  dialog narrows to the account key plus a write-only Cursor user API key
+  when Cursor is selected, submits those two fields only to the Cursor
+  onboarding route, clears the API key after success and on close, and
+  renders the response's safe usage summary (cycle bounds, included and
+  remaining amounts, total percent, enabled flag) without upstream text.
+  Other providers keep the generic token form and the generic onboarding
+  route unchanged, behind the same write gate, with all five locales
+  translated.
 
 Not in this change: Cursor request serving (deliberately unimplemented:
 upstream account limits are a documented risk), token refresh scheduling,
-routing or account selection, and any frontend -- these endpoints are the
-contract.
+and routing or account selection.
 
 Depends on: `add-optional-refresh-credential-profile` (the descriptor's
 optional refresh profile and the NULL-refresh store column). If that
@@ -62,5 +70,9 @@ independent and canonical main syncs both later.
 - Tests: unit coverage of the service (exchange-once, proof gate, refresh
   profile, safe projection, failure atomicity) and route-level coverage of
   the HTTP surface (envelopes, permissions, leakage assertions).
-- OpenSpec: this change folder; canonical `account-providers` spec synced
-  at archive time.
+- Dashboard UI: `frontend/src/features/provider-accounts/` -- onboard dialog
+  (Cursor branch, safe usage summary), api/schema additions for the Cursor
+  route, the onboard mutation, section wiring, five locale files, and
+  focused dialog-path tests (`provider-accounts-cursor-onboard.test.tsx`).
+- OpenSpec: this change folder (including the dashboard UI delta); canonical
+  `account-providers` spec UI behavior updated alongside.

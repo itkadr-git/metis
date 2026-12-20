@@ -40,3 +40,20 @@
   throwaway database; ruff check/format; `ty check`.
 - [x] 4.2 Validate the change and the canonical `account-providers` spec in
   OpenSpec strict mode.
+
+## 5. Dashboard UI
+
+- [x] 5.1 Narrow the add form to the account key plus a write-only Cursor
+  user API key when Cursor is selected; keep the generic token form and the
+  generic onboarding route for every other provider.
+- [x] 5.2 Submit the Cursor path to `POST /api/provider-accounts/cursor/onboard`
+  with `accountKey` + `apiKey` only; clear the API key after success and on
+  close; keep the masked value for retry after a failure without echoing it.
+- [x] 5.3 Render the response's safe usage summary (billing-cycle bounds,
+  included and remaining amounts, total percent, enabled flag) with no
+  upstream text; translate the new strings across en, ru, ja, ko, zh-CN.
+- [x] 5.4 Focused dialog-path tests: Cursor create through the real section
+  flow, secret clearing, wrong-provider regression onto the generic route,
+  failure without API-key leakage, usage rendering without upstream text.
+- [x] 5.5 Frontend typecheck, lint, focused suites with
+  `NODE_ENV=development`, and a build into a temporary outDir.

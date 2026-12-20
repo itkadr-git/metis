@@ -49,3 +49,14 @@ Client failures answer `DashboardUpstreamError` with the client's fixed
 credential-safe message and allowlisted code; framework refusals reuse the
 surface's existing error mapping. Both write nothing and leave no audit
 event behind.
+
+### The add form narrows for Cursor instead of forking a dialog
+
+The generic token form stays the single add surface: selecting Cursor only
+swaps the token block for one write-only API-key input and routes the submit
+to the Cursor endpoint. Keeping one dialog preserves the write gate, the
+error surface and the clear-on-close discipline for every provider, and the
+wrong-provider path stays regression-tested against the generic route. The
+API key leaves component state the moment the exchange succeeds, so the
+success view that follows carries only the numeric-safe usage summary --
+never a credential -- until the operator closes the dialog.

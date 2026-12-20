@@ -222,7 +222,8 @@ export function ProviderAccountsSection() {
   const onboardDialog = useDialogState();
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
-  const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
+  const { onboardMutation, cursorOnboardMutation, deleteMutation, stateMutation } =
+    useProviderAccountMutations();
   const activationMutation = useAntigravityAccountActivation();
   const promoDialog = useDialogState<{ accountKey: string }>();
   const grokDevice = useGrokDeviceAuth({ onSuccess: () => closeGrokDeviceDialog(false) });
@@ -415,10 +416,14 @@ export function ProviderAccountsSection() {
 
       <ProviderAccountOnboardDialog
         open={onboardDialog.open}
-        busy={onboardMutation.isPending}
-        error={getErrorMessageOrNull(onboardMutation.error)}
+        busy={onboardMutation.isPending || cursorOnboardMutation.isPending}
+        error={
+          getErrorMessageOrNull(onboardMutation.error) ??
+          getErrorMessageOrNull(cursorOnboardMutation.error)
+        }
         onOpenChange={onboardDialog.onOpenChange}
         onOnboard={(payload) => onboardMutation.mutateAsync(payload)}
+        onCursorOnboard={(payload) => cursorOnboardMutation.mutateAsync(payload)}
       />
 
       <ProviderAccountPromoDialog

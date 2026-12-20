@@ -18,6 +18,9 @@ export const PROVIDER_ACCOUNT_PROVIDERS = [
   { value: "github_copilot", labelKey: "providerAccounts.providers.githubCopilot" },
 ] as const;
 
+/** The provider value that routes the add form to the Cursor onboarding flow. */
+export const CURSOR_PROVIDER_KEY = "cursor";
+
 export const ProviderAccountSchema = z.object({
   provider: z.string(),
   accountKey: z.string(),
@@ -52,6 +55,69 @@ export const ProviderAccountOnboardResponseSchema = z.object({
   created: z.boolean(),
   previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
 });
+
+/**
+ * Safe plan-usage facts of one Cursor account, mirroring the backend view:
+ * amounts in cents and usage percents only -- upstream text has no field.
+ */
+export const CursorPlanUsageViewSchema = z.object({
+  totalSpendCents: z.number().nullable().optional(),
+  includedSpendCents: z.number().nullable().optional(),
+  bonusSpendCents: z.number().nullable().optional(),
+  remainingCents: z.number().nullable().optional(),
+  limitCents: z.number().nullable().optional(),
+  autoPercentUsed: z.number().nullable().optional(),
+  apiPercentUsed: z.number().nullable().optional(),
+  totalPercentUsed: z.number().nullable().optional(),
+});
+export type CursorPlanUsageView = z.infer<typeof CursorPlanUsageViewSchema>;
+
+/** Safe spend-limit facts of one Cursor account (amounts in cents). */
+export const CursorSpendLimitUsageViewSchema = z.object({
+  totalSpendCents: z.number().nullable().optional(),
+  pooledLimitCents: z.number().nullable().optional(),
+  pooledUsedCents: z.number().nullable().optional(),
+  pooledRemainingCents: z.number().nullable().optional(),
+  individualLimitCents: z.number().nullable().optional(),
+  individualUsedCents: z.number().nullable().optional(),
+  individualRemainingCents: z.number().nullable().optional(),
+});
+export type CursorSpendLimitUsageView = z.infer<typeof CursorSpendLimitUsageViewSchema>;
+
+/**
+ * Safe usage proof carried by a Cursor onboarding response: cycle bounds in
+ * unix milliseconds, the numeric blocks above, and the enabled flag.
+ */
+export const CursorAccountUsageViewSchema = z.object({
+  billingCycleStartMs: z.number().nullable().optional(),
+  billingCycleEndMs: z.number().nullable().optional(),
+  enabled: z.boolean().nullable().optional(),
+  planUsage: CursorPlanUsageViewSchema,
+  spendLimitUsage: CursorSpendLimitUsageViewSchema.nullable().optional(),
+});
+export type CursorAccountUsageView = z.infer<typeof CursorAccountUsageViewSchema>;
+
+/**
+ * The operator's Cursor onboarding request: the user API key exists only to be
+ * exchanged once server-side and is never kept past a successful submit.
+ */
+export const CursorAccountOnboardRequestSchema = z.object({
+  accountKey: z.string().min(1).max(512),
+  apiKey: z.string().min(1),
+});
+export type CursorAccountOnboardRequest = z.infer<typeof CursorAccountOnboardRequestSchema>;
+
+/**
+ * Outcome of one Cursor onboarding: the stored view, lifecycle facts and the
+ * safe usage proof. No credential field and no raw upstream payload field.
+ */
+export const CursorAccountOnboardResponseSchema = z.object({
+  account: ProviderAccountSchema,
+  created: z.boolean(),
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
+  usage: CursorAccountUsageViewSchema,
+});
+export type CursorAccountOnboardResponse = z.infer<typeof CursorAccountOnboardResponseSchema>;
 
 export const ProviderAccountDeleteResponseSchema = z.object({
   provider: z.string(),

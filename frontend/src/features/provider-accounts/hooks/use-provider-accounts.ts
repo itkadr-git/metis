@@ -6,10 +6,12 @@ import {
   deleteProviderAccount,
   listProviderAccounts,
   listProviderActivations,
+  onboardCursorAccount,
   onboardProviderAccount,
   setProviderAccountState,
 } from "@/features/provider-accounts/api";
 import type {
+  CursorAccountOnboardRequest,
   ProviderAccountOnboardRequest,
   ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -101,5 +103,21 @@ export function useProviderAccountMutations() {
     },
   });
 
-  return { onboardMutation, deleteMutation, stateMutation };
+  /** The dedicated Cursor exchange-once flow; toasts and invalidation match the generic onboard. */
+  const cursorOnboardMutation = useMutation({
+    mutationFn: (payload: CursorAccountOnboardRequest) => onboardCursorAccount(payload),
+    onSuccess: (data) => {
+      toast.success(
+        data.created
+          ? t("providerAccounts.toasts.onboarded")
+          : t("providerAccounts.toasts.reimported"),
+      );
+      void invalidateProviderAccounts(queryClient);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("providerAccounts.toasts.onboardFailed"));
+    },
+  });
+
+  return { onboardMutation, cursorOnboardMutation, deleteMutation, stateMutation };
 }
