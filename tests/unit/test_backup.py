@@ -19,8 +19,9 @@ from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.utils.time import utcnow
-from app.db.models import Account, AccountStatus, DashboardSettings, ProxyPool
+from app.db.models import Account, AccountStatus, DashboardSettings, ProviderAccount, ProxyPool
 from app.db.session import SessionLocal
+from app.modules.account_providers.states import ProviderAccountState
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.backup import (
     BACKUP_SCHEMA_NAME,
@@ -32,7 +33,11 @@ from app.modules.backup import (
     encode_backup_document,
     serialize_backup_document,
 )
-from app.modules.backup.codec import _ACCOUNT_BACKUP_COLUMNS, _settings_backup_columns
+from app.modules.backup.codec import (
+    _ACCOUNT_BACKUP_COLUMNS,
+    _PROVIDER_ACCOUNT_BACKUP_COLUMNS,
+    _settings_backup_columns,
+)
 from app.modules.settings.repository import SettingsRepository
 
 pytestmark = pytest.mark.unit
@@ -83,6 +88,46 @@ async def _insert_accounts(*accounts: Account) -> None:
             await repo.upsert_account_slot(account)
 
 
+def _make_provider_account(
+    provider_key: str = "openai_codex",
+    account_key: str = "pa-1",
+    *,
+    encryptor: TokenEncryptor | None = None,
+    **overrides: Any,
+) -> ProviderAccount:
+    encryptor = encryptor or TokenEncryptor()
+    values: dict[str, Any] = {
+        "provider_key": provider_key,
+        "account_key": account_key,
+        "email": f"{account_key}@provider.example",
+        "display_name": f"Provider {account_key}",
+        "identity_subject": f"subject-{account_key}",
+        "state": ProviderAccountState.ACTIVE.value,
+        "access_token_encrypted": encryptor.encrypt(f"pa-access-{account_key}"),
+        "refresh_token_encrypted": encryptor.encrypt(f"pa-refresh-{account_key}"),
+        "id_token_encrypted": encryptor.encrypt(f"pa-id-{account_key}"),
+        "last_refresh": datetime(2026, 12, 15, 8, 0, 0),
+    }
+    values.update(overrides)
+    return ProviderAccount(**values)
+
+
+async def _insert_provider_accounts(*rows: ProviderAccount) -> None:
+    async with SessionLocal() as session:
+        for row in rows:
+            await session.merge(row)
+        await session.commit()
+
+
+async def _provider_accounts_snapshot() -> dict[tuple[str, str], dict[str, Any]]:
+    async with SessionLocal() as session:
+        rows = (await session.scalars(select(ProviderAccount))).all()
+        return {
+            (row.provider_key, row.account_key): {key: getattr(row, key) for key in _PROVIDER_ACCOUNT_BACKUP_COLUMNS}
+            for row in rows
+        }
+
+
 async def _seed_settings(**overrides: Any) -> None:
     async with SessionLocal() as session:
         row = await SettingsRepository(session).get_or_create()
@@ -114,15 +159,21 @@ async def _settings_snapshot() -> dict[str, Any] | None:
 async def _wipe_restorable_state() -> None:
     async with SessionLocal() as session:
         await session.execute(delete(Account))
+        await session.execute(delete(ProviderAccount))
         await session.execute(delete(DashboardSettings))
         await session.execute(delete(ProxyPool))
         await session.commit()
 
 
-def _payload_document(accounts: list[Account], settings: DashboardSettings | None) -> bytes:
+def _payload_document(
+    accounts: list[Account],
+    settings: DashboardSettings | None,
+    provider_accounts: list[ProviderAccount] | None = None,
+) -> bytes:
     document = encode_backup_document(
         accounts=accounts,
         settings=settings,
+        provider_accounts=provider_accounts or [],
         encryption_key_fingerprint=compute_encryption_key_fingerprint(),
     )
     return serialize_backup_document(document)
@@ -222,6 +273,188 @@ async def test_backup_excludes_pending_deletion_accounts(db_setup) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Provider accounts
+
+
+async def test_backup_round_trip_restores_provider_accounts(db_setup) -> None:
+    del db_setup
+    encryptor = TokenEncryptor()
+    await _insert_provider_accounts(
+        _make_provider_account("grok", "pa-1", encryptor=encryptor),
+        _make_provider_account(
+            "gemini",
+            "pa-2",
+            encryptor=encryptor,
+            email=None,
+            display_name=None,
+            identity_subject=None,
+            id_token_encrypted=None,
+            state=ProviderAccountState.PAUSED.value,
+        ),
+    )
+    before = await _provider_accounts_snapshot()
+    raw = await BackupService().create_backup()
+    await _wipe_restorable_state()
+
+    result = await BackupService().restore_backup(raw)
+
+    assert sorted(result.provider_accounts_created) == [("gemini", "pa-2"), ("grok", "pa-1")]
+    assert result.provider_accounts_updated == []
+    assert await _provider_accounts_snapshot() == before
+    assert decode_backup_document(raw).manifest.provider_account_count == 2
+
+
+async def test_backup_payload_preserves_provider_ciphertext_without_plaintext(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(_make_provider_account())
+
+    raw = await BackupService().create_backup()
+    text = raw.decode("utf-8")
+    assert "pa-access-pa-1" not in text
+    assert "pa-refresh-pa-1" not in text
+
+    decoded = decode_backup_document(raw)
+    row = decoded.provider_accounts[0]
+    original = (await _provider_accounts_snapshot())[("openai_codex", "pa-1")]
+    assert row["access_token_encrypted"] == original["access_token_encrypted"]
+    document = json.loads(text)
+    assert document["provider_accounts"][0]["access_token_encrypted"]["enc"] == "base64"
+
+
+async def test_restore_updates_provider_identity_and_keeps_unlisted_rows(db_setup) -> None:
+    del db_setup
+    encryptor = TokenEncryptor()
+    existing = _make_provider_account("grok", "pa-1", encryptor=encryptor, state="reauth_required")
+    keep = _make_provider_account("gemini", "pa-keep", encryptor=encryptor)
+    await _insert_provider_accounts(existing, keep)
+    keep_before = (await _provider_accounts_snapshot())[("gemini", "pa-keep")]
+    restored = _make_provider_account("grok", "pa-1", encryptor=encryptor, state="active")
+    added = _make_provider_account("grok", "pa-new", encryptor=encryptor)
+    raw = _payload_document([], None, [restored, added])
+
+    result = await BackupService().restore_backup(raw)
+
+    assert result.provider_accounts_created == [("grok", "pa-new")]
+    assert result.provider_accounts_updated == [("grok", "pa-1")]
+    snapshot = await _provider_accounts_snapshot()
+    assert snapshot[("grok", "pa-1")]["state"] == "active"
+    assert snapshot[("grok", "pa-1")]["access_token_encrypted"] == restored.access_token_encrypted
+    assert snapshot[("gemini", "pa-keep")] == keep_before
+
+
+async def test_decode_and_restore_accept_legacy_v1_without_provider_accounts(db_setup) -> None:
+    del db_setup
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    del document["provider_accounts"]
+    del document["manifest"]["counts"]["provider_accounts"]
+    raw = serialize_backup_document(document)
+
+    decoded = decode_backup_document(raw)
+    result = await BackupService().restore_backup(raw)
+
+    assert decoded.provider_accounts == []
+    assert decoded.manifest.provider_account_count == 0
+    assert result.provider_accounts_created == []
+    assert result.provider_accounts_updated == []
+
+
+@pytest.mark.parametrize("remove", ["section", "count"])
+def test_decode_requires_paired_provider_section_and_count(remove: str) -> None:
+    document = encode_backup_document(accounts=[], settings=None, encryption_key_fingerprint=None)
+    if remove == "section":
+        del document["provider_accounts"]
+    else:
+        del document["manifest"]["counts"]["provider_accounts"]
+    with pytest.raises(BackupValidationError):
+        decode_backup_document(serialize_backup_document(document))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("provider_key", "not_a_provider", "provider_key"),
+        ("state", "hyperactive", "state"),
+        ("account_key", "", "account_key"),
+        ("access_token_encrypted", "plaintext-token", "plaintext"),
+    ],
+)
+def test_decode_rejects_invalid_provider_accounts(field: str, value: Any, message: str) -> None:
+    row = _make_provider_account()
+    document = encode_backup_document(
+        accounts=[], settings=None, provider_accounts=[row], encryption_key_fingerprint=None
+    )
+    document["provider_accounts"][0][field] = value
+    with pytest.raises(BackupValidationError) as excinfo:
+        decode_backup_document(serialize_backup_document(document))
+    assert message in str(excinfo.value)
+
+
+def test_decode_rejects_duplicate_provider_identity() -> None:
+    row = _make_provider_account()
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_accounts=[row, row],
+        encryption_key_fingerprint=None,
+    )
+    with pytest.raises(BackupValidationError, match="duplicate provider account identity"):
+        decode_backup_document(serialize_backup_document(document))
+
+
+async def test_restore_refuses_provider_credentials_without_fingerprint(db_setup) -> None:
+    del db_setup
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_accounts=[_make_provider_account()],
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    document["manifest"]["encryption_key_fingerprint"] = None
+    with pytest.raises(BackupKeyMismatchError):
+        await BackupService().restore_backup(serialize_backup_document(document))
+    assert await _provider_accounts_snapshot() == {}
+
+
+async def test_restore_rejects_provider_overcount_before_writes(db_setup) -> None:
+    del db_setup
+    raw = _payload_document([], None, [_make_provider_account()])
+    with pytest.raises(BackupValidationError):
+        await BackupService(max_provider_accounts=0).restore_backup(raw)
+    assert await _provider_accounts_snapshot() == {}
+
+
+async def test_restore_failure_rolls_back_provider_accounts(db_setup, monkeypatch) -> None:
+    del db_setup
+    encryptor = TokenEncryptor()
+    await _insert_provider_accounts(_make_provider_account("grok", "pa-keep", encryptor=encryptor, state="paused"))
+    before = await _provider_accounts_snapshot()
+    raw = _payload_document(
+        [],
+        None,
+        [
+            _make_provider_account("grok", "pa-keep", encryptor=encryptor, state="active"),
+            _make_provider_account("grok", "pa-new-1", encryptor=encryptor),
+            _make_provider_account("grok", "pa-new-2", encryptor=encryptor),
+        ],
+    )
+    original = BackupService._restore_provider_account_row
+
+    async def failing_restore(self: BackupService, item: dict[str, Any]):
+        if item["account_key"] == "pa-new-2":
+            raise RuntimeError("injected provider apply failure")
+        return await original(self, item)
+
+    monkeypatch.setattr(BackupService, "_restore_provider_account_row", failing_restore)
+    with pytest.raises(BackupRestoreError, match="rolled back"):
+        await BackupService().restore_backup(raw)
+    assert await _provider_accounts_snapshot() == before
+
+
+# ---------------------------------------------------------------------------
 # Decode validation (pure, fail-closed)
 
 
@@ -272,6 +505,17 @@ def test_decode_rejects_count_mismatch_unknown_version_and_unknown_fields() -> N
     with pytest.raises(BackupValidationError) as excinfo:
         decode_backup_document(serialize_backup_document(unknown_field))
     assert "unexpected_column" in str(excinfo.value)
+
+
+def test_decode_rejects_known_orm_fields_outside_restore_allowlist() -> None:
+    document = encode_backup_document(
+        accounts=[_make_account()],
+        settings=None,
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    document["accounts"][0]["delete_requested_at"] = "2026-12-20T00:00:00"
+    with pytest.raises(BackupValidationError, match="delete_requested_at"):
+        decode_backup_document(serialize_backup_document(document))
 
 
 def test_decode_rejects_missing_required_field_and_bad_status() -> None:

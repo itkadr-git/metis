@@ -3,10 +3,10 @@
 ### Requirement: Backup export produces a versioned document
 
 `BackupService.create_backup` MUST produce compact UTF-8 JSON with schema
-`metis-account-backup` and schema version `1`, and a manifest recording the
-creation time, the account and settings counts, and the encryption-key
-fingerprint. The manifest counts MUST agree with the document content, and
-decoding MUST refuse documents whose counts disagree.
+`metis-account-backup` and version `1`. The manifest MUST record creation time,
+encryption-key fingerprint and counts matching accounts, provider accounts and
+settings. New exports MUST include `provider_accounts` and its count. Historical
+version-1 documents without both MUST remain valid; exactly one is invalid.
 
 #### Scenario: Counts agree with content
 
@@ -20,11 +20,12 @@ decoding MUST refuse documents whose counts disagree.
 
 ### Requirement: Backup documents are bounded and strictly validated
 
-The codec MUST refuse any payload exceeding the configured byte bound or the
-configured account row bound, and MUST refuse unknown schema names, unknown
-schema versions, unknown fields, missing required columns, duplicate payload
-account ids, and values that do not match the declared column types or
-nullability.
+The codec MUST refuse any payload exceeding the configured byte, account or
+provider-account row bound, and MUST refuse unknown schema names, unknown
+schema versions, fields outside the restorable allowlist (including fields
+that exist on the ORM model), missing required columns, duplicate payload
+account ids or provider identities, and values that do not match the declared
+column types or nullability.
 
 #### Scenario: Out-of-bounds payload is refused
 
@@ -41,8 +42,9 @@ nullability.
 ### Requirement: Backup preserves ciphertext and excludes plaintext secrets
 
 Export MUST serialize encrypted credential columns (`access_token_encrypted`,
-`refresh_token_encrypted`, `id_token_encrypted`) and binary settings columns
-as base64 wrappers of the stored ciphertext without decrypting them. The
+`refresh_token_encrypted`, `id_token_encrypted`) of both account kinds and
+binary settings columns as base64 wrappers of the stored ciphertext without
+decrypting them. The
 codec MUST refuse a bare string value in a binary column so plaintext
 credential material cannot enter a backup document or a restored row.
 
@@ -80,8 +82,9 @@ credential-replacement semantics.
 ### Requirement: Restore refuses encryption key mismatch before writing
 
 The manifest fingerprint MUST be checked against the local encryption key
-before any write. A credential-bearing backup without a recorded fingerprint,
-or with a fingerprint that differs from the local key, MUST be refused: the
+before any write. A backup carrying accounts or provider accounts without a
+recorded fingerprint, or with a fingerprint that differs from the local key,
+MUST be refused: the
 restored ciphertext would be undecryptable on the target instance.
 
 #### Scenario: Different key refuses restore
@@ -132,13 +135,11 @@ resolved to a different existing row id.
 
 ### Requirement: Failed restore rolls back to the pre-apply state
 
-Restore MUST snapshot the restorable columns of existing account rows and the
-settings row before applying. If applying or verification fails, the service
-MUST run a compensating rollback that deletes rows it inserted, restores
-updated rows to their pre-apply column values, and reverts or removes the
-settings row it applied, and the database MUST match its pre-restore state.
-A rollback that itself fails MUST surface an explicit error instead of
-silently leaving partial state.
+Before applying, restore MUST snapshot all restorable account, provider-account
+and settings columns. On apply or verification failure, it MUST compensate by
+deleting inserted rows, restoring updated rows from pre-images and reverting or
+removing the applied settings row. The resulting database MUST match its
+pre-restore state. Rollback failure MUST surface explicitly.
 
 #### Scenario: Mid-apply failure rolls back accounts and settings
 
@@ -171,6 +172,29 @@ names in the result. References resolvable after restore MUST be preserved.
 
 - **WHEN** the referenced account id is part of the restored payload
 - **THEN** the setting keeps the reference and nothing is reported as cleared
+
+### Requirement: Provider accounts restore by declared composite identity
+
+Provider rows MUST use a registered provider key, non-empty account key,
+declared lifecycle state and restorable metadata/credentials. Decode MUST reject
+unknown providers/states, empty keys and duplicate `(provider_key, account_key)`
+pairs. Restore MUST upsert only that identity, preserve unlisted rows and
+ciphertext, and report created and updated identities.
+
+#### Scenario: Existing identity is restored in place
+
+- **WHEN** the payload provider and account key match an existing row
+- **THEN** its metadata, state, credentials and refresh time are restored without creating a second row
+
+#### Scenario: Unlisted provider account is untouched
+
+- **WHEN** the target store holds a provider account absent from the payload
+- **THEN** restore leaves that row unchanged
+
+#### Scenario: Undeclared provider state is refused
+
+- **WHEN** a provider row has an unknown provider key, empty account key or undeclared lifecycle state
+- **THEN** decoding fails before any database write
 
 ### Requirement: The backup service stays offline
 

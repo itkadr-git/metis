@@ -25,6 +25,10 @@ and have no validation or rollback story.
   applied change when apply or verification fails.
 - Exclude pending-deletion rows from export and never resurrect deletion
   markers on restore.
+- Include durable provider accounts as an optional, paired version-1 section,
+  preserving backward compatibility, ciphertext and composite identity.
+- Enforce restorable-column allowlists and roll back provider-account changes
+  together with accounts and settings.
 
 ## Non-Goals
 
@@ -35,13 +39,12 @@ and have no validation or rollback story.
 - No backup file storage, rotation, or transfer management; the caller owns
   the returned bytes.
 - No usage history, request logs, rollups, API keys, proxy pools, bridge
-  sessions, or dashboard users: accounts and settings only.
+  sessions, or dashboard users: accounts, provider accounts and settings only.
 - No cross-schema-version migration of backups; a document from a newer
   schema version is refused.
 
 ## Impact
 
 - Affected specs: new `account-backup-restore` capability.
-- Affected code: new `app/modules/backup/**` and
-  `tests/unit/test_backup.py`. No existing files change; no schema
-  migration; no runtime settings.
+- Affected code: `app/modules/backup/**` and `tests/unit/test_backup.py`;
+  no schema migration or runtime settings.

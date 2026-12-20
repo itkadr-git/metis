@@ -17,3 +17,10 @@
 - [x] 3.3 Unit tests: compensating rollback for account apply failures and verification failures.
 - [x] 3.4 Run `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, focused pytest.
 - [x] 3.5 Run `openspec validate add-account-backup-restore --strict` and `openspec validate --specs`.
+
+## 4. Provider accounts increment
+
+- [x] 4.1 Preserve provider identity, metadata, lifecycle and credential ciphertext in backward-compatible version-1 documents.
+- [x] 4.2 Restore provider accounts by composite identity with validation, bounds, key gating, post-checks and compensating rollback.
+- [x] 4.3 Cover round trips, legacy documents, invalid states/providers, duplicate identities, plaintext refusal, bounds and rollback.
+- [x] 4.4 Enforce the restorable-column allowlist even for fields present on the ORM model.

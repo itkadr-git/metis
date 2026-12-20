@@ -1,17 +1,17 @@
-"""Offline backup/restore service for account data and dashboard settings.
+"""Offline backup/restore for account, provider-account and settings data.
 
 Scope (see the ``account-backup-restore`` OpenSpec capability):
 
 - ``create_backup`` exports restorable account rows (excluding rows with a
-  pending-deletion marker) and the dashboard settings row into a versioned,
-  bounded JSON document. Credential ciphertext is preserved verbatim; nothing
-  is decrypted and no plaintext secret enters the payload.
+  pending-deletion marker), provider-account rows and the dashboard settings
+  row into a versioned, bounded JSON document. Credential ciphertext is
+  preserved verbatim; nothing is decrypted and no plaintext enters the payload.
 - ``restore_backup`` validates the whole payload first, verifies the
   encryption-key fingerprint, then applies accounts through the existing
-  ``AccountsRepository`` slot upsert (the same duplicate-identity path account
-  imports use) and the settings row through ``SettingsRepository``. Any failure
-  triggers a compensating rollback built from pre-apply column snapshots, so a
-  failed restore leaves the database as it was.
+  ``AccountsRepository`` slot upsert, provider accounts through direct identity
+  upserts and settings through ``SettingsRepository``. Any failure triggers a
+  compensating rollback built from pre-apply column snapshots, so a failed
+  restore leaves the database as it was.
 
 The service performs no network calls, starts no background work, and exposes
 no API surface. Wiring into a CLI, dashboard route, or operator workflow must
@@ -28,13 +28,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
-from app.db.models import Account, DashboardSettings, ProxyPool
+from app.db.models import Account, DashboardSettings, ProviderAccount, ProxyPool
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.backup.codec import (
     _ACCOUNT_BACKUP_COLUMNS,
+    _PROVIDER_ACCOUNT_BACKUP_COLUMNS,
+    _PROVIDER_ACCOUNT_IDENTITY_COLUMNS,
     DEFAULT_MAX_ACCOUNTS,
     DEFAULT_MAX_BACKUP_BYTES,
+    DEFAULT_MAX_PROVIDER_ACCOUNTS,
     BackupDocument,
     _settings_backup_columns,
     decode_backup_document,
@@ -57,13 +60,16 @@ class BackupRestoreResult:
     updated (same-id restore or merged slot identity), and
     ``account_id_resolutions`` maps payload ids to a different resolved row id
     when the slot upsert merged the payload account into an existing identity
-    slot. ``cleared_settings_references`` names settings fields set to null
-    because the referenced row does not exist in the target database.
+    slot. ``provider_accounts_created`` and ``provider_accounts_updated`` hold
+    composite (provider key, account key) identities. ``cleared_settings_references``
+    names settings fields set to null because the referenced row does not exist.
     """
 
     accounts_created: list[str] = field(default_factory=list)
     accounts_updated: list[str] = field(default_factory=list)
     account_id_resolutions: dict[str, str] = field(default_factory=dict)
+    provider_accounts_created: list[tuple[str, str]] = field(default_factory=list)
+    provider_accounts_updated: list[tuple[str, str]] = field(default_factory=list)
     settings_restored: bool = False
     cleared_settings_references: list[str] = field(default_factory=list)
 
@@ -74,10 +80,12 @@ class BackupService:
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         *,
         max_accounts: int = DEFAULT_MAX_ACCOUNTS,
+        max_provider_accounts: int = DEFAULT_MAX_PROVIDER_ACCOUNTS,
         max_payload_bytes: int = DEFAULT_MAX_BACKUP_BYTES,
     ) -> None:
         self._session_factory = session_factory or SessionLocal
         self._max_accounts = max_accounts
+        self._max_provider_accounts = max_provider_accounts
         self._max_payload_bytes = max_payload_bytes
 
     async def create_backup(self) -> bytes:
@@ -89,10 +97,19 @@ class BackupService:
                     select(Account).where(Account.delete_requested_at.is_(None)).order_by(Account.id.asc())
                 )
             ).all()
+            provider_accounts = (
+                await session.scalars(
+                    select(ProviderAccount).order_by(
+                        ProviderAccount.provider_key.asc(),
+                        ProviderAccount.account_key.asc(),
+                    )
+                )
+            ).all()
             settings = await session.get(DashboardSettings, _SETTINGS_ROW_ID)
         document = encode_backup_document(
             accounts=accounts,
             settings=settings,
+            provider_accounts=provider_accounts,
             encryption_key_fingerprint=fingerprint,
         )
         return serialize_backup_document(document)
@@ -103,15 +120,19 @@ class BackupService:
             raw,
             max_bytes=self._max_payload_bytes,
             max_accounts=self._max_accounts,
+            max_provider_accounts=self._max_provider_accounts,
         )
         self._verify_encryption_fingerprint(document)
 
         account_pre_images = await self._snapshot_accounts()
+        provider_pre_images = await self._snapshot_provider_accounts()
         settings_pre_image, settings_existed = await self._snapshot_settings()
 
         created_ids: list[str] = []
         updated_ids: list[str] = []
         resolutions: dict[str, str] = {}
+        provider_created: list[tuple[str, str]] = []
+        provider_updated: list[tuple[str, str]] = []
         settings_restored = False
         cleared_references: list[str] = []
         try:
@@ -124,6 +145,12 @@ class BackupService:
                 payload_id = cast("str", item["id"])
                 if resolved_id != payload_id:
                     resolutions[payload_id] = resolved_id
+            for item in document.provider_accounts:
+                identity, was_created = await self._restore_provider_account_row(item)
+                if was_created:
+                    provider_created.append(identity)
+                else:
+                    provider_updated.append(identity)
             if document.settings is not None:
                 cleared_references = await self._restore_settings_row(document.settings)
                 settings_restored = True
@@ -132,6 +159,8 @@ class BackupService:
             await self._compensate(
                 created_ids=created_ids,
                 account_pre_images=account_pre_images,
+                provider_pre_images=provider_pre_images,
+                provider_created=provider_created,
                 settings_pre_image=settings_pre_image,
                 settings_existed=settings_existed,
                 settings_was_restored=settings_restored,
@@ -147,13 +176,15 @@ class BackupService:
             accounts_created=created_ids,
             accounts_updated=updated_ids,
             account_id_resolutions=resolutions,
+            provider_accounts_created=provider_created,
+            provider_accounts_updated=provider_updated,
             settings_restored=settings_restored,
             cleared_settings_references=cleared_references,
         )
 
     def _verify_encryption_fingerprint(self, document: BackupDocument) -> None:
         backup_fingerprint = document.manifest.encryption_key_fingerprint
-        if document.accounts and backup_fingerprint is None:
+        if (document.accounts or document.provider_accounts) and backup_fingerprint is None:
             raise BackupKeyMismatchError(
                 "backup manifest does not record an encryption key fingerprint; "
                 "refusing to restore credential ciphertext without key provenance",
@@ -174,6 +205,11 @@ class BackupService:
         async with self._session_factory() as session:
             rows = (await session.scalars(select(Account))).all()
         return {row.id: _snapshot_account(row) for row in rows}
+
+    async def _snapshot_provider_accounts(self) -> dict[tuple[str, str], dict[str, Any]]:
+        async with self._session_factory() as session:
+            rows = (await session.scalars(select(ProviderAccount))).all()
+        return {(row.provider_key, row.account_key): _snapshot_provider_account(row) for row in rows}
 
     async def _snapshot_settings(self) -> tuple[dict[str, Any] | None, bool]:
         async with self._session_factory() as session:
@@ -201,6 +237,18 @@ class BackupService:
             _apply_account_values(saved, item)
             await session.commit()
             return saved.id, saved.id == payload_id
+
+    async def _restore_provider_account_row(self, item: dict[str, Any]) -> tuple[tuple[str, str], bool]:
+        """Restore one composite identity without decrypting or re-encrypting credentials."""
+        identity = (cast("str", item["provider_key"]), cast("str", item["account_key"]))
+        async with self._session_factory() as session:
+            existing = await session.get(ProviderAccount, identity)
+            if existing is None:
+                session.add(_build_transient_provider_account(item))
+            else:
+                _apply_provider_account_values(existing, item)
+            await session.commit()
+        return identity, existing is None
 
     async def _restore_settings_row(self, item: dict[str, Any]) -> list[str]:
         cleared: list[str] = []
@@ -234,6 +282,13 @@ class BackupService:
                     raise BackupRestoreError(
                         f"restore verification failed: account {resolved_id} is missing after apply",
                     )
+            for item in document.provider_accounts:
+                identity = (cast("str", item["provider_key"]), cast("str", item["account_key"]))
+                if await session.get(ProviderAccount, identity) is None:
+                    raise BackupRestoreError(
+                        "restore verification failed: provider account "
+                        f"{identity[0]}/{identity[1]} is missing after apply",
+                    )
             if settings_restored and await session.get(DashboardSettings, _SETTINGS_ROW_ID) is None:
                 raise BackupRestoreError("restore verification failed: settings row is missing after apply")
 
@@ -242,6 +297,8 @@ class BackupService:
         *,
         created_ids: list[str],
         account_pre_images: dict[str, dict[str, Any]],
+        provider_pre_images: dict[tuple[str, str], dict[str, Any]],
+        provider_created: list[tuple[str, str]],
         settings_pre_image: dict[str, Any] | None,
         settings_existed: bool,
         settings_was_restored: bool,
@@ -254,6 +311,7 @@ class BackupService:
         failure escalates instead of being swallowed.
         """
         created_set = set(created_ids)
+        provider_created_set = set(provider_created)
         try:
             async with self._session_factory() as session:
                 rows = (await session.scalars(select(Account))).all()
@@ -262,6 +320,13 @@ class BackupService:
                         await session.delete(row)
                     elif row.id in account_pre_images:
                         _apply_account_snapshot(row, account_pre_images[row.id])
+                provider_rows = (await session.scalars(select(ProviderAccount))).all()
+                for row in provider_rows:
+                    identity = (row.provider_key, row.account_key)
+                    if identity in provider_created_set:
+                        await session.delete(row)
+                    elif identity in provider_pre_images:
+                        _apply_provider_account_snapshot(row, provider_pre_images[identity])
                 if settings_was_restored:
                     settings_row = await session.get(DashboardSettings, _SETTINGS_ROW_ID)
                     if settings_pre_image is not None and settings_row is not None:
@@ -278,6 +343,10 @@ class BackupService:
 
 def _snapshot_account(row: Account) -> dict[str, Any]:
     return {key: getattr(row, key) for key in _ACCOUNT_BACKUP_COLUMNS}
+
+
+def _snapshot_provider_account(row: ProviderAccount) -> dict[str, Any]:
+    return {key: getattr(row, key) for key in _PROVIDER_ACCOUNT_BACKUP_COLUMNS}
 
 
 def _snapshot_settings(row: DashboardSettings) -> dict[str, Any]:
@@ -309,5 +378,20 @@ def _apply_account_snapshot(row: Account, snapshot: dict[str, Any]) -> None:
 
 
 def _apply_settings_snapshot(row: DashboardSettings, snapshot: dict[str, Any]) -> None:
+    for key, value in snapshot.items():
+        setattr(row, key, value)
+
+
+def _build_transient_provider_account(item: dict[str, Any]) -> ProviderAccount:
+    return ProviderAccount(**item)
+
+
+def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -> None:
+    for key, value in item.items():
+        if key not in _PROVIDER_ACCOUNT_IDENTITY_COLUMNS:
+            setattr(row, key, value)
+
+
+def _apply_provider_account_snapshot(row: ProviderAccount, snapshot: dict[str, Any]) -> None:
     for key, value in snapshot.items():
         setattr(row, key, value)

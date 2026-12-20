@@ -126,6 +126,16 @@ both operations, and the dashboard authorization that surface already
 applies. Until then the service is exercised only by unit tests against the
 isolated test database (`CODEX_LB_TEST_DATABASE_URL`).
 
+### D10. Provider accounts ride version 1 as an optional paired section
+
+New exports always carry `provider_accounts` and its manifest count. Historical
+version-1 documents may omit both; presenting exactly one is invalid. Restore
+uses direct ORM identity upserts because `ProviderAccountRepository.upsert`
+accepts plaintext and re-encrypts it, while backup restore must preserve the
+stored ciphertext exactly. Decode enforces the provider registry and lifecycle
+vocabulary so restored rows remain readable by the fail-closed domain store.
+Provider rows outside the payload are never deleted.
+
 ## Risks / Trade-offs
 
 - Restored accounts enter the pool with stale `last_refresh`; the auth
