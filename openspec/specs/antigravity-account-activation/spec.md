@@ -367,3 +367,95 @@ upstream free text.
   inspected
 - **THEN** none of them contains the access token, the refresh token or
   upstream operation names beyond the typed protocol identifiers
+
+### Requirement: The operator API exposes account activation behind dashboard admin and write access
+
+The dashboard router SHALL expose account activation under
+`POST /api/provider-accounts/antigravity/activation/{account_key}`. The
+route SHALL require dashboard admin and write access and SHALL run the real
+`AntigravityAccountActivationService` over request-scoped repositories with
+the injected probe and onboarding seams, keeping every other provider,
+program and axis untouched.
+
+#### Scenario: Activation over HTTP activates the proven account
+
+- **GIVEN** a stored Antigravity account, an operator with admin and write
+  access and a probe proving eligibility, project and a non-empty catalog
+- **WHEN** the activation endpoint is called
+- **THEN** the response carries the `activated` outcome with `changed=true`,
+  the `antigravity_account_activation` record is `activated` in the store,
+  the proven project is stamped through the guarded metadata write and no
+  other program or lifecycle axis is written
+
+#### Scenario: The route requires admin and write access
+
+- **GIVEN** a caller without admin access or without write access
+- **WHEN** the activation endpoint is called
+- **THEN** the answer is the surface's safe permission envelope, no probe
+  or onboarding call runs, and no store write or audit event happens
+
+### Requirement: A missing account and a graph-refused activation answer the safe envelopes
+
+A missing account SHALL answer the surface's safe not-found envelope
+without a write, metadata stamp or audit event. A move the declared
+activation graph refuses SHALL answer the surface's safe conflict envelope,
+and the record SHALL keep its stored state.
+
+#### Scenario: An absent account answers the safe not-found envelope
+
+- **GIVEN** no stored account under the addressed key
+- **WHEN** the activation endpoint is called
+- **THEN** the answer is the surface's safe not-found envelope and no
+  activation record, metadata write or audit event happens
+
+#### Scenario: A graph-refused activation answers the safe conflict envelope
+
+- **GIVEN** an activation record whose stored state the declared graph
+  refuses to move to `activated` (a `revoked` record)
+- **WHEN** the activation endpoint is called with proven evidence
+- **THEN** the answer is the surface's safe conflict envelope, the record
+  keeps its stored state and the refusal is audited with `changed=false`
+
+### Requirement: Activation responses carry outcome facts only
+
+Activation responses SHALL contain only the typed outcome, `changed`, the
+allowlisted denial reason and the catalog count. They SHALL NOT contain a
+project id, tier, verdict, client error code, credential or raw upstream
+material, and every typed refusal SHALL render as its typed outcome with
+`changed=false` instead of a success.
+
+#### Scenario: Responses render outcome facts only
+
+- **GIVEN** any activation answer over HTTP
+- **WHEN** the response body is rendered
+- **THEN** it carries exactly the outcome fields above and no credential,
+  project-id, tier, verdict or raw upstream material appears in any
+  response, log or audit row
+
+#### Scenario: A typed refusal is never presented as success
+
+- **GIVEN** an ineligible, unknown, pending or probe-failed activation
+- **WHEN** the activation endpoint answers
+- **THEN** the response keeps the typed refusal outcome with `changed=false`
+  and no write or response names the activation as successful
+
+### Requirement: Activation audit rows carry identity and outcome facts only
+
+Each completed activation request SHALL write exactly one audit event whose
+details carry only the provider, program, outcome and changed facts next to
+the principal identity. A denied caller SHALL write no audit event, and no
+audit row SHALL carry credential or raw upstream material.
+
+#### Scenario: Each request audits exactly one identity-plus-outcome event
+
+- **GIVEN** activation calls by a named principal
+- **WHEN** the requests complete
+- **THEN** exactly one audit event per completed request exists, naming the
+  principal and exactly the provider, program, outcome and changed facts
+
+#### Scenario: Access-denied requests audit nothing
+
+- **GIVEN** a caller without admin or write access
+- **WHEN** the activation endpoint is called
+- **THEN** the answer is the safe permission envelope and no audit event or
+  store write happens

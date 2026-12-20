@@ -61,13 +61,27 @@ record.
   probes ran against, touches only the project column, and refuses a fresher
   reimport -- whose project and `access_expires_at` then stay exactly as
   reimported (`reimport_superseded`, nothing activates on stale evidence).
+- **Operator activation API** on the dashboard account surface:
+  `POST /api/provider-accounts/antigravity/activation/{account_key}` runs
+  the real `AntigravityAccountActivationService.activate(account_key)`
+  behind dashboard admin+write access with request-scoped repositories and
+  injected probe/onboarding seams. The response renders the typed outcome,
+  `changed`, the allowlisted denial reason and the catalog count only; a
+  missing account answers the safe 404 envelope without a write or audit
+  event, a move the declared activation graph refuses answers the safe 409
+  envelope, and every other typed refusal renders as its typed outcome with
+  `changed=false` -- never rewritten into a success. Each completed request
+  writes one audit event naming the principal identity and the outcome and
+  changed facts only.
 - **Deterministic tests**: verdict, probe and onboarding coverage with fake
-  HTTP responses, and service coverage on throwaway in-memory and
-  file-based SQLite stores. No network, no live accounts.
+  HTTP responses, service coverage on throwaway in-memory and file-based
+  SQLite stores, and route-level coverage on the real route, database and
+  service with injected probe/onboarding seams. No network, no live
+  accounts.
 
 Not in this change: promo redemption or lifecycle changes (tracked in the
 parallel `add-antigravity-promo-activation` change), OAuth flows, request
-routing or serving, and dashboard/API surface.
+routing or serving, and any frontend.
 
 ## Capabilities
 
@@ -86,13 +100,17 @@ routing or serving, and dashboard/API surface.
 - Code: `app/core/clients/antigravity.py` (eligibility verdict +
   eligibility tier), `app/modules/account_providers/descriptors.py` (new
   program), `app/modules/account_providers/antigravity_activation.py` (new),
-  `app/modules/account_providers/repository.py` (guarded metadata write).
+  `app/modules/account_providers/repository.py` (guarded metadata write),
+  `app/modules/account_providers/api.py` (operator activation route +
+  probe/onboarding seams), `app/modules/account_providers/schemas.py`
+  (activation response model).
 - Tests: `tests/unit/test_antigravity.py` (verdict + probe),
   `tests/unit/test_antigravity_account_activation.py` (new),
   `tests/unit/test_account_provider_repository.py` (metadata write),
-  `tests/unit/test_account_providers.py` (descriptor surface).
+  `tests/unit/test_account_providers.py` (descriptor surface),
+  `tests/integration/test_provider_accounts_activation_api.py` (new).
 - OpenSpec: `openspec/changes/add-antigravity-activation/` (new) and the
   canonical `antigravity-account-activation` capability (synced with the
-  onboarding behavior in this increment).
+  onboarding and operator-API behavior in this increment).
 - No settings, no schema migration (the activation store already persists
-  programs), no dashboard-visible surface, no routing changes.
+  programs), no frontend, no routing changes.

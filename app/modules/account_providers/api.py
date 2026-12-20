@@ -4,8 +4,10 @@ Wires the existing `ProviderAccountRepository` and
 `ProviderAccountOnboardingService` into four routes: a list (optionally one
 provider's only), a single-account onboard/import, an explicit, idempotent
 delete per (provider key, account key), one explicit lifecycle state
-transition per account, and the two-step operator-assisted Antigravity
-promo start/complete over the `antigravity_promo` activation program. Every response renders
+transition per account, the two-step operator-assisted Antigravity
+promo start/complete over the `antigravity_promo` activation program, and
+the proof-gated Antigravity account activation over the separate
+`antigravity_account_activation` program. Every response renders
 identity, metadata, lifecycle state and timestamps only -- no route touches
 the credential columns or the decryption accessor, so neither a plaintext
 token nor stored ciphertext can enter a response body. Errors map onto safe
@@ -51,7 +53,14 @@ from app.db.models import ProviderAccount
 from app.db.session import get_session
 from app.modules.account_providers.activations import ProviderActivationRepository
 from app.modules.account_providers.antigravity_activation import (
+    ACTIVATION_PROGRAM,
+    ACTIVATION_PROVIDER,
+    AntigravityAccountActivationService,
+    AntigravityActivationOutcome,
     AntigravityActivationProbe,
+    AntigravityActivationResult,
+    AntigravityOnboard,
+    onboard_antigravity_user,
     probe_antigravity_account,
 )
 from app.modules.account_providers.antigravity_promo import (
@@ -76,6 +85,7 @@ from app.modules.account_providers.onboarding import (
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
+    ProviderAccountActivationResponse,
     ProviderAccountDeleteResponse,
     ProviderAccountOnboardRequest,
     ProviderAccountOnboardResponse,
@@ -456,3 +466,126 @@ async def complete_provider_account_promo(
         details=_promo_audit_details(result),
     )
     return _promo_response(result)
+
+
+def get_antigravity_activation_probe() -> AntigravityActivationProbe:
+    """The eligibility probe the account-activation workflow runs.
+
+    Module-level dependency seam so tests can substitute the probe without
+    touching the service or the store; production always answers the real
+    `probe_antigravity_account`.
+    """
+
+    return probe_antigravity_account
+
+
+def get_antigravity_activation_onboard() -> AntigravityOnboard:
+    """The single-shot `onboardUser` seam behind the durable pending record.
+
+    Module-level dependency seam mirroring the probe one: tests substitute
+    the onboarding callable, production always answers the real
+    `onboard_antigravity_user`.
+    """
+
+    return onboard_antigravity_user
+
+
+def _activation_service(
+    context: ProviderAccountsContext,
+    probe: AntigravityActivationProbe,
+    onboard: AntigravityOnboard,
+) -> AntigravityAccountActivationService:
+    """One request-scoped activation over the context's repositories."""
+
+    return AntigravityAccountActivationService(
+        context.repository,
+        ProviderActivationRepository(context.session),
+        probe=probe,
+        onboard=onboard,
+    )
+
+
+def _activation_response(result: AntigravityActivationResult) -> ProviderAccountActivationResponse:
+    """Render one typed service outcome for the operator surface.
+
+    The API contract carries outcome facts only: no project id, tier,
+    verdict, credential, client error code or raw upstream field is
+    forwarded from the service result.
+    """
+
+    return ProviderAccountActivationResponse(
+        outcome=result.outcome,
+        changed=result.changed,
+        denial_reason=result.denial_reason,
+        catalog_model_count=result.catalog_model_count,
+    )
+
+
+def _activation_audit_details(result: AntigravityActivationResult) -> dict[str, AuditDetailValue]:
+    """Audit payload with identity and outcome facts only."""
+
+    return {
+        "provider": ACTIVATION_PROVIDER.value,
+        "program": ACTIVATION_PROGRAM.value,
+        "outcome": result.outcome.value,
+        "changed": result.changed,
+    }
+
+
+def _raise_missing_activation_account(result: AntigravityActivationResult) -> None:
+    """Map the missing-account outcome onto the surface's safe 404 envelope."""
+
+    if result.outcome is AntigravityActivationOutcome.ACCOUNT_MISSING:
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+
+
+def _raise_activation_graph_refusal(result: AntigravityActivationResult) -> None:
+    """Map the graph-refusal outcome onto the surface's safe 409 envelope."""
+
+    if result.outcome is AntigravityActivationOutcome.ACTIVATION_GRAPH_REFUSED:
+        raise DashboardConflictError(
+            "Provider account activation was refused by the declared activation graph",
+            code="activation_graph_refused",
+        )
+
+
+@router.post("/antigravity/activation/{account_key:path}", response_model=ProviderAccountActivationResponse)
+async def activate_provider_account(
+    account_key: str,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    probe: AntigravityActivationProbe = Depends(get_antigravity_activation_probe),
+    onboard: AntigravityOnboard = Depends(get_antigravity_activation_onboard),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountActivationResponse:
+    """Activate one stored Antigravity account behind proven upstream evidence.
+
+    The real `AntigravityAccountActivationService` runs over request-scoped
+    repositories with the injected probe and onboarding seams. A missing
+    account answers the safe 404 envelope without a write or audit event, a
+    move the declared graph refuses answers the safe 409 envelope after its
+    audit event, and every other typed refusal renders as its typed outcome
+    with `changed=false` -- never rewritten into a success. The response and
+    the one audit event carry outcome facts only.
+    """
+
+    if not account_key.strip():
+        raise DashboardBadRequestError(
+            "Provider account activation requires a non-empty account key",
+            code="invalid_account_identity",
+        )
+    try:
+        result = await _activation_service(context, probe, onboard).activate(account_key)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    _raise_missing_activation_account(result)
+    AuditService.log_async(
+        "provider_account_activated",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(ACTIVATION_PROVIDER.value, account_key)),
+        details=_activation_audit_details(result),
+    )
+    _raise_activation_graph_refusal(result)
+    return _activation_response(result)

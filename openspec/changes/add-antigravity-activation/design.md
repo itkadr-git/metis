@@ -105,6 +105,23 @@ activation graph remains the only enforcer of the final move; a record the
 graph refuses (e.g. `revoked`) is reported as
 `activation_graph_refused` and stays unchanged.
 
+### Operator API surface is outcome-facts only (dashboard-shaped)
+
+`POST /api/provider-accounts/antigravity/activation/{account_key}` mirrors
+the promo routes: dashboard session, admin+write access, request-scoped
+`ProviderAccountsContext`, and module-level probe/onboarding dependency
+seams (`get_antigravity_activation_probe`,
+`get_antigravity_activation_onboard`) that default to the real client
+callables. The service result is narrowed before rendering: outcome,
+changed, allowlisted denial reason and catalog count only -- project id,
+tier, verdict, client error code and credentials never leave the service. A
+missing account maps to the surface's safe 404 envelope without a write or
+audit event; `activation_graph_refused` maps to the safe 409 envelope after
+its audit event; every other typed refusal renders as itself with
+`changed=false`, never rewritten into a success. Each completed request
+writes exactly one audit event (`provider_account_activated`) whose details
+carry the provider, program, outcome and changed facts only.
+
 ### Test isolation
 
 Service tests reuse the activation-repository harness: per-test in-memory

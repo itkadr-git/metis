@@ -82,3 +82,21 @@
   reimport superseding the stamp, and access-expiry preservation.
 - [x] 8.3 Repository coverage for the guarded metadata write: matching
   generation stamps, a fresher reimport refuses, a missing row refuses.
+
+## 9. Operator activation API
+
+- [x] 9.1 Expose
+  `POST /api/provider-accounts/antigravity/activation/{account_key}` on the
+  dashboard router: admin+write access, request-scoped repositories,
+  injected probe/onboarding seams, typed outcome response (outcome, changed,
+  allowlisted denial reason, catalog count), missing account 404, graph
+  refusal 409, and one identity-plus-outcome audit event per completed
+  request.
+- [x] 9.2 Route-level integration tests on the real route, database and
+  service: proven activation, idempotent repeat, missing account, typed
+  ineligible/unknown/probe-failed refusals, pending reconciliation without a
+  second POST, the one-shot onboarding flow, graph-refused 409, concurrent
+  single-flight, admin/write denial, principal-identity audit, and
+  credential/upstream leakage checks.
+- [x] 9.3 Sync the operator API requirements into the canonical
+  `antigravity-account-activation` spec.

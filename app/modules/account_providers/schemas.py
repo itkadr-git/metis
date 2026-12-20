@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from app.modules.account_providers.antigravity_activation import AntigravityActivationOutcome
 from app.modules.account_providers.antigravity_promo import AntigravityPromoOutcome
 from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.shared.schemas import DashboardModel
@@ -197,5 +198,20 @@ class ProviderAccountPromoResponse(DashboardModel):
     changed: bool
     plans_url: str | None = None
     campaign_reference: str | None = None
+    denial_reason: str | None = None
+    catalog_model_count: int = 0
+
+
+class ProviderAccountActivationResponse(DashboardModel):
+    """Outcome of one operator account-activation request.
+
+    Renders the typed activation outcome, the idempotence fact, the
+    allowlisted denial reason and the catalog size only. Deliberately has no
+    project id, tier, verdict, credential or raw upstream field, so none of
+    those can enter a response body.
+    """
+
+    outcome: AntigravityActivationOutcome
+    changed: bool
     denial_reason: str | None = None
     catalog_model_count: int = 0
