@@ -50,6 +50,7 @@ class AttemptWorker:
         onboard: Callable[[bytes], Awaitable[dict[str, Any]]],
         *,
         route: ResolvedUpstreamRoute | None = None,
+        route_resolver: Callable[[], Awaitable[ResolvedUpstreamRoute | None]] | None = None,
         allow_direct_egress: bool = False,
     ) -> None:
         self._store = store
@@ -59,24 +60,29 @@ class AttemptWorker:
         self._driver_factory = driver_factory
         self._onboard = onboard
         self._route = route
+        self._route_resolver = route_resolver
         self._allow_direct_egress = allow_direct_egress
 
     async def run(self) -> None:
         polling: asyncio.Task[bytes] | None = None
+        route = self._route
+        if route is None and self._route_resolver is not None:
+            route = await self._route_resolver()
+        allow_direct_egress = self._allow_direct_egress and route is None
         try:
             device = await self._oauth.start(
                 self._n,
                 self._attempt_id,
-                route=self._route,
-                allow_direct_egress=self._allow_direct_egress,
+                route=route,
+                allow_direct_egress=allow_direct_egress,
             )
             polling = asyncio.create_task(
                 self._oauth.poll(
                     self._n,
                     self._attempt_id,
                     device,
-                    route=self._route,
-                    allow_direct_egress=self._allow_direct_egress,
+                    route=route,
+                    allow_direct_egress=allow_direct_egress,
                 ),
                 name=f"local-autologin-oauth-{self._n}-{self._attempt_id}",
             )
@@ -109,6 +115,7 @@ def build_local_attempt_worker(
     browser: BrowserAutomation,
     *,
     route: ResolvedUpstreamRoute | None = None,
+    route_resolver: Callable[[], Awaitable[ResolvedUpstreamRoute | None]] | None = None,
     allow_direct_egress: bool = False,
 ) -> AttemptWorker:
     return AttemptWorker(
@@ -119,5 +126,6 @@ def build_local_attempt_worker(
         lambda device_code: LocalSignInDriver(store, n, attempt_id, browser, device_code),
         lambda raw: onboard_local_auth(store, n, raw),
         route=route,
+        route_resolver=route_resolver,
         allow_direct_egress=allow_direct_egress,
     )

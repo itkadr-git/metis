@@ -26,12 +26,15 @@ class FakeOAuth:
         self.before_return = before_return
         self.started = asyncio.Event()
         self.finished = False
+        self.calls = []
 
     async def start(self, n, attempt_id, **kwargs):
+        self.calls.append(kwargs)
         return DeviceCode("https://auth.openai.com/codex/device", "PUBLIC-CODE", "device-id", 1, 60)
 
     async def poll(self, n, attempt_id, device, **kwargs):
         self.started.set()
+        self.calls.append(kwargs)
         try:
             if self.forever:
                 await asyncio.Event().wait()
@@ -133,3 +136,27 @@ async def test_stale_tokens_never_reach_onboarding(tmp_path) -> None:
     assert store.load_state(n)["state"] == "running"
     assert store.current_attempt() == {"n": n, "attempt_id": replacement}
     assert store.finish_attempt(n, replacement, status="failed")
+
+
+@pytest.mark.asyncio
+async def test_worker_uses_route_resolver_and_allows_only_routeless_direct_oauth(tmp_path) -> None:
+    store, n, attempt_id = _attempt(tmp_path)
+    oauth = FakeOAuth()
+    onboard = AsyncMock()
+    resolve = AsyncMock(return_value=None)
+    worker = AttemptWorker(
+        store,
+        n,
+        attempt_id,
+        oauth,
+        lambda code: FakeDriver(),
+        onboard,
+        route_resolver=resolve,
+        allow_direct_egress=True,
+    )
+
+    await worker.run()
+
+    resolve.assert_awaited_once_with()
+    assert [call["allow_direct_egress"] for call in oauth.calls] == [True, True]
+    assert all(call["route"] is None for call in oauth.calls)

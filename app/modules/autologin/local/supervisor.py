@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,8 @@ from app.modules.autologin.local.driver import (
     clear_phone_in_browser,
 )
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
+from app.modules.autologin.local.worker import build_local_attempt_worker
+from app.modules.oauth.service import _oauth_route
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +240,27 @@ _supervisor: LocalAutologinSupervisor | None = None
 def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
     global _supervisor
     if _supervisor is None:
-        _supervisor = LocalAutologinSupervisor(LocalAutologinStore.from_settings())
+        store = LocalAutologinStore.from_settings()
+        image = os.environ.get("AUTOLOGIN_BROWSER_IMAGE")
+        network = os.environ.get("AUTOLOGIN_BROWSER_NETWORK")
+        browser_factory: BrowserFactory | None = None
+        worker_factory: Callable[[int, str, BrowserHandle], AttemptWorker] | None = None
+        if image and network:
+            from app.modules.autologin.local.launcher import ChromiumBrowserFactory
+
+            browser_factory = ChromiumBrowserFactory(image, network=network)
+
+            def worker_factory(n: int, attempt_id: str, browser: BrowserHandle) -> AttemptWorker:
+                return build_local_attempt_worker(
+                    store,
+                    n,
+                    attempt_id,
+                    cast(BrowserAutomation, browser),
+                    route_resolver=_oauth_route,
+                    allow_direct_egress=True,
+                )
+
+        _supervisor = LocalAutologinSupervisor(store, browser_factory, worker_factory)
     return _supervisor
 
 
