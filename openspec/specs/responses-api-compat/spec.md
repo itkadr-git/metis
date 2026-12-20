@@ -3430,20 +3430,25 @@ For account-routed file operations, the client and service MUST preserve typed t
 - **WHEN** its first or a later poll fails before dispatch
 - **THEN** the proxy MUST fail closed without invoking a poll through another account
 
-### Requirement: Responses input images bypass the HTTP bridge
+### Requirement: Responses input images use bounded bridge admission
 
 The service MUST bypass the HTTP responses bridge for a `/v1/responses`,
 `/backend-api/codex/responses`, `/responses/compact`, or
 `/v1/responses/compact` request only when the request carries an image the
-bridge cannot carry, and send that request over the raw (non-bridge) Responses
+bridge cannot admit, and send that request over the raw (non-bridge) Responses
 stream path. A request carries such an image when any of the following holds:
 
 1. an `input_image` part anywhere in `input` — a top-level item, nested
    message content, or tool-output content at any depth, in the current turn
    or in replayed history — has an `image_url` that is an external `http://`
    or `https://` URL, with the scheme matched case-insensitively;
-2. an `input_image` part of any form appears in the current turn;
+2. an `input_image` part has an unsupported shape, media type, encoding, or size;
 3. `tools` contains a built-in `image_generation` tool.
+
+With the inline-image flag enabled by default, a supported inline data URL within
+the decoded-size and complete-frame budgets MUST remain bridge-eligible in the
+current turn and replayed history. Explicit rollback and the other documented
+transport gates retain their existing behavior.
 
 The current turn is the sequence of `input` items after the last model-output
 item. A model-output item is a message with `role = "assistant"` or an item
@@ -3497,16 +3502,14 @@ upstream-transport precedence.
 - **AND** the `response.create` sent upstream carries the historical
   `data:` image URL byte-identical to the request
 
-#### Scenario: Nested input_image bypasses bridge
+#### Scenario: Admitted inline input_image stays on the bridge
 
-- **GIVEN** the HTTP responses bridge is enabled
+- **GIVEN** the HTTP responses bridge and inline-image admission are enabled
 - **WHEN** a Responses request's current turn contains a nested content part
-  with `type = "input_image"` — a user message with an inline `data:` image, or
-  a `function_call_output` after the last `function_call` whose output holds an
-  inline `data:` image
-- **THEN** the request is sent through the raw (non-bridge) stream path
-- **AND** the HTTP responses bridge is not used for that request
-- **AND** `http_bridge_routing{stage="bypass",reason="image"}` is recorded
+  with `type = "input_image"` whose strict JPEG/PNG/WebP data URL fits the budgets
+- **THEN** the request is served through the HTTP responses bridge
+- **AND** the image bytes are forwarded unchanged
+- **AND** `http_bridge_routing{stage="bypass",reason="image"}` is not recorded
 
 #### Scenario: External image URL still bypasses the bridge wherever it sits
 
@@ -3539,9 +3542,8 @@ upstream-transport precedence.
 
 - **GIVEN** the HTTP responses bridge is enabled
 - **AND** `upstream_stream_transport` is `"auto"`
-- **WHEN** a Responses request carrying an inline `data:` image below the
-  WebSocket frame budget bypasses the bridge
-- **THEN** the request MUST NOT be forced onto upstream HTTP
+- **WHEN** a Responses request carrying an external `https:` image URL bypasses the bridge
+- **THEN** the request MUST NOT be forced onto upstream HTTP by that bypass alone
 - **AND** the configured transport policy MUST decide its upstream transport
 
 ### Requirement: Security-work authorization errors can route to authorized accounts
@@ -12795,3 +12797,88 @@ When HTTP bridge or WebSocket session continuity injects `previous_response_id` 
 
 - **WHEN** an upstream assistant message `output_text` part is recorded with `"annotations": []` and the client replays the id-less assistant message after request normalization strips empty annotations
 - **THEN** the recorded content fingerprint matches the normalized replay item and strips it as a completed output
+
+
+### Requirement: Bounded inline images retain bridge locality
+
+With the inline-image flag enabled (default true), all-inline JPEG/PNG/WebP input images within the budgets SHALL use the HTTP responses bridge, preserving image bytes and prompt-cache identity. Unsupported shapes and image-generation tools SHALL retain existing routing.
+
+#### Scenario: Text then screenshot then text
+- **GIVEN** the bridge is enabled
+- **WHEN** one thread sends text, inline screenshots (including tool outputs), then text
+- **THEN** one bridge connection carries the requests and images remain verbatim
+- **AND** every nested input_image is checked; external URL, file_id, unsupported media, or malformed base64 keeps existing bypass/reject behavior
+
+### Requirement: Image admission uses decoded-size boundaries
+
+Every admitted image SHALL be a non-empty strict base64 JPEG/PNG/WebP data URL decoding to at most 5,000,000 bytes inclusive. Encoded segments longer than 6,666,668 characters SHALL be rejected before decoding. Size-only routing SHALL NOT bypass the explicit rejection for supported inline shapes.
+
+#### Scenario: Oversize image plus long history
+- **WHEN** one image decodes to 5,000,001 bytes and total history exceeds the stock WS budget
+- **THEN** the request fails before upstream send with HTTP400 payload_too_large, invalid_request_error, param=input
+- **AND** no slot or reservation leaks and the next independent request proceeds
+
+#### Scenario: Exact boundary
+- **WHEN** an image decodes to exactly 5,000,000 bytes
+- **THEN** it is admitted subject to the complete-frame budget
+
+### Requirement: Complete frames preserve history under a local cap
+
+An admitted image request SHALL be measured as the complete serialized response.create frame, including final metadata, against 67,108,864 bytes. Oversize SHALL fail before send without slimming history. Python WebSocket adapters for bridge sockets SHALL use the paired receive cap. This local cap SHALL NOT be represented as an upstream acceptance guarantee.
+
+#### Scenario: Metadata crosses the frame limit
+- **WHEN** a request passes the estimate but final metadata crosses the cap
+- **THEN** it fails with HTTP400 payload_too_large before send
+
+#### Scenario: Several legal images
+- **WHEN** legal images plus history exceed the stock budget but fit the image-frame budget
+- **THEN** local admission preserves all image bytes and history
+- **AND** upstream1009 may still reject the frame
+
+### Requirement: Rollback and intentional transport fallbacks remain available
+
+Explicit false for CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED SHALL restore blanket image bypass. Operator HTTP pin and recent-WS-failure fallback SHALL retain their existing logged behavior.
+
+#### Scenario: Operator rollback
+- **WHEN** the inline-image flag is false
+- **THEN** image requests take the old bypass and log reason=image
+
+### Requirement: Message-too-large closes are terminal
+
+A peer close with code 1009 SHALL produce `payload_too_large` only for a lone dispatched request without upstream acknowledgement or output evidence. Other pending requests SHALL settle as interrupted streams. These failures SHALL NOT trigger replay, account rotation, exclusion, or an error-health write. A local receive-limit failure SHALL follow the account-neutral ambiguous transport path on send and receive, without shared transport rotation.
+
+#### Scenario: Before downstream commitment
+- **WHEN** the peer closes with code 1009 before acknowledgement, with exactly one dispatched request pending
+- **THEN** HTTP400 invalid_request_error with param=input is returned after exactly one dispatch
+- **AND** the account can serve the next request
+
+#### Scenario: After downstream commitment
+- **WHEN** HTTP response events were already streamed before the peer closed with code 1009
+- **THEN** an SSE `response.failed` with `stream_incomplete` ends the stream without duplicating prior events
+
+#### Scenario: A close cannot identify a rejected frame among multiple requests
+- **WHEN** the peer closes with code 1009 while multiple dispatched requests are pending
+- **THEN** pending requests settle as interrupted streams without replay or account penalty
+
+#### Scenario: After sequenced WebSocket output
+- **WHEN** a direct downstream WebSocket has forwarded sequenced response events before the peer closes with code 1009
+- **THEN** the downstream WebSocket closes with 1011 without emitting a synthetic unsequenced terminal
+
+### Requirement: Unacknowledged image sends are not blindly replayed
+
+For admitted images, a send attempt without response.created SHALL be treated as ambiguous unless explicit current-attempt rejection evidence permits existing proof-gated recovery. Silence, disconnect, or uncertain send exceptions SHALL NOT trigger automatic redispatch. Errors SHALL warn of possible ongoing execution and duplicate work. Text retry behavior SHALL remain unchanged.
+
+#### Scenario: Silent request with healthy replacement available
+- **WHEN** an image frame was sent and the upstream stays silent
+- **THEN** the bounded deadline ends the request after one send attempt without using the replacement
+- **AND** a later independent request succeeds after cleanup
+
+#### Scenario: Explicit capacity rejection
+- **WHEN** the upstream explicitly rejects the current image attempt for capacity
+- **THEN** existing proof-gated recovery remains eligible
+- **AND** evidence from that attempt cannot authorize replay after a later ambiguous send
+
+#### Scenario: Generic or clean disconnect
+- **WHEN** an unacknowledged image request disconnects without1009, including clean1000
+- **THEN** it retains the existing error classification but is not blindly replayed
+- **AND** text-only bounded retries remain unchanged
