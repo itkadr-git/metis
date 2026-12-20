@@ -221,13 +221,20 @@ def test_same_account_key_on_different_providers_is_two_isolated_states() -> Non
 # --- Activation programs: separate axis, provider-scoped -----------------------
 
 
-def test_antigravity_declares_the_promo_program_and_gemini_declares_none() -> None:
+def test_antigravity_declares_its_programs_and_gemini_declares_none() -> None:
     antigravity = DEFAULT_REGISTRY.get(ProviderKey.ANTIGRAVITY)
     gemini = DEFAULT_REGISTRY.get(ProviderKey.GEMINI)
 
-    assert antigravity.activation_programs == frozenset({ActivationProgram.ANTIGRAVITY_PROMO})
+    assert antigravity.activation_programs == frozenset(
+        {ActivationProgram.ANTIGRAVITY_PROMO, ActivationProgram.ANTIGRAVITY_ACCOUNT_ACTIVATION}
+    )
+    assert ActivationProgram.ANTIGRAVITY_PROMO.value == "antigravity_promo"
+    assert ActivationProgram.ANTIGRAVITY_ACCOUNT_ACTIVATION.value == "antigravity_account_activation"
     assert gemini.activation_programs == frozenset()
     assert snapshot(ProviderKey.ANTIGRAVITY).activation(ActivationProgram.ANTIGRAVITY_PROMO) is (
+        ProviderActivationState.NOT_ACTIVATED
+    )
+    assert snapshot(ProviderKey.ANTIGRAVITY).activation(ActivationProgram.ANTIGRAVITY_ACCOUNT_ACTIVATION) is (
         ProviderActivationState.NOT_ACTIVATED
     )
 

@@ -56,9 +56,17 @@ class ProviderCapability(str, Enum):
 
 @unique
 class ActivationProgram(str, Enum):
-    """A provider-side program whose activation is tracked per account."""
+    """A provider-side program whose activation is tracked per account.
+
+    Programs stay separate by design: one is not a step toward another, and
+    each is activated on its own evidence. `ANTIGRAVITY_PROMO` tracks the
+    Antigravity promo on a stored account; `ANTIGRAVITY_ACCOUNT_ACTIVATION`
+    tracks the account-level activation proven by the Antigravity eligibility
+    probes (see `app.modules.account_providers.antigravity_activation`).
+    """
 
     ANTIGRAVITY_PROMO = "antigravity_promo"
+    ANTIGRAVITY_ACCOUNT_ACTIVATION = "antigravity_account_activation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +109,9 @@ ANTIGRAVITY_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
     display_name="Google Antigravity",
     identity_family=ProviderIdentityFamily.GOOGLE,
     capabilities=frozenset({ProviderCapability.REQUEST_SERVING, ProviderCapability.AUTH_TOKEN_REFRESH}),
-    activation_programs=frozenset({ActivationProgram.ANTIGRAVITY_PROMO}),
+    activation_programs=frozenset(
+        {ActivationProgram.ANTIGRAVITY_PROMO, ActivationProgram.ANTIGRAVITY_ACCOUNT_ACTIVATION}
+    ),
 )
 
 GROK_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(

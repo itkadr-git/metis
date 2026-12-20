@@ -30,6 +30,16 @@ in a Google RPC error envelope.
 Response safety: every response body read is bounded by
 ``ANTIGRAVITY_MAX_RESPONSE_BYTES``; an oversized body fails as an invalid
 response instead of consuming unbounded memory.
+
+Eligibility: the ``loadCodeAssist`` result carries a typed
+:class:`AntigravityEligibilityVerdict` derived only from explicit upstream
+evidence (a real quota project, a named paid/current/default tier, the
+``projectValidationError``/``ineligibleTiers`` rejection markers pinned from
+the upstream ``login_eligibility.go`` validator). The bare ``free-tier``
+fallback in ``default_tier`` is a tier-resolution convenience and is never
+treated as eligibility proof: a response with no explicit tier evidence is
+``unknown``, not eligible. A verification demand from upstream surfaces as
+``ineligible`` with the allowlisted ``VALIDATION_REQUIRED`` denial reason.
 """
 
 from __future__ import annotations
@@ -44,6 +54,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from enum import Enum, unique
 from typing import Any, Final
 from urllib.parse import quote, urlencode, urlparse
 
@@ -209,6 +220,51 @@ class AntigravityTOSViolationError(AntigravityClientError):
     """
 
 
+@unique
+class AntigravityEligibilityVerdict(str, Enum):
+    """What the ``loadCodeAssist`` response proves about one account.
+
+    The verdict is fail-closed and credential-free: only
+    :attr:`AntigravityLoadCodeAssistResult.CONFIRMED` counts as proof that the
+    account is eligible with a usable upstream project and an explicitly named
+    tier.
+
+    - ``CONFIRMED``: explicit tier evidence (a well-formed ``paidTier``/``currentTier``
+      id or a default ``allowedTiers`` entry) plus a normalized quota project.
+    - ``MISSING_PROJECT``: explicit tier evidence but no usable project ID.
+    - ``INELIGIBLE``: upstream rejection evidence -- a ``projectValidationError``
+      marker or an ``ineligibleTiers`` entry that rejects this account's tier
+      (or cannot be confidently ignored). ``denial_reason`` carries the
+      upstream reason code only when it matches the known denial-reason
+      allowlist; a verification demand arrives as ``VALIDATION_REQUIRED``.
+    - ``UNKNOWN``: incomplete response -- no explicit tier evidence at all.
+      The ``free-tier`` fallback in ``default_tier`` does not count.
+    """
+
+    CONFIRMED = "confirmed"
+    MISSING_PROJECT = "missing_project"
+    INELIGIBLE = "ineligible"
+    UNKNOWN = "unknown"
+
+
+# Upstream tier-denial reason codes understood by the published
+# ``login_eligibility.go`` validator. Only these protocol identifiers pass
+# through as a typed denial reason; upstream text is never echoed.
+_ANTIGRAVITY_TIER_DENIAL_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "DASHER_USER",
+        "INELIGIBLE_ACCOUNT",
+        "NON_USER_ACCOUNT",
+        "RESTRICTED_AGE",
+        "RESTRICTED_NETWORK",
+        "UNKNOWN_LOCATION",
+        "UNSUPPORTED_CLIENT",
+        "UNSUPPORTED_LOCATION",
+        "VALIDATION_REQUIRED",
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class AntigravityTokens:
     access_token: str
@@ -225,13 +281,18 @@ class AntigravityLoadCodeAssistResult:
     ``project_id`` is the normalized ``cloudaicompanionProject`` (local
     workspace placeholders are dropped), ``default_tier`` mirrors the upstream
     tier resolution (default allowed tier, else current tier, else
-    ``free-tier``).
+    ``free-tier``). ``eligibility`` is the typed verdict over the same
+    response; unlike ``default_tier`` it never accepts the ``free-tier``
+    fallback as evidence. ``denial_reason`` carries an upstream denial reason
+    code only when it is on the known allowlist, else ``None``.
     """
 
     project_id: str | None
     current_tier: str | None
     paid_tier: str | None
     default_tier: str
+    eligibility: AntigravityEligibilityVerdict
+    denial_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,11 +583,15 @@ async def load_code_assist(
         codex_client=codex_client,
     )
     current_tier = _tier_id(payload, "currentTier", "current_tier")
+    project_id = _extract_project_id(payload) or None
+    eligibility, denial_reason = _eligibility_verdict(payload, project_id)
     return AntigravityLoadCodeAssistResult(
-        project_id=_extract_project_id(payload) or None,
+        project_id=project_id,
         current_tier=current_tier,
         paid_tier=_tier_id(payload, "paidTier", "paid_tier"),
         default_tier=_default_tier_id(payload, current_tier),
+        eligibility=eligibility,
+        denial_reason=denial_reason,
     )
 
 
@@ -964,6 +1029,136 @@ def _log_transport_failure(operation: str, exc: BaseException) -> None:
         get_request_id(),
         type(exc).__name__,
     )
+
+
+# -- internal: eligibility verdict --------------------------------------------
+
+
+def _well_formed_metadata_id(value: str) -> bool:
+    """Mirror the upstream metadata-id shape ``^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$``."""
+
+    if not 1 <= len(value) <= 64:
+        return False
+    first = value[0]
+    if not (first.isascii() and first.isalnum()):
+        return False
+    return all(char.isascii() and (char.isalnum() or char in "-_") for char in value[1:])
+
+
+def _explicit_eligibility_tier(payload: JsonObject) -> str | None:
+    """The explicitly named tier the response offers this account.
+
+    Mirrors the upstream ``loginTierID`` resolution order -- ``paidTier`` id,
+    then ``currentTier`` id, then a default ``allowedTiers`` entry -- without
+    the ``free-tier`` fallback: ``None`` means the response named no tier at
+    all, which is never eligibility proof.
+    """
+
+    for keys in (("paidTier", "paid_tier"), ("currentTier", "current_tier")):
+        for key in keys:
+            tier = payload.get(key)
+            if isinstance(tier, Mapping):
+                tier_id = tier.get("id")
+                if isinstance(tier_id, str) and _well_formed_metadata_id(tier_id.strip()):
+                    return tier_id.strip()
+    for key in ("allowedTiers", "allowed_tiers"):
+        tiers = payload.get(key)
+        if not isinstance(tiers, list):
+            continue
+        for tier in tiers:
+            if not isinstance(tier, Mapping):
+                continue
+            if tier.get("isDefault") is not True and tier.get("is_default") is not True:
+                continue
+            tier_id = tier.get("id")
+            if isinstance(tier_id, str) and _well_formed_metadata_id(tier_id.strip()):
+                return tier_id.strip()
+    return None
+
+
+def _single_known_denial_reason(tier: Mapping[str, JsonValue] | None) -> str | None:
+    """The entry's denial reason when it is exactly one allowlisted code."""
+
+    if tier is None:
+        return None
+    reason: str | None = None
+    for field in ("reasonCode", "reason_code"):
+        if field in tier:
+            code = tier[field]
+            if not isinstance(code, str) or code not in _ANTIGRAVITY_TIER_DENIAL_REASONS:
+                return None
+            if reason is not None and code != reason:
+                return None
+            reason = code
+    return reason
+
+
+def _ineligible_tier_rejection(payload: JsonObject) -> str | None:
+    """Read the ``ineligibleTiers`` block as a rejection of this account.
+
+    Mirrors the upstream ``validateLoginEligibility`` loop: a well-formed
+    rejection of *another* tier carrying exactly one known reason code can be
+    ignored; everything else -- a malformed list, a malformed or unusable tier
+    id, a rejection of this account's tier (or a block present with no
+    resolvable tier to compare against), or a reason block that is missing,
+    unknown or conflicting -- is a rejection. Returns the allowlisted denial
+    reason when the rejecting entry names exactly one, ``""`` for a rejection
+    without a usable reason, and ``None`` when the block is absent or fully
+    ignorable.
+    """
+
+    block: JsonValue | None = None
+    present = False
+    for key in ("ineligibleTiers", "ineligible_tiers"):
+        if key in payload:
+            block = payload[key]
+            present = True
+            break
+    if not present:
+        return None
+    if not isinstance(block, list):
+        return ""
+    target = _explicit_eligibility_tier(payload)
+    for raw in block:
+        tier = raw if isinstance(raw, Mapping) else None
+        entry_id = ""
+        if tier is not None:
+            for field in ("tierId", "tier_id"):
+                if field in tier:
+                    value = tier[field]
+                    if not isinstance(value, str) or not _well_formed_metadata_id(value):
+                        return ""
+                    if entry_id != "" and value != entry_id:
+                        return ""
+                    entry_id = value
+        if target is None or entry_id == "" or entry_id.lower() == target.lower():
+            return _single_known_denial_reason(tier) or ""
+        # An understood rejection of another tier alone can be ignored.
+        if tier is not None and _single_known_denial_reason(tier) is None:
+            return ""
+    return None
+
+
+def _eligibility_verdict(
+    payload: JsonObject, project_id: str | None
+) -> tuple[AntigravityEligibilityVerdict, str | None]:
+    """Reduce a ``loadCodeAssist`` payload to the typed verdict and reason.
+
+    Rejection markers win first (upstream validates them before any tier
+    resolution), then the explicit-tier demand, then the project demand.
+    """
+
+    for key in ("projectValidationError", "project_validation_error"):
+        if payload.get(key) is not None:
+            return (AntigravityEligibilityVerdict.INELIGIBLE, None)
+    rejection = _ineligible_tier_rejection(payload)
+    if rejection is not None:
+        return (AntigravityEligibilityVerdict.INELIGIBLE, rejection or None)
+    if _explicit_eligibility_tier(payload) is None:
+        return (AntigravityEligibilityVerdict.UNKNOWN, None)
+    if not project_id:
+        return (AntigravityEligibilityVerdict.MISSING_PROJECT, None)
+    return (AntigravityEligibilityVerdict.CONFIRMED, None)
 
 
 # -- internal: Cloud Code payload parsing ------------------------------------

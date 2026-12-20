@@ -45,6 +45,7 @@ from app.core.clients.antigravity import (
     ANTIGRAVITY_TOS_VIOLATION_MESSAGE,
     ANTIGRAVITY_TRANSPORT_ERROR_MESSAGE,
     AntigravityClientError,
+    AntigravityEligibilityVerdict,
     AntigravityInvalidGrantError,
     AntigravityTOSViolationError,
     build_authorization_url,
@@ -1143,3 +1144,314 @@ async def test_non_json_cloudcode_payload_fails_as_invalid_response(monkeypatch:
         await load_code_assist(ACCESS_TOKEN, allow_direct_egress=True)
     assert exc_info.value.code == "invalid_response"
     assert "gateway" not in str(exc_info.value)
+
+
+# -- eligibility verdict -------------------------------------------------------
+
+
+async def _load_verdict(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any]) -> Any:
+    session = _FakeSession(response=_FakeResponse(status=200, data=data))
+    _install_session(monkeypatch, session)
+    return await load_code_assist(ACCESS_TOKEN, allow_direct_egress=True)
+
+
+async def test_confirmed_verdict_requires_project_and_explicit_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "paidTier": {"id": "tier-pro"},
+            "currentTier": {"id": "gk-pro"},
+            "allowedTiers": [{"id": "tier-free"}],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+    assert result.denial_reason is None
+    assert result.project_id == PROJECT_ID
+    assert result.paid_tier == "tier-pro"
+
+
+async def test_confirmed_verdict_from_current_tier_and_from_default_allowed_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from_current = await _load_verdict(
+        monkeypatch, {"cloudaicompanionProject": PROJECT_ID, "currentTier": {"id": "gk-pro"}}
+    )
+    assert from_current.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+
+    from_allowed = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "allowedTiers": [{"id": "tier-pro"}, {"id": "free-tier", "isDefault": True}],
+        },
+    )
+    assert from_allowed.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+    assert from_allowed.default_tier == "free-tier"
+
+
+async def test_missing_project_verdict_when_tier_evidence_has_no_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _load_verdict(monkeypatch, {"currentTier": {"id": "gk-pro"}})
+
+    assert result.eligibility is AntigravityEligibilityVerdict.MISSING_PROJECT
+    assert result.denial_reason is None
+    assert result.project_id is None
+
+
+async def test_free_tier_fallback_is_not_eligibility_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The response names no tier at all, so ``default_tier`` falls back to
+    # ``free-tier`` -- but the verdict stays unknown: the fallback is a
+    # resolution convenience, never evidence.
+    result = await _load_verdict(monkeypatch, {"cloudaicompanionProject": PROJECT_ID})
+
+    assert result.default_tier == ANTIGRAVITY_DEFAULT_TIER
+    assert result.eligibility is AntigravityEligibilityVerdict.UNKNOWN
+    assert result.denial_reason is None
+
+
+async def test_allowed_tiers_without_a_default_entry_is_not_eligibility_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = await _load_verdict(
+        monkeypatch, {"cloudaicompanionProject": PROJECT_ID, "allowedTiers": [{"id": "free-tier"}]}
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.UNKNOWN
+
+
+async def test_project_validation_error_is_ineligible(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("projectValidationError", "project_validation_error"):
+        result = await _load_verdict(
+            monkeypatch,
+            {"cloudaicompanionProject": PROJECT_ID, "currentTier": {"id": "gk-pro"}, key: {"code": 3}},
+        )
+        assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+        assert result.denial_reason is None
+
+    # An explicit null marker is absence, not a rejection.
+    absent = await _load_verdict(
+        monkeypatch,
+        {"cloudaicompanionProject": PROJECT_ID, "currentTier": {"id": "gk-pro"}, "projectValidationError": None},
+    )
+    assert absent.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+
+
+async def test_ineligible_tiers_rejecting_this_account_are_ineligible(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "currentTier": {"id": "gk-pro"},
+            "ineligibleTiers": [{"tierId": "other-tier", "reasonCode": "RESTRICTED_AGE"}, {"tierId": "gk-pro"}],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+    assert result.denial_reason is None
+
+
+async def test_verification_required_surfaces_as_ineligible_with_the_allowlisted_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "paidTier": {"id": "tier-pro"},
+            "ineligibleTiers": [{"tierId": "tier-pro", "reasonCode": "VALIDATION_REQUIRED"}],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+    assert result.denial_reason == "VALIDATION_REQUIRED"
+
+
+async def test_snake_case_rejection_markers_are_understood(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanion_project": PROJECT_ID,
+            "current_tier": {"id": "gk-pro"},
+            "ineligible_tiers": [{"tier_id": "gk-pro", "reason_code": "VALIDATION_REQUIRED"}],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+    assert result.denial_reason == "VALIDATION_REQUIRED"
+
+
+async def test_rejection_of_another_tier_with_a_known_reason_is_ignorable(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "currentTier": {"id": "gk-pro"},
+            "ineligibleTiers": [{"tierId": "tier-pro", "reasonCode": "DASHER_USER"}],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+    assert result.denial_reason is None
+
+
+@pytest.mark.parametrize(
+    ("block", "denial_reason"),
+    [
+        ("not-a-list", None),  # malformed block
+        ([{"reasonCode": "DASHER_USER"}], "DASHER_USER"),  # rejection with no usable tier id
+        ([{"tierId": "tier-pro", "reasonCode": "SOMETHING_NEW"}], None),  # unknown reason cannot be ignored
+        ([{"tierId": "tier-pro", "reasonCode": 7}], None),  # malformed reason
+    ],
+)
+async def test_uninterpretable_ineligible_tier_blocks_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, block: Any, denial_reason: str | None
+) -> None:
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "currentTier": {"id": "gk-pro"},
+            "ineligibleTiers": block,
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+    assert result.denial_reason == denial_reason
+
+
+async def test_empty_ineligible_tiers_block_is_not_a_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Upstream's validator loops the entries, so an empty block validates and
+    # the login proceeds on the remaining evidence.
+    result = await _load_verdict(
+        monkeypatch,
+        {
+            "cloudaicompanionProject": PROJECT_ID,
+            "currentTier": {"id": "gk-pro"},
+            "ineligibleTiers": [],
+        },
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.CONFIRMED
+    assert result.denial_reason is None
+
+
+async def test_ineligible_tiers_block_without_any_tier_evidence_is_ineligible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With no resolvable tier to compare against, any present rejection block
+    # rejects: upstream fails the login outright in this shape.
+    result = await _load_verdict(
+        monkeypatch,
+        {"ineligibleTiers": [{"tierId": "tier-pro", "reasonCode": "INELIGIBLE_ACCOUNT"}]},
+    )
+
+    assert result.eligibility is AntigravityEligibilityVerdict.INELIGIBLE
+    assert result.denial_reason == "INELIGIBLE_ACCOUNT"
+
+
+# -- activation probe (client -> service seam) ---------------------------------
+
+
+async def test_activation_probe_runs_catalog_only_on_a_confirmed_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.account_providers.antigravity_activation import (
+        AntigravityActivationProbeOptions,
+        probe_antigravity_account,
+    )
+    from app.modules.account_providers.repository import ProviderAccountCredentials
+
+    session = _FakeSession(
+        responses=[
+            _FakeResponse(
+                status=200,
+                data={"cloudaicompanionProject": PROJECT_ID, "paidTier": {"id": "tier-pro"}},
+            ),
+            _FakeResponse(status=200, data={"models": {"gemini-3-pro": {}, "gemini-3-flash": {}}}),
+        ]
+    )
+    _install_session(monkeypatch, session)
+
+    evidence = await probe_antigravity_account(
+        ProviderAccountCredentials(access_token=ACCESS_TOKEN, refresh_token=REFRESH_TOKEN, id_token=None),
+        AntigravityActivationProbeOptions(allow_direct_egress=True),
+    )
+
+    assert evidence.verdict is AntigravityEligibilityVerdict.CONFIRMED
+    assert evidence.denial_reason is None
+    assert evidence.project_id == PROJECT_ID
+    assert evidence.tier_id == "tier-pro"
+    assert evidence.catalog_model_ids == ("gemini-3-flash", "gemini-3-pro")
+    assert [call["url"] for call in session.calls] == [
+        f"{ANTIGRAVITY_DAILY_CLOUDCODE_BASE_URL}{ANTIGRAVITY_LOAD_CODE_ASSIST_PATH}",
+        f"{ANTIGRAVITY_DAILY_CLOUDCODE_BASE_URL}{ANTIGRAVITY_AVAILABLE_MODELS_PATH}",
+    ]
+    assert session.calls[1]["json"] == {"project": PROJECT_ID}
+
+
+async def test_activation_probe_skips_catalog_and_quota_without_a_confirmed_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.account_providers.antigravity_activation import (
+        AntigravityActivationProbeOptions,
+        probe_antigravity_account,
+    )
+    from app.modules.account_providers.repository import ProviderAccountCredentials
+
+    session = _FakeSession(response=_FakeResponse(status=200, data={"currentTier": {"id": "gk-pro"}}))
+    _install_session(monkeypatch, session)
+
+    evidence = await probe_antigravity_account(
+        ProviderAccountCredentials(access_token=ACCESS_TOKEN, refresh_token=REFRESH_TOKEN, id_token=None),
+        AntigravityActivationProbeOptions(allow_direct_egress=True, require_quota_probe=True),
+    )
+
+    assert evidence.verdict is AntigravityEligibilityVerdict.MISSING_PROJECT
+    assert evidence.catalog_model_ids == ()
+    assert evidence.tier_id == "gk-pro"
+    assert len(session.calls) == 1
+
+
+async def test_activation_probe_runs_quota_only_when_demanded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.account_providers.antigravity_activation import (
+        AntigravityActivationProbeOptions,
+        probe_antigravity_account,
+    )
+    from app.modules.account_providers.repository import ProviderAccountCredentials
+
+    confirmed = {"cloudaicompanionProject": PROJECT_ID, "currentTier": {"id": "gk-pro"}}
+    without_quota = _FakeSession(
+        responses=[
+            _FakeResponse(status=200, data=confirmed),
+            _FakeResponse(status=200, data={"models": {"gemini-3-pro": {}}}),
+        ]
+    )
+    _install_session(monkeypatch, without_quota)
+    evidence = await probe_antigravity_account(
+        ProviderAccountCredentials(access_token=ACCESS_TOKEN, refresh_token=REFRESH_TOKEN, id_token=None),
+        AntigravityActivationProbeOptions(allow_direct_egress=True),
+    )
+    assert evidence.catalog_model_ids == ("gemini-3-pro",)
+    assert len(without_quota.calls) == 2
+
+    with_quota = _FakeSession(
+        responses=[
+            _FakeResponse(status=200, data=confirmed),
+            _FakeResponse(status=200, data={"models": {"gemini-3-pro": {}}}),
+            _FakeResponse(
+                status=200,
+                data={"groups": [{"buckets": [{"modelId": "gemini-3-pro", "remainingFraction": 0.5}]}]},
+            ),
+        ]
+    )
+    _install_session(monkeypatch, with_quota)
+    evidence = await probe_antigravity_account(
+        ProviderAccountCredentials(access_token=ACCESS_TOKEN, refresh_token=REFRESH_TOKEN, id_token=None),
+        AntigravityActivationProbeOptions(allow_direct_egress=True, require_quota_probe=True),
+    )
+    assert evidence.verdict is AntigravityEligibilityVerdict.CONFIRMED
+    assert [call["url"] for call in with_quota.calls][-1] == (
+        f"{ANTIGRAVITY_DAILY_CLOUDCODE_BASE_URL}{ANTIGRAVITY_QUOTA_SUMMARY_PATH}"
+    )
+    assert with_quota.calls[-1]["json"] == {"project": PROJECT_ID}
