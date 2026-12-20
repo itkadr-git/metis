@@ -267,6 +267,7 @@ async def test_internal_backend_uses_one_shared_supervisor(monkeypatch, store) -
 
         assert isinstance(client, LocalAutologinClient)
         assert client._store is store
+        assert isinstance(second, LocalAutologinClient)
         assert second._supervisor is client._supervisor
     finally:
         await close_local_autologin_supervisor()
@@ -407,6 +408,20 @@ def test_attempt_ownership_survives_restart_and_rejects_stale_completion(store) 
     assert restored.load_state(second)["state"] == "running"
     assert restored.finish_attempt(second, replacement, status="failed", step="cancelled", now=1008)
     assert restored.load_state(second)["failures"] == 0
+
+
+def test_poll_heartbeat_preserves_the_owner_visible_step(store) -> None:
+    n = store.create_account("first@example.org")
+    _complete_credentials(store, n)
+    attempt = store.claim_attempt(n, manual=True, now=1_000)["attempt_id"]
+    assert store.heartbeat_attempt(n, attempt, status="need_help", step="captcha", now=1_001)
+    assert store.heartbeat_attempt(n, attempt, step="login_poll", now=1_002)
+    state = store.load_state(n)
+    assert state["state"] == "need_help"
+    assert state["step"] == "captcha"
+    assert store.heartbeat_attempt(n, attempt, status="running", step="resumed", now=1_003)
+    assert store.load_state(n)["step"] == "resumed"
+    assert store.finish_attempt(n, attempt, status="failed", step="cancelled", now=1_004)
 
 
 def test_automatic_attempt_gates_and_manual_retry(store) -> None:

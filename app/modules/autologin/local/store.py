@@ -25,16 +25,17 @@ _RETRY_GAP_SECONDS = 30 * 60
 _QUEUE_START_GAP_SECONDS = 90
 _MAX_FAILURES = 3
 _INBOX_KINDS = frozenset({"phone", "phone_replace", "sms_code", "country"})
-_PROVIDERS = frozenset({"openai", "github_copilot", "grok"})
+_PROVIDERS = frozenset({"openai", "github_copilot", "grok", "cursor"})
 # Required credential fields per record provider. The OpenAI/ChatGPT record
 # keeps its original completeness rule (email, password and a TOTP secret);
-# a GitHub Copilot record needs only email and password -- GitHub two-factor
+# Copilot, Grok and Cursor records need only email and password -- two-factor
 # codes are taken from the stored secret when present, or asked from the
 # owner through the SMS-code inbox when not.
 _PROVIDER_REQUIRED_CREDENTIALS = {
     "openai": ("email", "password", "totp_secret"),
     "github_copilot": ("email", "password"),
     "grok": ("email", "password"),
+    "cursor": ("email", "password"),
 }
 
 
@@ -325,7 +326,9 @@ class LocalAutologinStore:
             if status is not None:
                 fields["state"] = status
             if step is not None:
-                fields["step"] = step
+                current_state = self.load_state(n).get("state")
+                if status is not None or current_state in (None, "running"):
+                    fields["step"] = step
             if verification_url is not None:
                 fields["verification_url"] = verification_url
             if user_code is not None:

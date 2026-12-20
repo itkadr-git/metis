@@ -43,7 +43,7 @@ class LocalAutologinImporter:
         keep_profiles: bool = False,
         provider: str = "openai",
     ) -> dict[str, Any]:
-        if provider not in {"openai", "github_copilot", "grok"}:
+        if provider not in {"openai", "github_copilot", "grok", "cursor"}:
             raise ValueError("Unknown autologin record provider")
         for record in records:
             n = self._find_account(record)

@@ -28,11 +28,14 @@ instead of consuming unbounded memory.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from datetime import datetime
+from typing import Any, Final, Literal
+from urllib.parse import urlencode
 
 import aiohttp
 from aiohttp_socks import ProxyConnectionError, ProxyError, ProxyTimeoutError
@@ -48,6 +51,7 @@ from app.core.clients.http import lease_http_session
 from app.core.types import JsonObject, JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.core.utils.request_id import get_request_id
+from app.core.utils.time import from_epoch_seconds, to_utc_naive
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,33 @@ CURSOR_OAUTH_CLIENT_ID: Final[str] = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
 EXCHANGE_USER_API_KEY_PATH: Final[str] = "/auth/exchange_user_api_key"
 OAUTH_TOKEN_PATH: Final[str] = "/oauth/token"
 CURRENT_PERIOD_USAGE_PATH: Final[str] = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+
+# --- Deep-control sign-in handshake -------------------------------------------
+#
+# The supported automated Cursor sign-in is the CLI's "deep control" login:
+# the browser opens the login URL carrying a PKCE S256 challenge and a request
+# uuid, the user signs in and approves on the Cursor login page, and the
+# tokens are released through a bounded poll that presents the matching PKCE
+# verifier and uuid. No authorization code ever travels through a
+# custom-scheme redirect, so a plain login browser completes the whole flow.
+# The endpoints and answer shapes follow the public CLI implementations of
+# this handshake; they are not formally documented upstream, and every
+# deviation surfaces as a fixed credential-safe failure instead of a guess.
+
+# Public Cursor login host serving the browser-facing sign-in page.
+CURSOR_LOGIN_BASE_URL: Final[str] = "https://cursor.com"
+# The browser-facing login path on the login host.
+LOGIN_DEEP_CONTROL_PATH: Final[str] = "/loginDeepControl"
+# The token-release poll path on the API host.
+LOGIN_POLL_PATH: Final[str] = "/auth/poll"
+# The deep-control login keeps the established public Cursor application id
+# used by the existing refresh grant (`refresh_ide_token`). The CLI-shaped
+# `redirectTarget=cli` only controls the portal's completion behavior.
+CURSOR_LOGIN_CLIENT_ID: Final[str] = CURSOR_OAUTH_CLIENT_ID
+# Fixed credential-safe failure for a poll the upstream rejects definitively
+# (unknown or expired request uuid, denied approval): it never echoes the
+# uuid or the verifier and never carries upstream response text.
+LOGIN_POLL_REJECTED_MESSAGE: Final[str] = "Cursor login request was rejected or expired; start a new sign-in"
 
 # Total timeout of one Cursor HTTP exchange; fixed like the OAuth and usage
 # clients (PRINCIPLES.md P2). Callers may still pass ``timeout_seconds``.
@@ -159,6 +190,46 @@ class CursorTokenRefreshResult:
     access_token: str
     id_token: str
     should_logout: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CursorLoginTokens:
+    """Tokens released by one completed deep-control login.
+
+    ``refresh_token`` is the durable credential the documented refresh grant
+    renews; ``id_token`` stays absent when upstream releases none.
+    """
+
+    access_token: str
+    refresh_token: str
+    id_token: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CursorLoginPoll:
+    """One bounded token-release poll answer.
+
+    ``pending`` — the browser has not approved the login yet; ``rate_limited``
+    — upstream asked to slow down and the caller should keep polling later;
+    ``success`` — carries the released tokens.
+    """
+
+    status: Literal["pending", "rate_limited", "success"]
+    tokens: CursorLoginTokens | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CursorAccountClaims:
+    """Identity claims decoded (unverified) from a Cursor session JWT.
+
+    Identity-only helper result: claim strings and expiry, never the token
+    itself. Malformed tokens yield empty claims.
+    """
+
+    subject: str | None
+    email: str | None
+    name: str | None
+    expires_at: datetime | None
 
 
 class CursorPlanUsage(BaseModel):
@@ -388,6 +459,154 @@ async def fetch_current_period_usage(
     )
 
 
+def build_login_deep_control_url(
+    code_challenge: str,
+    request_uuid: str,
+    *,
+    base_url: str | None = None,
+) -> str:
+    """Build the deep-control login URL for one PKCE challenge and request uuid.
+
+    Pure URL construction: nothing here performs I/O. ``mode=login`` with
+    ``redirectTarget=cli`` selects the CLI login handshake whose tokens are
+    released through :func:`poll_login_session` instead of a custom-scheme
+    redirect, so a plain login browser can carry the whole sign-in.
+    """
+
+    if not code_challenge.strip():
+        raise ValueError("login URL requires a PKCE code challenge")
+    if not request_uuid.strip():
+        raise ValueError("login URL requires a request uuid")
+    query = urlencode(
+        {
+            "challenge": code_challenge,
+            "uuid": request_uuid,
+            "mode": "login",
+            "redirectTarget": "cli",
+        }
+    )
+    return f"{(base_url or CURSOR_LOGIN_BASE_URL).rstrip('/')}{LOGIN_DEEP_CONTROL_PATH}?{query}"
+
+
+def extract_cursor_account_claims(token: str) -> CursorAccountClaims:
+    """Extract account claims from a Cursor session JWT (unverified decode).
+
+    Identity-only helper mirroring the xAI client's: returns claim strings and
+    expiry, never the token itself. Malformed tokens yield empty claims, and
+    nothing here logs.
+    """
+
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return CursorAccountClaims(subject=None, email=None, name=None, expires_at=None)
+        payload = parts[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(data, dict):
+            return CursorAccountClaims(subject=None, email=None, name=None, expires_at=None)
+    except Exception:
+        return CursorAccountClaims(subject=None, email=None, name=None, expires_at=None)
+    raw_subject = data.get("sub")
+    raw_email = data.get("email")
+    raw_name = data.get("name")
+    return CursorAccountClaims(
+        subject=raw_subject if isinstance(raw_subject, str) and raw_subject else None,
+        email=raw_email if isinstance(raw_email, str) and raw_email else None,
+        name=raw_name if isinstance(raw_name, str) and raw_name else None,
+        expires_at=_claim_expiry(data.get("exp")),
+    )
+
+
+def _claim_expiry(raw_exp: object) -> datetime | None:
+    """Parse a JWT unix-seconds ``exp`` claim into the stored UTC-naive shape."""
+
+    if isinstance(raw_exp, bool) or raw_exp is None:
+        return None
+    value: int | float | None = None
+    if isinstance(raw_exp, (int, float)):
+        value = raw_exp
+    elif isinstance(raw_exp, str) and raw_exp.isascii() and raw_exp.isdigit():
+        value = int(raw_exp)
+    if value is None:
+        return None
+    try:
+        parsed = from_epoch_seconds(value)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return to_utc_naive(parsed) if parsed is not None else None
+
+
+async def poll_login_session(
+    request_uuid: str,
+    code_verifier: str,
+    *,
+    base_url: str | None = None,
+    timeout_seconds: float | None = None,
+    session: aiohttp.ClientSession | None = None,
+    route: ResolvedUpstreamRoute | None = None,
+    codex_client: CodexClient | None = None,
+    allow_direct_egress: bool = False,
+) -> CursorLoginPoll:
+    """Run ONE bounded token-release poll of the deep-control login.
+
+    GETs ``<api>/auth/poll`` with the request uuid and the PKCE verifier as
+    the query. ``404`` means the browser has not approved yet (``pending``);
+    ``429`` asks to slow down (``rate_limited``); ``200`` releases the tokens
+    (``success``). The definitive rejections the public CLI clients observe
+    (400/401/403/410) and every other failure raise
+    :class:`CursorClientError`, so the caller decides between retrying with
+    its own transient budget and failing the login. The URL (which carries
+    the verifier) is never logged: transport failures surface through the
+    fixed credential-free message.
+    """
+
+    require_route_or_direct_egress_opt_in(
+        route=route,
+        allow_direct_egress=allow_direct_egress,
+        operation="Cursor login poll",
+    )
+    if not request_uuid.strip():
+        raise ValueError("login poll requires a request uuid")
+    if not code_verifier.strip():
+        raise ValueError("login poll requires a PKCE code verifier")
+    query = urlencode({"uuid": request_uuid, "verifier": code_verifier})
+    url = f"{_cursor_url(LOGIN_POLL_PATH, base_url)}?{query}"
+    outcome = await _get_and_read(
+        url,
+        operation="login poll",
+        timeout_seconds=timeout_seconds or CURSOR_TIMEOUT_SECONDS,
+        route=route,
+        codex_client=codex_client,
+        session=session,
+    )
+    if outcome.truncated:
+        raise _response_too_large(outcome.status)
+    if outcome.status == 404:
+        return CursorLoginPoll(status="pending")
+    if outcome.status == 429:
+        return CursorLoginPoll(status="rate_limited")
+    if outcome.status >= 400:
+        raise _error_from_outcome(outcome, fallback=LOGIN_POLL_REJECTED_MESSAGE)
+    payload = outcome.payload
+    if payload is None:
+        logger.warning("Cursor login poll response invalid request_id=%s", get_request_id())
+        raise CursorClientError(INVALID_RESPONSE_CODE, "Cursor login poll response invalid", outcome.status)
+    access_token = payload.get("accessToken")
+    refresh_token = payload.get("refreshToken")
+    id_token = payload.get("idToken")
+    if not isinstance(access_token, str) or not access_token or not isinstance(refresh_token, str) or not refresh_token:
+        logger.warning("Cursor login poll response invalid request_id=%s", get_request_id())
+        raise CursorClientError(INVALID_RESPONSE_CODE, "Cursor login poll response missing tokens", outcome.status)
+    return CursorLoginPoll(
+        status="success",
+        tokens=CursorLoginTokens(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            id_token=id_token if isinstance(id_token, str) and id_token else None,
+        ),
+    )
+
+
 def _cursor_url(path: str, base_url: str | None) -> str:
     return f"{(base_url or CURSOR_API_BASE_URL).rstrip('/')}{path}"
 
@@ -420,8 +639,58 @@ async def _post_and_read(
     session: aiohttp.ClientSession | None,
 ) -> _UpstreamOutcome:
     """POST the JSON body and read a bounded response through one transport."""
+    return await _request_and_read(
+        "POST",
+        url,
+        operation=operation,
+        headers=headers,
+        body=body,
+        timeout_seconds=timeout_seconds,
+        route=route,
+        codex_client=codex_client,
+        session=session,
+    )
+
+
+async def _get_and_read(
+    url: str,
+    *,
+    operation: str,
+    timeout_seconds: float,
+    route: ResolvedUpstreamRoute | None,
+    codex_client: CodexClient | None,
+    session: aiohttp.ClientSession | None,
+) -> _UpstreamOutcome:
+    """GET and read a bounded response through one transport."""
+    return await _request_and_read(
+        "GET",
+        url,
+        operation=operation,
+        headers=_poll_headers(),
+        body=None,
+        timeout_seconds=timeout_seconds,
+        route=route,
+        codex_client=codex_client,
+        session=session,
+    )
+
+
+async def _request_and_read(
+    method: str,
+    url: str,
+    *,
+    operation: str,
+    headers: dict[str, str],
+    body: dict[str, str] | None,
+    timeout_seconds: float,
+    route: ResolvedUpstreamRoute | None,
+    codex_client: CodexClient | None,
+    session: aiohttp.ClientSession | None,
+) -> _UpstreamOutcome:
+    """Run one bounded request through the direct or the routed transport."""
     if route is not None:
-        return await _post_via_route(
+        return await _request_via_route(
+            method,
             url,
             route=route,
             codex_client=codex_client,
@@ -430,7 +699,8 @@ async def _post_and_read(
             body=body,
             timeout_seconds=timeout_seconds,
         )
-    return await _post_direct(
+    return await _request_direct(
+        method,
         url,
         session=session,
         operation=operation,
@@ -440,16 +710,17 @@ async def _post_and_read(
     )
 
 
-async def _post_direct(
+async def _request_direct(
+    method: str,
     url: str,
     *,
     session: aiohttp.ClientSession | None,
     operation: str,
     headers: dict[str, str],
-    body: dict[str, str],
+    body: dict[str, str] | None,
     timeout_seconds: float,
 ) -> _UpstreamOutcome:
-    """Direct-egress POST over the shared outbound session.
+    """Direct-egress request over the shared outbound session.
 
     Uses the shared session lease (environment/SOCKS proxy policy included).
     Transport failures map to the fixed credential-free message and are
@@ -458,7 +729,11 @@ async def _post_direct(
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     try:
         async with lease_http_session(session) as client_session:
-            async with client_session.post(url, headers=headers, json=body, timeout=timeout) as resp:
+            if method == "POST":
+                outcome_ctx = client_session.post(url, headers=headers, json=body, timeout=timeout)
+            else:
+                outcome_ctx = client_session.get(url, headers=headers, timeout=timeout)
+            async with outcome_ctx as resp:
                 return await _read_outcome(resp)
     except (
         aiohttp.ClientError,
@@ -478,17 +753,18 @@ async def _post_direct(
         raise CursorClientError(CURSOR_TRANSPORT_ERROR_CODE, CURSOR_TRANSPORT_ERROR_MESSAGE) from None
 
 
-async def _post_via_route(
+async def _request_via_route(
+    method: str,
     url: str,
     *,
     route: ResolvedUpstreamRoute,
     codex_client: CodexClient | None,
     operation: str,
     headers: dict[str, str],
-    body: dict[str, str],
+    body: dict[str, str] | None,
     timeout_seconds: float,
 ) -> _UpstreamOutcome:
-    """Routed POST through the resolved upstream proxy route.
+    """Routed request through the resolved upstream proxy route.
 
     Reuses the shared route transport (native egress or proxy session) the
     OAuth client uses, so routed Cursor traffic follows the same endpoint
@@ -497,15 +773,11 @@ async def _post_via_route(
     """
     owns_codex_client = codex_client is None
     active_codex_client = codex_client or CodexClient(create_codex_session())
+    request_kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout_seconds}
+    if body is not None:
+        request_kwargs["json"] = body
     try:
-        resp = await active_codex_client.request(
-            "POST",
-            url,
-            route=route,
-            headers=headers,
-            json=body,
-            timeout=timeout_seconds,
-        )
+        resp = await active_codex_client.request(method, url, route=route, **request_kwargs)
     except CodexTransportError as exc:
         logger.warning(
             "Cursor %s transport failure request_id=%s exception_type=%s",
@@ -520,6 +792,14 @@ async def _post_via_route(
             if callable(close):
                 await close()
     return await _read_outcome(resp)
+
+
+def _poll_headers() -> dict[str, str]:
+    headers = {"Accept": "application/json"}
+    request_id = get_request_id()
+    if request_id:
+        headers["x-request-id"] = request_id
+    return headers
 
 
 async def _read_outcome(resp: Any) -> _UpstreamOutcome:

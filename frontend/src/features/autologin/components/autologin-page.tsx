@@ -35,6 +35,12 @@ import { getErrorMessage } from "@/utils/errors";
 
 const SELECTED_KEY = "codex-lb-autologin-account";
 const SEPARATORS_KEY = "codex-lb-autologin-separators";
+const PROVIDER_LABELS: Record<AutologinImportProvider, string> = {
+  openai: "autologin.import.providerOpenai",
+  grok: "autologin.import.providerGrok",
+  github_copilot: "autologin.import.providerCopilot",
+  cursor: "autologin.import.providerCursor",
+};
 
 type ActionInput = {
   kind: "retry" | "cancel" | "reload" | "back" | "phone" | "replace" | "clearPhone" | "sms" | "refreshSms" | "nextLink" | "retrySms" | "click" | "delete";
@@ -246,6 +252,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
                 onChange={(event) => setProvider(event.target.value as AutologinImportProvider)}
               >
                 <option value="openai">{t("autologin.import.providerOpenai")}</option>
+                <option value="cursor">{t("autologin.import.providerCursor")}</option>
                 <option value="grok">{t("autologin.import.providerGrok")}</option>
                 <option value="github_copilot">{t("autologin.import.providerCopilot")}</option>
               </select>
@@ -257,7 +264,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
               className="min-h-36 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={isCopilot ? undefined : t(provider === "grok" ? "autologin.import.placeholderGrok" : "autologin.import.placeholder")}
+              placeholder={isCopilot ? undefined : t(provider === "openai" ? "autologin.import.placeholder" : "autologin.import.placeholderOptionalTotp")}
               aria-label={t("autologin.import.batchLabel")}
               aria-describedby={isCopilot ? copilotFormatId : undefined}
               required
@@ -323,7 +330,10 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
               <h2 className="text-sm font-semibold">{selected ? t("autologin.current.title", { n: selected.n }) : t("autologin.current.none")}</h2>
               <p className="mt-1 break-all text-xs text-muted-foreground">{selected?.email || selected?.label || t("autologin.current.noEmail")}</p>
             </div>
-            {selected ? <Badge variant="outline">{t(`autologin.states.${selected.auto.state === "idle" ? selected.state : selected.auto.state}`, { defaultValue: selected.state })}</Badge> : null}
+            {selected ? <div className="flex flex-wrap justify-end gap-2">
+              <Badge variant="secondary">{t(PROVIDER_LABELS[selected.provider])}</Badge>
+              <Badge variant="outline">{t(`autologin.states.${selected.auto.state === "idle" ? selected.state : selected.auto.state}`, { defaultValue: selected.state })}</Badge>
+            </div> : null}
           </div>
           {selected?.error || selected?.auto.error ? <AlertMessage className="mt-3" variant="error">{selected.error || selected.auto.error}</AlertMessage> : null}
           {selected?.queue ? <p className="mt-3 text-xs">{t("autologin.current.queuePosition", selected.queue)}</p> : null}

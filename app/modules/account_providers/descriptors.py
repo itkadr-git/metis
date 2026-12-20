@@ -131,8 +131,10 @@ CURSOR_PROVIDER: Final[ProviderDescriptor] = ProviderDescriptor(
     display_name="Cursor",
     identity_family=ProviderIdentityFamily.CURSOR,
     capabilities=frozenset({ProviderCapability.REQUEST_SERVING}),
-    # `exchange_user_api_key` trades a Cursor API key for a short-lived
-    # access token and mints no refresh token: profile-optional.
+    # Two credential paths share the optional refresh profile: the
+    # `exchange_user_api_key` trade mints no refresh token, while the
+    # deep-control sign-in flow yields a durable one -- so an import
+    # legitimately carries either.
     refresh_required=False,
 )
 

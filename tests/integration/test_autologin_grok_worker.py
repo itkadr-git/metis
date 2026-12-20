@@ -80,7 +80,7 @@ DONE_PAGE = PageSnapshot(
     text="Authorization successful. You can close this window.",
     ready="complete",
 )
-SIGNIN_PAGES = [BLANK, DEVICE_PAGE, DEVICE_PAGE, CONSENT_PAGE, DONE_PAGE]
+SIGNIN_PAGES = [BLANK, DEVICE_PAGE, CONSENT_PAGE, DONE_PAGE]
 
 
 class FakeBrowser:
@@ -88,6 +88,7 @@ class FakeBrowser:
         self._store = store
         self._n = n
         self._pages = list(pages)
+        self._current: PageSnapshot | None = None
         self.typed: list[str] = []
         self.state_snapshots: list[dict[str, Any]] = []
 
@@ -95,7 +96,8 @@ class FakeBrowser:
         self.state_snapshots.append(dict(self._store.load_state(self._n)))
         if not self._pages:
             raise AssertionError("FakeBrowser ran out of scripted pages")
-        return self._pages.pop(0)
+        self._current = self._pages.pop(0)
+        return self._current
 
     async def goto(self, url: str) -> None:
         return None
@@ -107,6 +109,8 @@ class FakeBrowser:
         return True
 
     async def focus(self, kind: str) -> bool:
+        if self._current is not None:
+            self._pages.insert(0, self._current)
         return True
 
     async def type_text(self, text: str) -> None:

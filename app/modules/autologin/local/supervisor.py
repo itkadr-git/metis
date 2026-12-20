@@ -9,6 +9,11 @@ from typing import Any, Protocol, cast
 
 from app.core.config.settings import get_settings
 from app.modules.autologin.local.copilot_worker import build_local_copilot_attempt_worker
+from app.modules.autologin.local.cursor_worker import (
+    CURSOR_AUTOLOGIN_PROVIDER,
+    CURSOR_BROWSER_HOSTS,
+    build_local_cursor_attempt_worker,
+)
 from app.modules.autologin.local.driver import (
     AttemptFailed,
     AttemptParked,
@@ -72,8 +77,20 @@ class BrowserFactory(Protocol):
     ) -> BrowserHandle: ...
 
 
+# Per-provider navigation hosts; the default (``openai``) answer is ``None``:
+# the browser agent client then keeps its built-in OpenAI sign-in allowlist.
+# A Grok record widens the allowlist to its xAI hosts and a Cursor record to
+# the Cursor login hosts, each for that attempt only; there is no
+# allow-anything mode.
+_PROVIDER_BROWSER_HOSTS: dict[str, tuple[str, ...] | None] = {
+    "github_copilot": ("github.com",),
+    GROK_AUTOLOGIN_PROVIDER: GROK_BROWSER_HOSTS,
+    CURSOR_AUTOLOGIN_PROVIDER: CURSOR_BROWSER_HOSTS,
+}
+
+
 def _provider_browser_hosts(provider: str) -> tuple[str, ...] | None:
-    return {"github_copilot": ("github.com",), GROK_AUTOLOGIN_PROVIDER: GROK_BROWSER_HOSTS}.get(provider)
+    return _PROVIDER_BROWSER_HOSTS.get(provider)
 
 
 class AttemptWorker(Protocol):
@@ -414,6 +431,7 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
                 builder = {
                     "github_copilot": build_local_copilot_attempt_worker,
                     GROK_AUTOLOGIN_PROVIDER: build_local_grok_attempt_worker,
+                    CURSOR_AUTOLOGIN_PROVIDER: build_local_cursor_attempt_worker,
                 }.get(store.account_provider(n), build_local_attempt_worker)
                 return builder(
                     store,

@@ -3,7 +3,7 @@ import { z } from "zod";
 export const AutologinAccountSchema = z.object({
   n: z.number().int(),
   label: z.string().default(""),
-  provider: z.string().default("openai"),
+  provider: z.enum(["openai", "github_copilot", "grok", "cursor"]).default("openai"),
   state: z.string(),
   stateRu: z.string().nullable().optional(),
   error: z.string().nullable().optional(),

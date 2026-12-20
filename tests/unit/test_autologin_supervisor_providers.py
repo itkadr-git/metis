@@ -6,6 +6,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from app.core.crypto import TokenEncryptor
+from app.modules.autologin.local.cursor_worker import CURSOR_BROWSER_HOSTS
 from app.modules.autologin.local.store import LocalAutologinStore
 from app.modules.autologin.local.supervisor import (
     LocalAutologinSupervisor,
@@ -63,6 +64,8 @@ def _add_record(store: LocalAutologinStore, *, provider: str) -> int:
 
 def test_provider_browser_hosts_mapping() -> None:
     assert _provider_browser_hosts("grok") == ("accounts.x.ai", "auth.x.ai")
+    assert _provider_browser_hosts("cursor") == CURSOR_BROWSER_HOSTS
+    assert _provider_browser_hosts("github_copilot") == ("github.com",)
     assert _provider_browser_hosts("openai") is None
     assert _provider_browser_hosts("unknown") is None
 
@@ -96,4 +99,20 @@ async def test_openai_attempt_keeps_the_default_allowlist(tmp_path) -> None:
     await asyncio.wait_for(task, timeout=5)
 
     assert factory.hosts_by_record[n] is None
+    assert store.load_state(n)["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_cursor_attempt_launches_the_browser_with_cursor_hosts(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = _add_record(store, provider="cursor")
+    factory = RecordingFactory()
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=lambda n, a, b: DoneWorker(store, n, a))
+
+    await supervisor.start(n)
+    task = supervisor._attempts[n].task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=5)
+
+    assert factory.hosts_by_record[n] == CURSOR_BROWSER_HOSTS
     assert store.load_state(n)["state"] == "done"

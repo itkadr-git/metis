@@ -117,7 +117,7 @@ def test_import_refuses_an_unknown_provider(tmp_path) -> None:
     store = _store(tmp_path)
     importer = LocalAutologinImporter(store)
     with pytest.raises(ValueError, match="provider"):
-        importer.import_batch("a@x.org;pw1;secret", provider="cursor")
+        importer.import_batch("a@x.org;pw1;secret", provider="undeclared")
 
 
 def test_local_client_passes_provider_through_and_exposes_it(tmp_path) -> None:
@@ -138,3 +138,16 @@ def test_local_client_passes_provider_through_and_exposes_it(tmp_path) -> None:
     by_n = {account["n"]: account for account in accounts}
     assert by_n[n]["provider"] == "grok"
     assert by_n[store.list_accounts()[0]["n"]]["provider"] == "openai"
+
+
+def test_cursor_import_preserves_other_provider_records(tmp_path) -> None:
+    store = _store(tmp_path)
+    importer = LocalAutologinImporter(store)
+    for provider in ("grok", "github_copilot", "cursor"):
+        result = importer.import_batch(f"{provider}@example.org;pw1", provider=provider)
+        n = result["items"][0]["n"]
+        assert store.account_provider(n) == provider
+        assert store.credentials_complete(n)
+    with pytest.raises(LocalAutologinConflictError, match="github_copilot.*cursor"):
+        importer.import_batch("github_copilot@example.org;pw2", provider="cursor")
+    assert store.load_credentials(2)["password"] == "pw1"

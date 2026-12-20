@@ -169,6 +169,34 @@ describe("AutologinPage", () => {
     expect(JSON.stringify(localStorage)).not.toContain("grok@example.com");
   });
 
+  it("imports Cursor credentials through the same automatic sign-in queue", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({
+          created: 1,
+          queuedLogin: 1,
+          items: [{ line: 1, n: 9, result: "created" }],
+          queue: { length: 1 },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sign-in provider" }), "cursor");
+    await user.type(screen.getByLabelText("Account batch"), "cursor@example.com:password");
+    await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
+
+    await waitFor(() => expect(received).toEqual({
+      text: "cursor@example.com:password",
+      provider: "cursor",
+      keepProfiles: false,
+    }));
+  });
+
   it("adds number links without importing an account batch", async () => {
     let received: unknown;
     let accountImports = 0;
@@ -225,6 +253,14 @@ describe("AutologinPage", () => {
     await user.click(screen.getByRole("button", { name: "Submit number" }));
 
     await waitFor(() => expect(received).toEqual({ phone: "+26771234567" }));
+  });
+
+  it("shows the selected account provider", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({
+      accounts: [{ ...account("failed"), provider: "cursor" }],
+    })));
+    renderPage();
+    expect(await screen.findByText("Cursor")).toBeInTheDocument();
   });
 
   it("deletes the selected account after confirmation", async () => {

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.modules.autologin.local.browser import BrowserAgentClient, _navigation_allowed
+from app.modules.autologin.local.cursor_worker import CURSOR_BROWSER_HOSTS
 from app.modules.autologin.local.grok_worker import GROK_BROWSER_HOSTS
 from app.modules.autologin.local.launcher import ChromiumBrowserFactory
 
@@ -82,3 +83,27 @@ def test_launcher_keeps_the_container_default_for_legacy_attempts() -> None:
     )
     assert "RB_ALLOWED_HOSTS=openai.com,chatgpt.com" in args
     assert "RB_ALLOW_ANY=0" in args
+
+
+def test_cursor_attempts_widen_the_allowlist_to_the_cursor_hosts_only() -> None:
+    client = BrowserAgentClient(BASE_URL, TOKEN, allowed_hosts=CURSOR_BROWSER_HOSTS)
+    assert client._allowed_hosts == (
+        "cursor.com",
+        "www.cursor.com",
+        "accounts.spacexsi.com",
+        "accounts.x.ai",
+        "authenticator.cursor.sh",
+    )
+    assert _navigation_allowed("https://cursor.com/loginDeepControl?challenge=x&uuid=y", client._allowed_hosts) is True
+    assert _navigation_allowed("https://www.cursor.com/signin", client._allowed_hosts) is True
+    assert _navigation_allowed("https://sub.cursor.com/path", client._allowed_hosts) is True
+    assert _navigation_allowed("https://accounts.spacexsi.com/sign-in", client._allowed_hosts) is True
+    assert _navigation_allowed("https://accounts.x.ai/sign-in", client._allowed_hosts) is True
+    assert _navigation_allowed("https://authenticator.cursor.sh/login", client._allowed_hosts) is True
+    for foreign in (
+        "https://api2.cursor.sh/auth/poll",
+        "https://cursor.com.evil.com/signin",
+        "https://example.com/login",
+        "http://cursor.com/signin",
+    ):
+        assert _navigation_allowed(foreign, client._allowed_hosts) is False
