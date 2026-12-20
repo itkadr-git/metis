@@ -1,9 +1,10 @@
 """Route-level coverage for the `/api/provider-accounts` dashboard surface.
 
 Every test drives the real FastAPI routes over the shared test application:
-onboard, list and delete go through HTTP, store assertions read the real
-database, and the leakage assertions cover response bodies, captured
-application logs, stored ciphertext columns, and audit rows.
+onboard, list, delete and the lifecycle state transition go through HTTP,
+store assertions read the real database, and the leakage assertions cover
+response bodies, captured application logs, stored ciphertext columns, and
+audit rows.
 """
 
 from __future__ import annotations
@@ -37,9 +38,17 @@ ID_TOKEN = "provider-id-secret"
 ROTATED_ACCESS_TOKEN = "provider-access-rotated"
 ROTATED_REFRESH_TOKEN = "provider-refresh-rotated"
 PLAINTEXT_TOKENS = (ACCESS_TOKEN, REFRESH_TOKEN, ID_TOKEN, ROTATED_ACCESS_TOKEN, ROTATED_REFRESH_TOKEN)
-MUTATION_ACTIONS = ("provider_account_onboarded", "provider_account_deleted")
+MUTATION_ACTIONS = ("provider_account_onboarded", "provider_account_deleted", "provider_account_state_changed")
 ONBOARD_URL = "/api/provider-accounts/onboard"
 LIST_URL = "/api/provider-accounts"
+
+
+def _state_url(provider: str, account_key: str) -> str:
+    return f"/api/provider-accounts/{provider}/{account_key}/state"
+
+
+async def _set_state(client: AsyncClient, provider: str, account_key: str, state: str):
+    return await client.post(_state_url(provider, account_key), json={"state": state})
 
 
 def _onboard_payload(**overrides: object) -> dict[str, object]:
@@ -438,3 +447,224 @@ async def test_no_token_or_ciphertext_leakage_in_responses_and_logs(async_client
         rendered_audit = f"{row.target_id} {row.details}"
         for token in PLAINTEXT_TOKENS:
             assert token not in rendered_audit
+
+
+@pytest.mark.asyncio
+async def test_state_transition_round_trip_pause_and_resume(async_client: AsyncClient):
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload())
+    assert created.status_code == 200, created.text
+
+    paused = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert paused.status_code == 200, paused.text
+    body = paused.json()
+    assert body["changed"] is True
+    assert body["previousState"] == "active"
+    assert body["account"]["provider"] == "gemini"
+    assert body["account"]["accountKey"] == GEMINI_ACCOUNT_KEY
+    assert body["account"]["state"] == "paused"
+
+    listed = await async_client.get(LIST_URL)
+    assert listed.json()["accounts"][0]["state"] == "paused"
+
+    resumed = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "active")
+    assert resumed.status_code == 200, resumed.text
+    body = resumed.json()
+    assert body["changed"] is True
+    assert body["previousState"] == "paused"
+    assert body["account"]["state"] == "active"
+
+    rows = await _stored_rows()
+    assert len(rows) == 1
+    encryptor = TokenEncryptor()
+    assert rows[0].state == "active"
+    assert encryptor.decrypt(rows[0].access_token_encrypted) == ACCESS_TOKEN
+    assert encryptor.decrypt(rows[0].refresh_token_encrypted) == REFRESH_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_same_state_transition_is_an_idempotent_no_write(async_client: AsyncClient):
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload())
+    assert created.status_code == 200, created.text
+    view_before = created.json()["account"]
+
+    same = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "active")
+    assert same.status_code == 200, same.text
+    body = same.json()
+    assert body["changed"] is False
+    assert body["previousState"] == "active"
+    assert body["account"]["state"] == "active"
+    assert body["account"]["updatedAt"] == view_before["updatedAt"]
+
+    # A paused record repeats the same guarantee: paused -> paused is a
+    # no-op, not an undeclared graph move.
+    paused = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["changed"] is True
+    paused_again = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert paused_again.status_code == 200, paused_again.text
+    assert paused_again.json()["changed"] is False
+    assert paused_again.json()["account"]["state"] == "paused"
+
+    rows = await _stored_rows()
+    assert len(rows) == 1
+    encryptor = TokenEncryptor()
+    assert rows[0].state == "paused"
+    assert encryptor.decrypt(rows[0].access_token_encrypted) == ACCESS_TOKEN
+
+    events = await _audit_rows(("provider_account_state_changed",))
+    assert [_details(row)["target_state"] for row in events] == ["active", "paused", "paused"]
+    assert [_details(row)["previous_state"] for row in events] == ["active", "active", "paused"]
+
+
+@pytest.mark.asyncio
+async def test_declared_reauth_and_terminal_transitions_follow_the_graph(async_client: AsyncClient):
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload())
+    assert created.status_code == 200, created.text
+
+    # active -> reauth_required and back are both declared moves.
+    reauth = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "reauth_required")
+    assert reauth.status_code == 200, reauth.text
+    assert reauth.json()["account"]["state"] == "reauth_required"
+    recovered = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "active")
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["account"]["state"] == "active"
+
+    # active -> banned is declared; out of banned only retired exists.
+    banned = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "banned")
+    assert banned.status_code == 200, banned.text
+    assert banned.json()["account"]["state"] == "banned"
+    for target in ("active", "paused", "reauth_required"):
+        refused = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, target)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "provider_state_transition_invalid"
+
+    retired = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "retired")
+    assert retired.status_code == 200, retired.text
+    assert retired.json()["changed"] is True
+
+    # retired is terminal: every move away is refused, a same-state request
+    # stays an idempotent no-op.
+    for target in ("active", "paused", "banned", "reauth_required"):
+        refused = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, target)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "provider_state_transition_invalid"
+    again = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "retired")
+    assert again.status_code == 200, again.text
+    assert again.json()["changed"] is False
+
+    rows = await _stored_rows()
+    assert rows[0].state == "retired"
+
+    events = await _audit_rows(("provider_account_state_changed",))
+    # Four completed transitions plus the idempotent retired no-op; the
+    # seven refused moves wrote nothing.
+    assert [_details(row)["target_state"] for row in events] == [
+        "reauth_required",
+        "active",
+        "banned",
+        "retired",
+        "retired",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_state_transition_reports_missing_and_unknown_safely(async_client: AsyncClient):
+    unknown = await _set_state(async_client, "nonexistent", "some-key", "paused")
+    assert unknown.status_code == 404, unknown.text
+    assert unknown.json()["error"]["code"] == "unknown_provider"
+
+    missing = await _set_state(async_client, "gemini", "absent-key", "paused")
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["error"]["code"] == "provider_account_not_found"
+
+    undeclared = await _set_state(async_client, "gemini", "absent-key", "exploded")
+    assert undeclared.status_code == 422, undeclared.text
+    assert undeclared.json()["error"]["code"] == "validation_error"
+    assert "exploded" not in undeclared.text
+
+    listed = await async_client.get(LIST_URL)
+    assert listed.json() == {"accounts": []}
+    assert await _audit_rows(MUTATION_ACTIONS) == []
+
+
+@pytest.mark.asyncio
+async def test_state_transition_requires_admin_and_write_access(async_client: AsyncClient, app_instance: FastAPI):
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload())
+    assert created.status_code == 200, created.text
+
+    app_instance.dependency_overrides[require_dashboard_admin_access] = _deny_admin()
+    try:
+        denied = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    finally:
+        app_instance.dependency_overrides.pop(require_dashboard_admin_access, None)
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["error"]["code"] == "permission_denied"
+
+    app_instance.dependency_overrides[require_dashboard_write_access] = _deny_write()
+    try:
+        read_only = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    finally:
+        app_instance.dependency_overrides.pop(require_dashboard_write_access, None)
+    assert read_only.status_code == 403, read_only.text
+    assert read_only.json()["error"]["code"] == "read_only_access"
+
+    events = await _audit_rows(("provider_account_state_changed",))
+    assert events == []
+    rows = await _stored_rows()
+    assert rows[0].state == "active"
+
+
+@pytest.mark.asyncio
+async def test_state_transitions_never_carry_token_material(async_client: AsyncClient, caplog):
+    caplog.set_level(logging.DEBUG)
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload())
+    assert created.status_code == 200, created.text
+
+    pause = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert pause.status_code == 200, pause.text
+    same = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert same.status_code == 200, same.text
+    resume = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "active")
+    assert resume.status_code == 200, resume.text
+    banned = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "banned")
+    assert banned.status_code == 200, banned.text
+    refused = await _set_state(async_client, "gemini", GEMINI_ACCOUNT_KEY, "paused")
+    assert refused.status_code == 409, refused.text
+    unknown = await _set_state(async_client, "nonexistent", GEMINI_ACCOUNT_KEY, "paused")
+    assert unknown.status_code == 404, unknown.text
+    missing = await _set_state(async_client, "gemini", "absent-key", "paused")
+    assert missing.status_code == 404, missing.text
+
+    rows = await _stored_rows()
+    assert rows, "expected a stored provider account row to inspect ciphertext"
+    ciphertext_strings: list[str] = []
+    for row in rows:
+        assert row.state == "banned"
+        encryptor = TokenEncryptor()
+        assert encryptor.decrypt(row.access_token_encrypted) == ACCESS_TOKEN
+        assert encryptor.decrypt(row.refresh_token_encrypted) == REFRESH_TOKEN
+        for column in (row.access_token_encrypted, row.refresh_token_encrypted, row.id_token_encrypted):
+            if column is None:
+                continue
+            for token in PLAINTEXT_TOKENS:
+                assert token.encode() not in column
+            ciphertext_strings.append(column.decode("ascii"))
+
+    events = await _audit_rows(("provider_account_state_changed",))
+    assert events
+    for row in events:
+        assert row.target_type == "provider_account"
+        assert row.target_id == f"gemini:{GEMINI_ACCOUNT_KEY}"
+        assert set(_details(row)) == {"provider", "account_key", "previous_state", "target_state"}
+
+    rendered = "\n".join(
+        [created.text, pause.text, same.text, resume.text, banned.text, refused.text, unknown.text, missing.text]
+    )
+    for token in PLAINTEXT_TOKENS:
+        assert token not in rendered
+        assert token not in caplog.text
+        for row in events:
+            assert token not in f"{row.target_id} {row.details}"
+    for ciphertext in ciphertext_strings:
+        assert ciphertext not in rendered
+        assert ciphertext not in caplog.text

@@ -1,9 +1,10 @@
 """Operator-facing dashboard HTTP surface for the provider account store.
 
 Wires the existing `ProviderAccountRepository` and
-`ProviderAccountOnboardingService` into three routes: a list (optionally one
-provider's only), a single-account onboard/import, and an explicit,
-idempotent delete per (provider key, account key). Every response renders
+`ProviderAccountOnboardingService` into four routes: a list (optionally one
+provider's only), a single-account onboard/import, an explicit, idempotent
+delete per (provider key, account key), and one explicit lifecycle state
+transition per account. Every response renders
 identity, metadata, lifecycle state and timestamps only -- no route touches
 the credential columns or the decryption accessor, so neither a plaintext
 token nor stored ciphertext can enter a response body. Errors map onto safe
@@ -11,11 +12,17 @@ dashboard envelopes carrying only provider keys, account keys and state
 names, per the framework error contract; validation failures answer the
 generic 422 envelope that never echoes field values.
 
-Every route sits behind the dashboard session plus admin access, and both
-mutations additionally require dashboard write access and write one audit
-event each, mirroring the autologin and accounts surfaces. This surface
-stays out of request routing and account selection; OAuth flows, lifecycle
-pause/resume, backup and any frontend are separate changes.
+Every route sits behind the dashboard session plus admin access, and every
+mutation additionally requires dashboard write access and writes one audit
+event, mirroring the autologin and accounts surfaces.
+
+The state route moves one account along the frozen declared transition
+graph (`states.ACCOUNT_STATE_TRANSITIONS`): a same-state request is an
+idempotent no-op, an undeclared move answers the safe 409 envelope, and the
+request schema carries a target state only -- no token is accepted, echoed
+or rewritten, and the store write touches the state column alone. This
+surface stays out of request routing and account selection; OAuth flows,
+backup and any frontend are separate changes.
 """
 
 from __future__ import annotations
@@ -58,6 +65,8 @@ from app.modules.account_providers.schemas import (
     ProviderAccountOnboardRequest,
     ProviderAccountOnboardResponse,
     ProviderAccountsResponse,
+    ProviderAccountStateRequest,
+    ProviderAccountStateResponse,
     ProviderAccountView,
 )
 
@@ -214,4 +223,47 @@ async def delete_provider_account(
         account_key=account_key,
         status="deleted" if removed else "absent",
         removed=removed,
+    )
+
+
+@router.post("/{provider}/{account_key:path}/state", response_model=ProviderAccountStateResponse)
+async def set_provider_account_state(
+    provider: str,
+    account_key: str,
+    payload: ProviderAccountStateRequest,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> ProviderAccountStateResponse:
+    if not account_key.strip():
+        raise DashboardBadRequestError(
+            "Provider account state transitions require a non-empty account key",
+            code="invalid_account_identity",
+        )
+    try:
+        outcome = await context.repository.set_state(provider, account_key, payload.state)
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    if outcome is None:
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+    row = await context.repository.get(provider, account_key)
+    if row is None:  # pragma: no cover - the repository commit precedes this read
+        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+    AuditService.log_async(
+        "provider_account_state_changed",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("provider_account", _target_id(provider, account_key)),
+        details={
+            "provider": provider,
+            "account_key": account_key,
+            "previous_state": outcome.current.value,
+            "target_state": outcome.target.value,
+        },
+    )
+    return ProviderAccountStateResponse(
+        account=_view(context.repository, row),
+        previous_state=outcome.current,
+        changed=outcome.changed,
     )

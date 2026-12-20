@@ -21,8 +21,8 @@ SHALL stay out of request routing and account selection.
 #### Scenario: API mutations leave routing untouched
 
 - **GIVEN** the running proxy with its existing account pool
-- **WHEN** provider accounts are onboarded or deleted through the HTTP
-  surface
+- **WHEN** provider accounts are onboarded, deleted, or state-transitioned
+  through the HTTP surface
 - **THEN** no routing or selection code path consults the surface, and
   the selection behavior is unchanged
 
@@ -137,31 +137,6 @@ validation failures SHALL answer the generic dashboard
 - **THEN** the dashboard envelope reports `validation_error` with a
   message that does not echo any field value
 
-### Requirement: Provider account mutations write audit events
-
-Each completed provider account mutation SHALL write one audit event --
-`provider_account_onboarded` for an onboard/import and
-`provider_account_deleted` for a deletion -- carrying the dashboard
-actor, a `provider_account` target of the provider key and account key,
-and identity/lifecycle details only. A request refused before a mutation
-SHALL write no provider account audit event.
-
-#### Scenario: Onboarding and deletion are audited
-
-- **GIVEN** a dashboard principal with admin and write access
-- **WHEN** an account is onboarded and then deleted, and the deletion is
-  repeated
-- **THEN** one `provider_account_onboarded` event and two
-  `provider_account_deleted` events are recorded with the pair as target
-  and removal or absence as the outcome detail
-
-#### Scenario: Refused mutations leave no audit event
-
-- **GIVEN** a principal without dashboard write access
-- **WHEN** an onboard or delete request is refused
-- **THEN** no provider account audit event is written and the store is
-  unchanged
-
 ### Requirement: The dashboard renders provider accounts on the accounts page
 
 The accounts page SHALL show stored provider accounts with identity metadata,
@@ -191,3 +166,99 @@ routing or lifecycle controls.
 
 - **WHEN** a principal lacks write access
 - **THEN** add and delete controls are disabled
+
+## ADDED Requirements
+
+### Requirement: Operator lifecycle state transitions are explicit and graph-bounded
+
+The provider account surface SHALL expose
+`POST /api/provider-accounts/{provider}/{account_key}/state` behind the
+dashboard session, dashboard admin access, and dashboard write access.
+The request SHALL carry the target lifecycle state only and SHALL have no
+credential field, and a completed move SHALL write the named record's
+lifecycle state column only.
+
+#### Scenario: An operator pauses and resumes one account
+
+- **GIVEN** a stored `active` record and a principal with admin and write
+  access
+- **WHEN** the operator posts target `paused` and then target `active`
+- **THEN** each answer reports the changed record together with its
+  previous state, the record ends `active`, and its stored credentials,
+  metadata, and timestamps are untouched
+
+#### Scenario: A state request without admin or write access is refused
+
+- **GIVEN** a stored record and a principal without dashboard admin or
+  write access
+- **WHEN** a state request is refused
+- **THEN** the answer is the permission envelope (403), nothing is
+  written, and no provider account audit event is recorded
+
+### Requirement: State transition outcomes are idempotent or safely refused
+
+A state transition request naming the record's current lifecycle state
+SHALL succeed as an idempotent no-op that writes nothing. A move outside
+the declared lifecycle transition graph SHALL answer the
+`provider_state_transition_invalid` envelope (409) with nothing written,
+a provider outside the registry SHALL answer `unknown_provider` (404),
+and a record absent from the store SHALL answer
+`provider_account_not_found` (404).
+
+#### Scenario: A same-state request is an idempotent no-op
+
+- **GIVEN** a stored record in `paused`
+- **WHEN** the operator posts target `paused`
+- **THEN** the answer reports no change with `paused` as the previous
+  state and the rendered state, and nothing is written
+
+#### Scenario: Reauth and terminal moves follow the declared graph
+
+- **GIVEN** a stored record in `active`
+- **WHEN** the operator posts `reauth_required`, then `active`, then
+  `banned`
+- **THEN** each declared move succeeds
+- **WHEN** the operator posts any target other than `retired` for the
+  `banned` record, or any target other than `retired` for a `retired`
+  record
+- **THEN** each request answers `provider_state_transition_invalid` (409)
+  with the record unchanged, and `retired` accepts only its idempotent
+  same-state request
+
+#### Scenario: Missing and unknown identities answer safe envelopes
+
+- **GIVEN** a state request naming a provider outside the registry, or a
+  (provider, account key) pair with no stored record
+- **WHEN** the request is answered
+- **THEN** the answer is the `unknown_provider` (404) or
+  `provider_account_not_found` (404) envelope with nothing written and no
+  audit event
+
+## MODIFIED Requirements
+
+### Requirement: Provider account mutations write audit events
+
+Each completed provider account mutation SHALL write one audit event --
+`provider_account_onboarded` for an onboard/import,
+`provider_account_deleted` for a deletion, and
+`provider_account_state_changed` for a lifecycle state transition --
+carrying the dashboard actor, a `provider_account` target of the provider
+key and account key, and identity/lifecycle details only. A request
+refused before a mutation SHALL write no provider account audit event.
+
+#### Scenario: Onboarding, deletion, and state transitions are audited
+
+- **GIVEN** a dashboard principal with admin and write access
+- **WHEN** an account is onboarded, state-transitioned, and then deleted,
+  and the deletion is repeated
+- **THEN** one `provider_account_onboarded` event, one
+  `provider_account_state_changed` event naming the previous and target
+  states, and two `provider_account_deleted` events are recorded with the
+  pair as target and the outcome as the detail
+
+#### Scenario: Refused mutations leave no audit event
+
+- **GIVEN** a principal without dashboard write access
+- **WHEN** an onboard, delete, or state request is refused
+- **THEN** no provider account audit event is written and the store is
+  unchanged

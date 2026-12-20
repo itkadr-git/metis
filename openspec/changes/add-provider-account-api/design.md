@@ -44,6 +44,19 @@ unchanged.
   the credential values only as write-only input fields with bounded
   lengths; response models have no credential field at all.
 
+- **State transitions are one explicit route over the frozen graph**:
+  `POST /api/provider-accounts/{provider}/{account_key}/state` accepts a
+  target state only (the request schema has no credential field, so no
+  token can arrive), keeps same-state requests idempotent no-ops because
+  the declared graph declares no self-loops, reuses the existing
+  `ProviderStateTransitionError` -> `provider_state_transition_invalid`
+  (409) mapping, and writes through a state-only repository method
+  (`ProviderAccountRepository.set_state`) that resolves the provider
+  fail-closed, answers `None` for a missing row (the route maps it to
+  `provider_account_not_found` 404), commits and refreshes, and touches
+  only the state column. The `provider_account_state_changed` audit event
+  carries the previous and target states only.
+
 ## Risks
 
 - A 422 from payload validation could echo field values: the app-wide
@@ -57,5 +70,5 @@ unchanged.
 
 ## Non-goals
 
-OAuth flows, provider clients, routing/selection integration, lifecycle
-pause/resume endpoints, activation programs, backup/restore, frontend.
+OAuth flows, provider clients, routing/selection integration, activation
+programs, backup/restore, frontend.

@@ -27,7 +27,7 @@ from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
-from app.modules.account_providers.states import ProviderAccountState
+from app.modules.account_providers.states import ProviderAccountState, transition_account_state
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,21 @@ class ProviderAccountCredentials:
     access_token: str
     refresh_token: str
     id_token: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAccountStateChange:
+    """Outcome of one state-only lifecycle write, in domain terms.
+
+    Carries the declared lifecycle states the request moved between and
+    whether a write happened. An idempotent same-state request reports
+    `changed=False` with equal states. No credential, metadata, or
+    timestamp fact is included, so the value is safe to render and log.
+    """
+
+    current: ProviderAccountState
+    target: ProviderAccountState
+    changed: bool
 
 
 class ProviderAccountRepository:
@@ -200,6 +215,39 @@ class ProviderAccountRepository:
             return False
         await self._session.commit()
         return True
+
+    async def set_state(
+        self,
+        provider_key: ProviderKey | str,
+        account_key: str,
+        target: ProviderAccountState,
+    ) -> ProviderAccountStateChange | None:
+        """Move one stored account's lifecycle state to `target`, state-only.
+
+        The declared graph (`states.ACCOUNT_STATE_TRANSITIONS`) is the only
+        enforcer: a same-state request is an idempotent no-op that writes
+        nothing and reports `changed=False`, and an undeclared move raises
+        `ProviderStateTransitionError` before any write. A missing row
+        answers `None` so the caller decides the not-found surface. The
+        write touches the state column alone -- credentials, metadata,
+        identity subject and last-refresh stay exactly as stored -- and
+        commits and refreshes before returning, so a caller reusing the
+        session reads the applied state. Errors carry only provider keys,
+        account keys and state names.
+        """
+
+        provider_value = self._resolve_provider_key(provider_key)
+        row = await self._session.get(ProviderAccount, (provider_value, account_key))
+        if row is None:
+            return None
+        current = self._declared_state(row)
+        if current is target:
+            return ProviderAccountStateChange(current=current, target=target, changed=False)
+        transition_account_state(current, target)
+        row.state = target.value
+        await self._session.commit()
+        await self._session.refresh(row)
+        return ProviderAccountStateChange(current=current, target=target, changed=True)
 
     def to_snapshot(self, row: ProviderAccount) -> ProviderAccountSnapshot:
         """Map a stored row onto the immutable domain snapshot of its identity.

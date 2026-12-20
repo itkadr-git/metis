@@ -51,3 +51,19 @@
 - [x] Add provider filtering, write-only onboarding and confirmed deletion.
 - [x] Cover loading, errors, empty state, filtering, secret clearing, permissions and narrow layout.
 - [x] Add locale keys across en/ru/ja/ko/zh-CN and sync dashboard requirements.
+
+## 6. Lifecycle state surface
+
+- [x] Add the state-only repository write
+      (`ProviderAccountRepository.set_state`) with commit/refresh,
+      same-state idempotence, and safe graph errors.
+- [x] Add `POST /api/provider-accounts/{provider}/{account_key}/state`
+      behind admin + write access with the credential-free state request
+      and response schemas and the `provider_account_state_changed` audit
+      event carrying identity, previous state, and target state only.
+- [x] Cover the route on the real HTTP path: the pause/resume round trip,
+      same-state idempotence, reauth and terminal graph constraints,
+      missing and unknown identities, admin and write denial without
+      writes or audit rows, and the token/ciphertext/audit leakage sweep.
+- [x] Extend the delta requirements and sync the canonical
+      `account-providers` spec with the lifecycle contract.

@@ -85,6 +85,27 @@ class ProviderAccountDeleteResponse(DashboardModel):
     removed: bool
 
 
+class ProviderAccountStateRequest(DashboardModel):
+    """One operator lifecycle transition request for a single provider account.
+
+    Carries the target lifecycle state only. The model has no credential
+    field, so a state change can neither receive nor overwrite stored
+    tokens; the declared transition graph decides whether the move happens.
+    """
+
+    state: ProviderAccountState
+
+
+class ProviderAccountStateResponse(DashboardModel):
+    """Outcome of one lifecycle transition request: the stored view plus
+    transition facts. `changed` is `False` for an idempotent same-state
+    request, where `previous_state` equals the rendered account's state."""
+
+    account: ProviderAccountView
+    previous_state: ProviderAccountState
+    changed: bool
+
+
 class GrokDeviceStartResponse(DashboardModel):
     """The offer of one started Grok device flow.
 
