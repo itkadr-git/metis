@@ -50,3 +50,27 @@
 - [x] 4.1 Run the focused integration suite against an isolated throwaway
   database; ruff check/format; `ty check`.
 - [x] 4.2 Validate the change in OpenSpec strict mode.
+
+## 5. Dashboard UI
+
+- [x] 5.1 Add the Copilot device schemas and the api-client functions for
+  `POST /api/provider-accounts/copilot/auth/start` and `.../poll`; no token
+  input renders on the Copilot branch.
+- [x] 5.2 Add `useCopilotDeviceAuth`: explicit start under the account key,
+  interval-driven polling honoring `slow_down`, retryable transport
+  pendings, safe terminals, success with the account/session metadata plus
+  list invalidation, and timer cancellation with late-answer drops on close,
+  provider switch, or unmount.
+- [x] 5.3 Wire the device-flow pane into the add-provider dialog with the
+  safe external verification link, user code, countdown, and session
+  metadata on success; keep the generic and Cursor paths unchanged and the
+  read/write gates intact.
+- [x] 5.4 Translate the new strings across en, ru, ja, ko, zh-CN and keep
+  locale key parity.
+- [x] 5.5 Focused MSW regressions through `ProviderAccountsSection`: start,
+  slow_down, retryable pending, success and list refresh, denial/expiry/error
+  and start refusal, close/unmount cancellation, provider switching.
+- [x] 5.6 Frontend typecheck, lint, focused suites with
+  `NODE_ENV=development`, a production build into a temporary outDir, and
+  strict OpenSpec validation of the change and the canonical
+  `account-providers` spec.

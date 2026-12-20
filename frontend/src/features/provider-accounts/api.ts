@@ -1,6 +1,10 @@
 import { del, get, post } from "@/lib/api-client";
 
 import {
+  CopilotDevicePollRequestSchema,
+  CopilotDeviceStartRequestSchema,
+  CopilotDeviceStartResponseSchema,
+  CopilotDeviceStatusResponseSchema,
   CursorAccountOnboardRequestSchema,
   CursorAccountOnboardResponseSchema,
   GrokDevicePollRequestSchema,
@@ -78,6 +82,22 @@ export function startGrokDeviceAuth() {
 export function pollGrokDeviceAuth(flowId: string) {
   return post(`${GROK_DEVICE_AUTH_BASE_PATH}/poll`, GrokDeviceStatusResponseSchema, {
     body: GrokDevicePollRequestSchema.parse({ flowId }),
+  });
+}
+
+const COPILOT_DEVICE_AUTH_BASE_PATH = `${PROVIDER_ACCOUNTS_BASE_PATH}/copilot/auth`;
+
+/** Opens one GitHub device authorization under the operator's account key. */
+export function startCopilotDeviceAuth(accountKey: string) {
+  return post(`${COPILOT_DEVICE_AUTH_BASE_PATH}/start`, CopilotDeviceStartResponseSchema, {
+    body: CopilotDeviceStartRequestSchema.parse({ accountKey }),
+  });
+}
+
+/** Runs one bounded GitHub token poll for a started Copilot device flow. */
+export function pollCopilotDeviceAuth(flowId: string) {
+  return post(`${COPILOT_DEVICE_AUTH_BASE_PATH}/poll`, CopilotDeviceStatusResponseSchema, {
+    body: CopilotDevicePollRequestSchema.parse({ flowId }),
   });
 }
 

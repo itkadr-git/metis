@@ -48,6 +48,22 @@ for exactly this grant shape.
   `allow_direct_egress=True` and no resolved route, matching the Grok device
   flow's opted-in pooled-session path.
 
+### The add form runs the device flow in one pane
+
+Copilot reuses the add-provider dialog instead of a separate toolbar entry:
+selecting GitHub Copilot swaps the token block for the device-flow pane under
+the shared account-key field, so the write gate, the error surface and the
+clear-on-close discipline stay common, and the wrong-provider paths stay
+regression-tested. The pane owns the RFC 8628 states: the explicit start, the
+safe offer (verification URL as an external link, user code, countdown),
+interval-driven polling that honors `slow_down`, retryable transport
+pendings, safe terminals with restart, and a success view carrying only the
+account result plus session expiry metadata. The hook copies the Grok device
+hook's generation and timer discipline: close, provider switch, or unmount
+bumps the generation, cancels timers, and drops late answers. Starting moves
+focus into the pane because the clicked start button unmounts and the dialog
+would otherwise dismiss itself on the resulting focus loss.
+
 ## Risks / Trade-offs
 
 - A restart during a pending flow loses the in-memory device code; the

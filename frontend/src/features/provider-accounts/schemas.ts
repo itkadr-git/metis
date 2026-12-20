@@ -21,6 +21,9 @@ export const PROVIDER_ACCOUNT_PROVIDERS = [
 /** The provider value that routes the add form to the Cursor onboarding flow. */
 export const CURSOR_PROVIDER_KEY = "cursor";
 
+/** The provider value that routes the add form to the Copilot device-flow branch. */
+export const COPILOT_PROVIDER_KEY = "github_copilot";
+
 export const ProviderAccountSchema = z.object({
   provider: z.string(),
   accountKey: z.string(),
@@ -206,6 +209,47 @@ export const GrokDeviceStatusResponseSchema = z.object({
   previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
 });
 export type GrokDeviceStatusResponse = z.infer<typeof GrokDeviceStatusResponseSchema>;
+
+export type CopilotDeviceFlowStatus = GrokDeviceFlowStatus;
+
+/** The operator's Copilot device-onboarding start: the stable account key only. */
+export const CopilotDeviceStartRequestSchema = z.object({
+  accountKey: z.string().min(1).max(512),
+});
+export type CopilotDeviceStartRequest = z.infer<typeof CopilotDeviceStartRequestSchema>;
+
+/** The RFC 8628 offer of one started Copilot device flow. No device code crosses the wire. */
+export const CopilotDeviceStartResponseSchema = z.object({
+  flowId: z.string().min(1).max(128),
+  verificationUrl: z.string().url(),
+  userCode: z.string().min(1),
+  intervalSeconds: z.number().int().positive(),
+  expiresInSeconds: z.number().int().positive(),
+});
+export type CopilotDeviceStartResponse = z.infer<typeof CopilotDeviceStartResponseSchema>;
+
+export const CopilotDevicePollRequestSchema = z.object({
+  flowId: z.string().min(1).max(128),
+});
+
+/**
+ * Outcome of one Copilot device-flow poll: the shared device-flow shape plus
+ * the session's safe metadata on success -- the expiry instant and the
+ * refresh hint. The durable token, the device code, the session token and
+ * any upstream text have no field here.
+ */
+export const CopilotDeviceStatusResponseSchema = z.object({
+  status: z.enum(GROK_DEVICE_FLOW_STATUSES),
+  errorMessage: z.string().nullable().optional(),
+  intervalSeconds: z.number().int().positive().nullable().optional(),
+  expiresInSeconds: z.number().int().nonnegative().nullable().optional(),
+  account: ProviderAccountSchema.nullable().optional(),
+  created: z.boolean().nullable().optional(),
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
+  sessionExpiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  sessionRefreshInSeconds: z.number().int().nonnegative().nullable().optional(),
+});
+export type CopilotDeviceStatusResponse = z.infer<typeof CopilotDeviceStatusResponseSchema>;
 
 /**
  * Typed outcomes of one Antigravity account-activation request, mirroring the

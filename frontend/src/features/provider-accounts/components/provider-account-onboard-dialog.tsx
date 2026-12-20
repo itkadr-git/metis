@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CopilotDeviceAuthPane } from "./copilot-device-auth-pane";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -21,7 +22,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatCurrency, formatDateTimeInline, formatPercentNullable } from "@/utils/formatters";
+import { useCopilotDeviceAuth } from "@/features/provider-accounts/hooks/use-copilot-device-auth";
 import {
+  COPILOT_PROVIDER_KEY,
   CURSOR_PROVIDER_KEY,
   PROVIDER_ACCOUNT_PROVIDERS,
   type CursorAccountOnboardRequest,
@@ -149,6 +152,18 @@ export function ProviderAccountOnboardDialog({
   const [cursorResult, setCursorResult] = useState<CursorAccountOnboardResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const isCursor = provider === CURSOR_PROVIDER_KEY;
+  const isCopilot = provider === COPILOT_PROVIDER_KEY;
+  const copilotDevice = useCopilotDeviceAuth();
+  const resetCopilotFlow = copilotDevice.reset;
+  // The device flow owns timers and a live server-side offer: leaving the
+  // Copilot branch cancels it instead of polling behind a hidden form.
+  useEffect(() => {
+    if (!isCopilot) {
+      resetCopilotFlow();
+    }
+  }, [isCopilot, resetCopilotFlow]);
+  const copilotFlowActive = isCopilot &&
+    (copilotDevice.state.status === "starting" || copilotDevice.state.status === "pending");
 
   const clearSecrets = () => {
     setAccessToken("");
@@ -162,6 +177,7 @@ export function ProviderAccountOnboardDialog({
     setEmail("");
     setDisplayName("");
     setCursorResult(null);
+    resetCopilotFlow();
     clearSecrets();
   };
 
@@ -177,7 +193,8 @@ export function ProviderAccountOnboardDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || submitting) {
+    if (busy || submitting || isCopilot) {
+      // The device-flow branch starts through its own explicit action only.
       return;
     }
     setSubmitting(true);
@@ -247,13 +264,21 @@ export function ProviderAccountOnboardDialog({
                 id="provider-account-account-key"
                 value={accountKey}
                 onChange={(event) => setAccountKey(event.currentTarget.value)}
-                disabled={dialogBusy}
+                disabled={dialogBusy || copilotFlowActive}
                 autoComplete="off"
                 placeholder={t("providerAccounts.onboardDialog.accountKeyHint")}
               />
             </div>
 
-            {isCursor ? (
+            {isCopilot ? (
+              <CopilotDeviceAuthPane
+                state={copilotDevice.state}
+                accountKey={accountKey}
+                busy={dialogBusy}
+                onStart={(key) => void copilotDevice.start(key)}
+                onDismiss={() => handleOpenChange(false)}
+              />
+            ) : isCursor ? (
               <div className="space-y-2">
                 <Label htmlFor="provider-account-cursor-api-key">
                   {t("providerAccounts.onboardDialog.cursor.apiKey")}
@@ -348,11 +373,13 @@ export function ProviderAccountOnboardDialog({
               </p>
             ) : null}
 
-            <DialogFooter>
-              <Button type="submit" disabled={dialogBusy || !canSubmit}>
-                {t("providerAccounts.onboardDialog.submit")}
-              </Button>
-            </DialogFooter>
+            {!isCopilot ? (
+              <DialogFooter>
+                <Button type="submit" disabled={dialogBusy || !canSubmit}>
+                  {t("providerAccounts.onboardDialog.submit")}
+                </Button>
+              </DialogFooter>
+            ) : null}
           </form>
         )}
       </DialogContent>

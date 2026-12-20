@@ -797,11 +797,12 @@ refused before a mutation SHALL write no provider account audit event.
 ### Requirement: The dashboard renders provider accounts on the accounts page
 
 The accounts page SHALL show provider accounts with identity, lifecycle,
-timestamps and a provider filter. Dashboard admins MAY read it; add/delete
-SHALL require write access. Credential inputs SHALL be write-only and cleared
-after success and close. Cursor SHALL use its dedicated onboarding route and
-safe usage summary. Deletion SHALL require confirmation. The section SHALL NOT
-expose credentials or add OAuth, routing or lifecycle controls.
+timestamps and a provider filter. Dashboard admins MAY read it; add and
+delete SHALL require write access. Credential inputs SHALL be write-only and
+cleared after success and close. Cursor SHALL use its dedicated onboarding
+route; GitHub Copilot SHALL use the device-flow branch without token inputs.
+Deletion SHALL require confirmation. The section SHALL NOT expose credentials
+or add OAuth, routing or lifecycle controls.
 
 #### Scenario: Stored facts and provider filter render
 
@@ -835,6 +836,12 @@ expose credentials or add OAuth, routing or lifecycle controls.
 - **WHEN** a Cursor onboarding succeeds
 - **THEN** the dialog renders the numeric-safe usage summary (billing-cycle bounds, included and remaining amounts, total percent, enabled flag) without upstream text, and closing it leaves no API-key value in the form
 
+#### Scenario: The Copilot branch collects the account key without token inputs
+
+- **GIVEN** an operator with write access who selects GitHub Copilot in the add form
+- **WHEN** the form renders
+- **THEN** only the account key is offered and no access, refresh, or ID token input is rendered
+
 #### Scenario: Deletion requires confirmation
 
 - **WHEN** an operator chooses delete
@@ -858,6 +865,43 @@ Provider account rows SHALL offer active→pause and paused/reauth→resume acti
 
 - **WHEN** the principal lacks write access or the row is banned/retired
 - **THEN** no lifecycle mutation can be started from that row
+
+### Requirement: Accounts UI drives the Copilot device flow safely
+
+The add form SHALL run the GitHub Copilot device flow under the operator's
+account key. It SHALL start only on the explicit start action, follow server
+poll intervals including `slow_down`, keep transport refusals pending, and
+finish success with the account result and session metadata. Closing,
+provider switch, or unmount SHALL cancel timers and drop late answers. Flow
+ids, device codes, and token values SHALL NOT be rendered.
+
+#### Scenario: Pending, slow down, and success render in one flow
+
+- **WHEN** the provider answers pending, then `slow_down`, then success
+- **THEN** the UI follows the updated intervals, shows the account result with the session expiry and refresh metadata, refreshes the account list, and never renders the flow id or a token
+
+#### Scenario: A transport refusal keeps the flow retryable
+
+- **GIVEN** a poll answered pending with the fixed safe transport message
+- **WHEN** the operator waits
+- **THEN** the flow stays pending with the safe note shown and keeps polling until it succeeds or turns terminal
+
+#### Scenario: Terminal outcomes are safe and restartable
+
+- **WHEN** the flow turns expired, denied, or error
+- **THEN** the UI shows the fixed safe message, schedules no further polls, and can start a fresh flow under the same account key
+
+#### Scenario: Closing, switching, or unmounting cancels the flow
+
+- **GIVEN** a pending flow when the dialog closes, the provider changes, or the section unmounts
+- **WHEN** a late poll answer arrives afterwards
+- **THEN** no further poll is scheduled, the answer produces no toast or state update, and reopening offers the intro again
+
+#### Scenario: The start action needs a non-blank account key
+
+- **GIVEN** the Copilot branch with an empty account key
+- **WHEN** the operator looks at the start action
+- **THEN** the action stays disabled, and a refused start shows the safe envelope message without leaving flow state behind
 
 ### Requirement: Activation state is readable without credentials
 

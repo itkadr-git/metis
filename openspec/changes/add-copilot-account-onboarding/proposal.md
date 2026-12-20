@@ -39,10 +39,20 @@ account through the existing encrypted onboarding path.
   fixed safe envelopes; one `copilot_provider_account_onboarded` audit event
   per completed onboarding with identity/lifecycle details only.
 
+- **Dashboard add-form Copilot path**: the existing provider account add
+  dialog gains a GitHub Copilot branch that runs the device flow under the
+  operator-supplied account key: an explicit start action, the verification
+  URL as a safe external link, the user code with remaining lifetime,
+  interval-driven polling that honors `slow_down`, retryable transport
+  pendings, safe terminals with restart, a success view carrying the account
+  result plus session expiry metadata, and timer cancellation on close,
+  provider switch, or unmount. No token input renders for Copilot, the
+  generic and Cursor paths stay unchanged, and all five locales are
+  translated.
+
 Not in this change: Copilot request serving (the shared-pool/deployment
 conditions require a separate decision), token-refresh scheduling, routing or
-account selection, Cursor/Antigravity/Grok flows, and any frontend -- these
-endpoints are the contract.
+account selection, and Cursor/Antigravity/Grok flows.
 
 Depends on: `add-copilot-provider` (the isolated Copilot auth client) and
 `add-optional-refresh-credential-profile` (the descriptor's optional refresh
@@ -60,6 +70,8 @@ stay independent and canonical main syncs all of them later.
 - `copilot-auth`: a dashboard device-onboarding surface for GitHub Copilot
   accounts with a proof-of-access gate, durable-token-only persistence, and
   credential-free responses, logs, and audit.
+- `account-providers`: the accounts-page add form runs the Copilot device
+  flow safely, beside the generic token form and the Cursor path.
 
 ## Impact
 
@@ -69,5 +81,10 @@ stay independent and canonical main syncs all of them later.
 - Tests: route-level integration coverage over the real routes and database
   with fake GitHub/Copilot clients (leakage, concurrency, idempotence, access
   gates, bounded store).
-- OpenSpec: this change folder; canonical `copilot-auth` spec synced at
-  archive time.
+- Dashboard UI: `frontend/src/features/provider-accounts/` -- Copilot device
+  schemas, api-client functions, `useCopilotDeviceAuth`, the device-flow pane
+  inside the add dialog, five locale files, and MSW regressions through
+  `ProviderAccountsSection` (`provider-accounts-copilot-device.test.tsx`).
+- OpenSpec: this change folder (including the dashboard UI delta); canonical
+  `account-providers` spec updated alongside, canonical `copilot-auth` spec
+  synced at archive time.
