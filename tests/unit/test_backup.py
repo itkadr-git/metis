@@ -19,9 +19,16 @@ from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.utils.time import utcnow
-from app.db.models import Account, AccountStatus, DashboardSettings, ProviderAccount, ProxyPool
+from app.db.models import (
+    Account,
+    AccountStatus,
+    DashboardSettings,
+    ProviderAccount,
+    ProviderActivation,
+    ProxyPool,
+)
 from app.db.session import SessionLocal
-from app.modules.account_providers.states import ProviderAccountState
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.backup import (
     BACKUP_SCHEMA_NAME,
@@ -36,6 +43,7 @@ from app.modules.backup import (
 from app.modules.backup.codec import (
     _ACCOUNT_BACKUP_COLUMNS,
     _PROVIDER_ACCOUNT_BACKUP_COLUMNS,
+    _PROVIDER_ACTIVATION_BACKUP_COLUMNS,
     _settings_backup_columns,
 )
 from app.modules.settings.repository import SettingsRepository
@@ -119,6 +127,39 @@ async def _insert_provider_accounts(*rows: ProviderAccount) -> None:
         await session.commit()
 
 
+def _make_activation(
+    provider_key: str = "antigravity",
+    account_key: str = "pa-1",
+    *,
+    program: str = "antigravity_promo",
+    state: str = ProviderActivationState.PENDING.value,
+) -> ProviderActivation:
+    return ProviderActivation(
+        provider_key=provider_key,
+        account_key=account_key,
+        program=program,
+        state=state,
+    )
+
+
+async def _insert_provider_activations(*rows: ProviderActivation) -> None:
+    async with SessionLocal() as session:
+        for row in rows:
+            await session.merge(row)
+        await session.commit()
+
+
+async def _provider_activations_snapshot() -> dict[tuple[str, str, str], dict[str, Any]]:
+    async with SessionLocal() as session:
+        rows = (await session.scalars(select(ProviderActivation))).all()
+        return {
+            (row.provider_key, row.account_key, row.program): {
+                key: getattr(row, key) for key in _PROVIDER_ACTIVATION_BACKUP_COLUMNS
+            }
+            for row in rows
+        }
+
+
 async def _provider_accounts_snapshot() -> dict[tuple[str, str], dict[str, Any]]:
     async with SessionLocal() as session:
         rows = (await session.scalars(select(ProviderAccount))).all()
@@ -159,6 +200,7 @@ async def _settings_snapshot() -> dict[str, Any] | None:
 async def _wipe_restorable_state() -> None:
     async with SessionLocal() as session:
         await session.execute(delete(Account))
+        await session.execute(delete(ProviderActivation))
         await session.execute(delete(ProviderAccount))
         await session.execute(delete(DashboardSettings))
         await session.execute(delete(ProxyPool))
@@ -169,11 +211,13 @@ def _payload_document(
     accounts: list[Account],
     settings: DashboardSettings | None,
     provider_accounts: list[ProviderAccount] | None = None,
+    provider_activations: list[ProviderActivation] | None = None,
 ) -> bytes:
     document = encode_backup_document(
         accounts=accounts,
         settings=settings,
         provider_accounts=provider_accounts or [],
+        provider_activations=provider_activations or [],
         encryption_key_fingerprint=compute_encryption_key_fingerprint(),
     )
     return serialize_backup_document(document)
@@ -452,6 +496,231 @@ async def test_restore_failure_rolls_back_provider_accounts(db_setup, monkeypatc
     with pytest.raises(BackupRestoreError, match="rolled back"):
         await BackupService().restore_backup(raw)
     assert await _provider_accounts_snapshot() == before
+
+
+# ---------------------------------------------------------------------------
+# Provider activation rows: durable records under the account identity
+
+
+async def test_backup_round_trip_restores_provider_activations(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(
+        _make_provider_account("antigravity", "pa-1"),
+        _make_provider_account("antigravity", "pa-2"),
+    )
+    await _insert_provider_activations(
+        _make_activation("antigravity", "pa-1", state=ProviderActivationState.ACTIVATED.value),
+        _make_activation("antigravity", "pa-2", state=ProviderActivationState.FAILED.value),
+    )
+    before = await _provider_activations_snapshot()
+    raw = await BackupService().create_backup()
+    await _wipe_restorable_state()
+
+    result = await BackupService().restore_backup(raw)
+
+    assert sorted(result.provider_activations_created) == [
+        ("antigravity", "pa-1", "antigravity_promo"),
+        ("antigravity", "pa-2", "antigravity_promo"),
+    ]
+    assert result.provider_activations_updated == []
+    assert await _provider_activations_snapshot() == before
+    assert decode_backup_document(raw).manifest.provider_activation_count == 2
+
+
+async def test_restore_updates_activation_triple_and_keeps_unlisted_rows(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(
+        _make_provider_account("antigravity", "pa-1"),
+        _make_provider_account("antigravity", "pa-keep"),
+    )
+    await _insert_provider_activations(
+        _make_activation("antigravity", "pa-1", state=ProviderActivationState.PENDING.value),
+        _make_activation("antigravity", "pa-keep", state=ProviderActivationState.REVOKED.value),
+    )
+    keep_before = (await _provider_activations_snapshot())[("antigravity", "pa-keep", "antigravity_promo")]
+    raw = _payload_document(
+        [],
+        None,
+        [
+            _make_provider_account("antigravity", "pa-1"),
+            _make_provider_account("antigravity", "pa-new"),
+        ],
+        [
+            _make_activation("antigravity", "pa-1", state=ProviderActivationState.REVOKED.value),
+            _make_activation("antigravity", "pa-new", state=ProviderActivationState.PENDING.value),
+        ],
+    )
+
+    result = await BackupService().restore_backup(raw)
+
+    assert result.provider_accounts_created == [("antigravity", "pa-new")]
+    assert result.provider_activations_created == [("antigravity", "pa-new", "antigravity_promo")]
+    assert result.provider_activations_updated == [("antigravity", "pa-1", "antigravity_promo")]
+    snapshot = await _provider_activations_snapshot()
+    assert snapshot[("antigravity", "pa-1", "antigravity_promo")]["state"] == "revoked"
+    assert snapshot[("antigravity", "pa-keep", "antigravity_promo")] == keep_before
+
+
+async def test_exported_activation_payload_carries_no_credential_fields(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(_make_provider_account("antigravity", "pa-1"))
+    await _insert_provider_activations(_make_activation("antigravity", "pa-1"))
+
+    raw = await BackupService().create_backup()
+
+    document = json.loads(raw.decode("utf-8"))
+    assert set(document["provider_activations"][0]) == set(_PROVIDER_ACTIVATION_BACKUP_COLUMNS)
+    assert document["provider_activations"][0]["state"] == ProviderActivationState.PENDING.value
+    for row in document["provider_activations"]:
+        for value in row.values():
+            assert not (isinstance(value, dict) and value.get("enc") == "base64")
+
+
+async def test_decode_and_restore_accept_legacy_v1_without_provider_activations(db_setup) -> None:
+    del db_setup
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    del document["provider_activations"]
+    del document["manifest"]["counts"]["provider_activations"]
+    raw = serialize_backup_document(document)
+
+    decoded = decode_backup_document(raw)
+    result = await BackupService().restore_backup(raw)
+
+    assert decoded.provider_activations == []
+    assert decoded.manifest.provider_activation_count == 0
+    assert result.provider_activations_created == []
+    assert result.provider_activations_updated == []
+
+
+@pytest.mark.parametrize("remove", ["section", "count"])
+def test_decode_requires_paired_activation_section_and_count(remove: str) -> None:
+    document = encode_backup_document(accounts=[], settings=None, encryption_key_fingerprint=None)
+    if remove == "section":
+        del document["provider_activations"]
+    else:
+        del document["manifest"]["counts"]["provider_activations"]
+    with pytest.raises(BackupValidationError):
+        decode_backup_document(serialize_backup_document(document))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("provider_key", "not_a_provider", "unknown provider key"),
+        ("program", "unknown_program", "does not declare activation program"),
+        ("state", "hyperactivated", "undeclared activation state"),
+        ("account_key", "", "non-empty account key"),
+        ("program", "", "non-empty program key"),
+    ],
+)
+def test_decode_rejects_invalid_provider_activations(field: str, value: Any, message: str) -> None:
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_activations=[_make_activation()],
+        encryption_key_fingerprint=None,
+    )
+    document["provider_activations"][0][field] = value
+    with pytest.raises(BackupValidationError) as excinfo:
+        decode_backup_document(serialize_backup_document(document))
+    assert message in str(excinfo.value)
+
+
+def test_decode_rejects_undeclared_program_for_declared_provider() -> None:
+    # Gemini is a declared provider that declares no activation programs: the
+    # Antigravity promo must not decode under it.
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_activations=[_make_activation("gemini", "pa-gem")],
+        encryption_key_fingerprint=None,
+    )
+    with pytest.raises(BackupValidationError, match="does not declare activation program"):
+        decode_backup_document(serialize_backup_document(document))
+
+
+def test_decode_rejects_duplicate_activation_identity() -> None:
+    row = _make_activation()
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_activations=[row, row],
+        encryption_key_fingerprint=None,
+    )
+    with pytest.raises(BackupValidationError, match="duplicate activation identity"):
+        decode_backup_document(serialize_backup_document(document))
+
+
+async def test_restore_rejects_activation_overcount_before_writes(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(_make_provider_account("antigravity", "pa-1"))
+    raw = _payload_document(
+        [],
+        None,
+        [_make_provider_account("antigravity", "pa-1")],
+        [_make_activation("antigravity", "pa-1")],
+    )
+    with pytest.raises(BackupValidationError):
+        await BackupService(max_provider_activations=0).restore_backup(raw)
+    assert await _provider_activations_snapshot() == {}
+
+
+async def test_restore_refuses_activation_whose_parent_row_is_absent(db_setup) -> None:
+    del db_setup
+    await _insert_provider_accounts(_make_provider_account("antigravity", "pa-keep", state="paused"))
+    before = await _provider_accounts_snapshot()
+    raw = _payload_document(
+        [],
+        None,
+        [_make_provider_account("antigravity", "pa-keep", state="active")],
+        [_make_activation("antigravity", "pa-missing")],
+    )
+
+    with pytest.raises(BackupRestoreError) as excinfo:
+        await BackupService().restore_backup(raw)
+
+    assert "no stored provider account" in str(excinfo.value)
+    # The refusal is a rollback: the updated parent account row is reverted.
+    assert await _provider_accounts_snapshot() == before
+    assert await _provider_activations_snapshot() == {}
+
+
+async def test_restore_failure_rolls_back_provider_activations(db_setup, monkeypatch) -> None:
+    del db_setup
+    await _insert_provider_accounts(
+        _make_provider_account("antigravity", "pa-1"),
+        _make_provider_account("antigravity", "pa-2"),
+    )
+    await _insert_provider_activations(_make_activation("antigravity", "pa-1", state="pending"))
+    before = await _provider_activations_snapshot()
+    raw = _payload_document(
+        [],
+        None,
+        [
+            _make_provider_account("antigravity", "pa-1"),
+            _make_provider_account("antigravity", "pa-2"),
+        ],
+        [
+            _make_activation("antigravity", "pa-1", state="revoked"),
+            _make_activation("antigravity", "pa-2", state="pending"),
+            _make_activation("antigravity", "pa-3", state="pending"),
+        ],
+    )
+    original = BackupService._restore_provider_activation_row
+
+    async def failing_restore(self: BackupService, item: dict[str, Any]):
+        if item["account_key"] == "pa-3":
+            raise RuntimeError("injected activation apply failure")
+        return await original(self, item)
+
+    monkeypatch.setattr(BackupService, "_restore_provider_activation_row", failing_restore)
+    with pytest.raises(BackupRestoreError, match="rolled back"):
+        await BackupService().restore_backup(raw)
+    assert await _provider_activations_snapshot() == before
 
 
 # ---------------------------------------------------------------------------

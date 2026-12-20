@@ -175,7 +175,12 @@ async def test_export_serves_bounded_document_as_no_store_attachment(async_clien
     assert document["schema"] == "metis-account-backup"
     assert document["version"] == 1
     manifest = document["manifest"]
-    assert manifest["counts"] == {"accounts": 1, "provider_accounts": 1, "settings": 1}
+    assert manifest["counts"] == {
+        "accounts": 1,
+        "provider_accounts": 1,
+        "provider_activations": 0,
+        "settings": 1,
+    }
     assert manifest["encryption_key_fingerprint"]
 
     assert [row["id"] for row in document["accounts"]] == [account_id]
@@ -205,6 +210,7 @@ async def test_export_serves_bounded_document_as_no_store_attachment(async_clien
         "schema": "metis-account-backup",
         "accounts": 1,
         "provider_accounts": 1,
+        "provider_activations": 0,
         "settings": 1,
     }
     for token in PLAINTEXT_TOKENS:
@@ -285,6 +291,8 @@ async def test_restore_round_trip_restores_rows_and_invalidates_caches(async_cli
         "accounts_updated": 1,
         "provider_accounts_created": 0,
         "provider_accounts_updated": 1,
+        "provider_activations_created": 0,
+        "provider_activations_updated": 0,
         "settings_restored": True,
         "cleared_settings_references": [],
     }

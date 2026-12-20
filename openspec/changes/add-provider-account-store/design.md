@@ -20,10 +20,8 @@ would couple the roadmap providers to ChatGPT-specific columns.
 
 **Non-Goals**
 
-- Routing or account-selection reads, provider clients, upstream calls,
-  API/dashboard surfaces, activation-program persistence (the activation
-  axis stays in the domain until a program needs durable records), new
-  settings.
+- Routing or account-selection reads, provider clients, upstream activation
+  calls, API/dashboard surfaces, new settings.
 
 ## Decisions
 
@@ -57,6 +55,26 @@ the frozen `ProviderAccountCredentials` value object returned by
 only decryption surface is explicit. `id_token` is nullable because generic
 providers may not issue one; access and refresh are required.
 
+### Activation rows live under the account identity, not beside it
+
+`provider_activations` uses the composite primary key (`provider_key`,
+`account_key`, `program`) and a composite foreign key onto
+`provider_accounts` with `ON DELETE CASCADE`, mirroring the account store's
+identity conventions. The activation axis is the domain's second machine, so
+the row never reads or writes the parent's lifecycle `state` and carries no
+credential column: the Antigravity promo activation is pure declared state.
+The frozen graph (`states.ACTIVATION_STATE_TRANSITIONS`) is enforced at the
+repository's single write path exactly like the lifecycle graph -- same-state
+requests write nothing, undeclared moves raise before any write -- and a
+missing record is the implicit `not_activated` entry state, so the first
+declared move creates the row instead of storing a redundant default. Only a
+declared program of the row's provider can enter the store: the registry
+refuses the Antigravity promo on Gemini (which declares no activation
+programs) before any read or write, keeping the shared-Google-account split
+structural. Deleting the parent account cascades to its activations because
+an activation record has no meaning under a deleted account; the framework
+raises its own safe error before the driver's integrity error can surface.
+
 ### Store-only: no routing reads
 
 Nothing in selection or routing imports the repository. The store is inert
@@ -77,10 +95,10 @@ framework change used for the domain layer.
 
 ## Migration Plan
 
-Single revision `20261220_050000_add_provider_accounts` above
-`20261219_000000_scale_api_key_credit_counters`. Upgrade creates the table
-guarded by an inspector check (pre-merge builds that already created it
-upgrade cleanly); downgrade drops it. Proven on a throwaway SQLite database
-by `tests/integration/test_provider_accounts_migration.py`: parent -> revision
--> insert -> downgrade -> upgrade to head, single-head asserted from the
-script directory.
+Two chained revisions above `20261219_000000_scale_api_key_credit_counters`:
+`20261220_050000_add_provider_accounts` then
+`20261220_060000_add_provider_activations`, both with guarded upgrades and
+drop-table downgrades. Proven on throwaway SQLite databases by
+`tests/integration/test_provider_accounts_migration.py`: parent -> revisions
+-> insert -> cascade delete -> downgrade -> upgrade to head, single-head
+asserted from the script directory.

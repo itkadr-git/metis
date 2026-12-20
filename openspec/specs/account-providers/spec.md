@@ -126,6 +126,68 @@ activation move.
 - **THEN** the resulting snapshot reports the lifecycle state still `active`
   and the starting snapshot is unchanged
 
+### Requirement: Activation programs persist under the account identity
+
+The store SHALL persist one activation record per triple of provider key,
+opaque account key, and declared program, scoped to the stored account record
+through a composite foreign key whose deletion cascades. An activation record
+SHALL NOT read or write its parent account's lifecycle state, SHALL carry no
+credential column, and persisting or moving one SHALL NOT make any upstream
+call.
+
+#### Scenario: Deleting the account removes its activation records
+
+- **GIVEN** a stored Antigravity account whose `antigravity_promo` record is
+  `activated`
+- **WHEN** the account record is deleted
+- **THEN** the activation records under that (provider key, account key)
+  pair are removed by the cascade, and an activation move for the deleted
+  pair is refused as a safe framework error naming only the keys
+
+#### Scenario: Activation records carry no credential material
+
+- **GIVEN** a stored activation record
+- **WHEN** its columns are read from the database
+- **THEN** every column is an identity or declared-state value, and no
+  credential, token or secret column exists on the table
+
+### Requirement: Stored activation state maps onto the declared graph
+
+The store SHALL persist activation state as declared `ProviderActivationState`
+values, mapped back onto the domain enum on every read. An unknown provider
+key SHALL raise the unknown-provider error, a program the provider does not
+declare SHALL be refused before any read or write, an undeclared move SHALL be
+rejected before any write, a same-state request SHALL write nothing, and an
+undeclared stored value SHALL fail closed with a safe error naming only the
+keys and the stored value.
+
+#### Scenario: Declared activation moves round-trip through the store
+
+- **GIVEN** a stored Antigravity account
+- **WHEN** the promo moves `pending` -> `activated` -> `revoked` ->
+  `pending` through the repository
+- **THEN** each read reports the applied declared state and exactly one row
+  exists for the triple
+
+#### Scenario: Same-state requests write nothing
+
+- **GIVEN** a stored activation record in `activated`
+- **WHEN** the same state is requested again
+- **THEN** the row is unchanged and the outcome reports no change, and a
+  `not_activated` -> `not_activated` request for an identity with no record
+  creates no row
+
+#### Scenario: Undeclared moves and undeclared programs are refused
+
+- **GIVEN** a stored Antigravity account and a stored Gemini account behind
+  the same Google account key
+- **WHEN** an undeclared activation move such as `activated` -> `pending` is
+  requested on Antigravity, or the `antigravity_promo` program is read or
+  moved on Gemini
+- **THEN** the repository raises the state-transition error or the
+  unsupported-program error before any write, the stored rows are unchanged,
+  and the errors name only provider, account, program and state keys
+
 
 ### Requirement: Provider account records are stored per provider identity
 

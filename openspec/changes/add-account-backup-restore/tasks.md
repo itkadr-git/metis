@@ -33,3 +33,11 @@
 - [x] 5.4 Wire the router into `app/main.py` behind `require_preset_admin` plus per-route admin and write gates; no frontend changes.
 - [x] 5.5 Integration tests on the real routes: admin/write/preset-admin denial, export content, disposition and no-store headers, restore round trip with cache invalidation, invalid payload, wrong key, oversized payload, and audit rows without secrets.
 - [x] 5.6 Update the canonical `account-backup-restore` spec: replace the offline/no-route requirement with the operator-surface, cache and audit requirements.
+
+## 6. Provider activation increment
+
+- [x] 6.1 Export activation rows as an optional, paired version-1 section with their manifest count; historical documents without the section stay valid.
+- [x] 6.2 Decode activations fail-closed: registered provider, program declared by that provider, declared activation state, non-empty keys, unique triples, activation row bound.
+- [x] 6.3 Restore activations after their parent account rows, upsert only listed triples, keep unlisted rows, refuse a missing parent with compensating rollback, and report created/updated triples.
+- [x] 6.4 Cover round trips, legacy documents, undeclared programs/states, duplicate identities, overcount bounds, parent refusal and rollback in the unit suite; audit details carry activation counts.
+- [x] 6.5 Sync the canonical `account-backup-restore` spec with the actual activation behavior.

@@ -26,11 +26,25 @@ provider integration would invent its own table and its own secret handling.
   unknown provider keys rejected with safe errors.
 - **One Alembic revision** `20261220_050000_add_provider_accounts` on top of
   the current head, with guarded upgrade and drop-table downgrade.
+- **Durable activation records** `provider_activations`: one row per
+  (provider key, account key, program) under the account row's identity,
+  added by revision `20261220_060000_add_provider_activations` with a
+  composite foreign key onto `provider_accounts` whose deletion cascades.
+  Activation rows carry declared `ProviderActivationState` values only --
+  no credential column exists on the table -- and never read or write the
+  parent account's lifecycle state. The first durable program is the
+  explicitly requested Antigravity promo; Gemini declares no activation
+  programs and stays independent.
+- **New repository** `app/modules/account_providers/activations.py`:
+  get/list/set_state over the activation triple with frozen-graph
+  enforcement (same-state idempotence, undeclared moves refused before any
+  write), unknown-provider and undeclared-program refusal, and fail-closed
+  reads of undeclared stored values.
 
 Not in this change: routing or account-selection integration, provider
-clients, upstream calls, API/dashboard surfaces, new `CODEX_LB_*` settings.
-The store is written and read only through the repository until a provider
-integration change wires it in.
+clients, upstream activation calls, API/dashboard surfaces, new `CODEX_LB_*`
+settings. The stores are written and read only through their repositories
+until a provider integration change wires them in.
 
 ## Capabilities
 
@@ -46,14 +60,19 @@ integration change wires it in.
 
 ## Impact
 
-- Code: `app/db/models.py` (new `ProviderAccount` model),
-  `app/modules/account_providers/repository.py` (new),
-  `app/db/alembic/versions/20261220_050000_add_provider_accounts.py` (new).
+- Code: `app/db/models.py` (new `ProviderAccount` and `ProviderActivation`
+  models), `app/modules/account_providers/repository.py` (new),
+  `app/modules/account_providers/activations.py` (new),
+  `app/db/alembic/versions/20261220_050000_add_provider_accounts.py` (new),
+  `app/db/alembic/versions/20261220_060000_add_provider_activations.py`
+  (new).
 - Tests: `tests/unit/test_account_provider_repository.py` (new),
+  `tests/unit/test_account_provider_activation_repository.py` (new),
   `tests/integration/test_provider_accounts_migration.py` (new).
 - OpenSpec: `openspec/changes/add-provider-account-store/` (new).
-- Migration: single new revision above
-  `20261219_000000_scale_api_key_credit_counters`; upgrade is additive
-  (create table), downgrade drops the table with its stored rows.
+- Migration: two chained revisions above
+  `20261219_000000_scale_api_key_credit_counters`, each additive (create
+  table) with a guarded upgrade; downgrade drops the activations table, then
+  the accounts table, with their stored rows.
 - No edits to existing domain files, no settings, no dashboard-visible
   surface.

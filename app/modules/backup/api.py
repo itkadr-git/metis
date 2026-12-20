@@ -163,6 +163,8 @@ def _restore_counts(result: BackupRestoreResult) -> dict[str, int]:
         "accounts_updated": len(result.accounts_updated),
         "provider_accounts_created": len(result.provider_accounts_created),
         "provider_accounts_updated": len(result.provider_accounts_updated),
+        "provider_activations_created": len(result.provider_activations_created),
+        "provider_activations_updated": len(result.provider_activations_updated),
     }
 
 
@@ -209,7 +211,7 @@ async def restore_backup(
     principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
     _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
 ) -> BackupRestoreResponse:
-    """Restore accounts, provider accounts and settings from a backup document.
+    """Restore accounts, provider accounts, activations and settings from a backup.
 
     The body is the export document verbatim, read under the codec byte bound
     and validated wholesale before any write by the offline service. On

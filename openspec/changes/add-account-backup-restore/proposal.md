@@ -27,8 +27,13 @@ and have no validation or rollback story.
   markers on restore.
 - Include durable provider accounts as an optional, paired version-1 section,
   preserving backward compatibility, ciphertext and composite identity.
-- Enforce restorable-column allowlists and roll back provider-account changes
-  together with accounts and settings.
+- Include provider activation rows the same way: identity-and-declared-state
+  records under the provider-account identity, with their paired count,
+  bounds, validation (registered provider, program declared by that
+  provider), parent-existence refusal with rollback, and no credential
+  column to encrypt.
+- Enforce restorable-column allowlists and roll back provider-account and
+  activation changes together with accounts and settings.
 - Expose the service through a bounded, preset-admin dashboard surface:
   `GET /api/backup/export` downloads the document as a no-store attachment
   with a safe generated filename, and `POST /api/backup/restore` applies a
@@ -47,7 +52,8 @@ and have no validation or rollback story.
 - No backup file storage, rotation, or transfer management; the caller owns
   the returned bytes.
 - No usage history, request logs, rollups, API keys, proxy pools, bridge
-  sessions, or dashboard users: accounts, provider accounts and settings only.
+  sessions, or dashboard users: accounts, provider accounts, activation
+  records and settings only.
 - No cross-schema-version migration of backups; a document from a newer
   schema version is refused.
 

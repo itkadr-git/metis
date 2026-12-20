@@ -13,16 +13,24 @@ Structure (schema ``metis-account-backup`` version 1)::
       "version": 1,
       "manifest": {
         "created_at": "2026-01-01T00:00:00+00:00",
-        "counts": {"accounts": 2, "settings": 1, "provider_accounts": 1},
+        "counts": {
+          "accounts": 2, "settings": 1,
+          "provider_accounts": 1, "provider_activations": 1
+        },
         "encryption_key_fingerprint": "sha256:<hex>" | null
       },
       "accounts": [ {<restorable account column>: value, ...}, ... ],
       "provider_accounts": [ {<restorable provider account column>: value, ...}, ... ],
+      "provider_activations": [ {<restorable activation column>: value, ...}, ... ],
       "settings": {<restorable settings column>: value, ...} | null
     }
 
-The ``provider_accounts`` list and its manifest count are optional together,
-so historical version-1 documents retain their original restore behavior.
+The ``provider_accounts`` and ``provider_activations`` lists and their
+manifest counts are each optional together with their count, so historical
+version-1 documents retain their original restore behavior. Activation rows
+carry no credential column at all: they are pure declared-state records under
+a provider-account identity, so nothing on them is encrypted and nothing can
+leak plaintext secret material.
 
 Decoding is fail-closed: unknown fields, unknown versions, count mismatches,
 missing required columns, wrong value types and oversized strings are all
@@ -42,9 +50,9 @@ from typing import Any, cast
 from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy.orm.mapper import Mapper
 
-from app.db.models import Account, DashboardSettings, ProviderAccount
+from app.db.models import Account, DashboardSettings, ProviderAccount, ProviderActivation
 from app.modules.account_providers.registry import DEFAULT_REGISTRY
-from app.modules.account_providers.states import ProviderAccountState
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.backup.errors import BackupError, BackupValidationError
 
 BACKUP_SCHEMA_NAME = "metis-account-backup"
@@ -56,6 +64,7 @@ BACKUP_SCHEMA_VERSION = 1
 DEFAULT_MAX_BACKUP_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ACCOUNTS = 1000
 DEFAULT_MAX_PROVIDER_ACCOUNTS = 1000
+DEFAULT_MAX_PROVIDER_ACTIVATIONS = 1000
 _MAX_STRING_CHARS = 16384
 _MAX_B64_CHARS = 65536
 
@@ -110,6 +119,18 @@ _PROVIDER_ACCOUNT_BACKUP_COLUMNS: tuple[str, ...] = (
 _PROVIDER_ACCOUNT_IDENTITY_COLUMNS = frozenset({"provider_key", "account_key"})
 _PROVIDER_ACCOUNT_STATES = frozenset(state.value for state in ProviderAccountState)
 
+# Activation rows are pure declared-state records: identity triple plus the
+# activation state. Timestamps are target-local (server defaults) and there is
+# no credential column to carry.
+_PROVIDER_ACTIVATION_BACKUP_COLUMNS: tuple[str, ...] = (
+    "provider_key",
+    "account_key",
+    "program",
+    "state",
+)
+_PROVIDER_ACTIVATION_IDENTITY_COLUMNS = frozenset({"provider_key", "account_key", "program"})
+_PROVIDER_ACTIVATION_STATES = frozenset(state.value for state in ProviderActivationState)
+
 _SETTINGS_EXCLUDED_COLUMNS = frozenset({"id"})
 
 
@@ -152,6 +173,10 @@ def _settings_attr_map() -> dict[str, Any]:
 
 def _provider_account_attr_map() -> dict[str, Any]:
     return {attr.key: attr for attr in _mapper_column_attrs(ProviderAccount)}
+
+
+def _provider_activation_attr_map() -> dict[str, Any]:
+    return {attr.key: attr for attr in _mapper_column_attrs(ProviderActivation)}
 
 
 def _required_row_fields(attr_map: dict[str, Any], columns: tuple[str, ...]) -> set[str]:
@@ -287,6 +312,34 @@ def _decode_provider_account_row(raw_row: object, index: int) -> dict[str, Any]:
     return decoded
 
 
+def _decode_provider_activation_row(raw_row: object, index: int) -> dict[str, Any]:
+    path = f"provider_activations[{index}]"
+    decoded = _decode_row(
+        raw_row,
+        _provider_activation_attr_map(),
+        required=_required_provider_activation_fields(),
+        path=path,
+        allowed=_PROVIDER_ACTIVATION_BACKUP_COLUMNS,
+    )
+    provider_key = cast("str", decoded["provider_key"])
+    account_key = cast("str", decoded["account_key"])
+    program = cast("str", decoded["program"])
+    if not account_key:
+        raise BackupValidationError(f"{path}.account_key: expected a non-empty account key")
+    if not program:
+        raise BackupValidationError(f"{path}.program: expected a non-empty program key")
+    descriptor = DEFAULT_REGISTRY.find(provider_key)
+    if descriptor is None:
+        raise BackupValidationError(f"{path}.provider_key: unknown provider key {provider_key!r}")
+    if program not in {declared.value for declared in descriptor.activation_programs}:
+        raise BackupValidationError(
+            f"{path}.program: provider {provider_key!r} does not declare activation program {program!r}"
+        )
+    if decoded["state"] not in _PROVIDER_ACTIVATION_STATES:
+        raise BackupValidationError(f"{path}.state: undeclared activation state {decoded['state']!r}")
+    return decoded
+
+
 @dataclass(slots=True)
 class BackupManifest:
     created_at: str
@@ -294,6 +347,7 @@ class BackupManifest:
     settings_present: bool
     encryption_key_fingerprint: str | None
     provider_account_count: int = 0
+    provider_activation_count: int = 0
 
 
 @dataclass(slots=True)
@@ -302,6 +356,7 @@ class BackupDocument:
     accounts: list[dict[str, Any]]
     settings: dict[str, Any] | None
     provider_accounts: list[dict[str, Any]] = field(default_factory=list)
+    provider_activations: list[dict[str, Any]] = field(default_factory=list)
 
 
 def encode_backup_document(
@@ -310,6 +365,7 @@ def encode_backup_document(
     settings: DashboardSettings | None,
     encryption_key_fingerprint: str | None,
     provider_accounts: Iterable[ProviderAccount] = (),
+    provider_activations: Iterable[ProviderActivation] = (),
     created_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Build the backup document structure from loaded ORM rows.
@@ -322,6 +378,10 @@ def encode_backup_document(
     ]
     encoded_provider_accounts = [
         {key: _encode_value(getattr(row, key)) for key in _PROVIDER_ACCOUNT_BACKUP_COLUMNS} for row in provider_accounts
+    ]
+    encoded_provider_activations = [
+        {key: _encode_value(getattr(row, key)) for key in _PROVIDER_ACTIVATION_BACKUP_COLUMNS}
+        for row in provider_activations
     ]
     encoded_settings: dict[str, Any] | None = None
     if settings is not None:
@@ -344,11 +404,13 @@ def encode_backup_document(
                 "accounts": len(encoded_accounts),
                 "settings": 1 if encoded_settings is not None else 0,
                 "provider_accounts": len(encoded_provider_accounts),
+                "provider_activations": len(encoded_provider_activations),
             },
             "encryption_key_fingerprint": encryption_key_fingerprint,
         },
         "accounts": encoded_accounts,
         "provider_accounts": encoded_provider_accounts,
+        "provider_activations": encoded_provider_activations,
         "settings": encoded_settings,
     }
 
@@ -364,6 +426,7 @@ def decode_backup_document(
     max_bytes: int = DEFAULT_MAX_BACKUP_BYTES,
     max_accounts: int = DEFAULT_MAX_ACCOUNTS,
     max_provider_accounts: int = DEFAULT_MAX_PROVIDER_ACCOUNTS,
+    max_provider_activations: int = DEFAULT_MAX_PROVIDER_ACTIVATIONS,
 ) -> BackupDocument:
     """Parse and fully validate a backup payload without touching the database."""
     if isinstance(raw, str):
@@ -380,11 +443,11 @@ def decode_backup_document(
         raise BackupValidationError("backup payload must be a JSON object")
 
     legacy_top_level = {"schema", "version", "manifest", "accounts", "settings"}
-    provider_top_level = legacy_top_level | {"provider_accounts"}
-    if set(parsed) not in (legacy_top_level, provider_top_level):
+    optional_sections = {"provider_accounts", "provider_activations"}
+    if not legacy_top_level <= set(parsed) or set(parsed) - legacy_top_level - optional_sections:
         raise BackupValidationError(
             f"backup payload must contain exactly {', '.join(sorted(legacy_top_level))} keys "
-            "plus the paired provider_accounts section and count when present",
+            "plus each optional section (provider_accounts, provider_activations) together with its count",
         )
     if parsed["schema"] != BACKUP_SCHEMA_NAME:
         raise BackupValidationError(f"backup schema must be {BACKUP_SCHEMA_NAME!r}")
@@ -408,18 +471,26 @@ def decode_backup_document(
         raise BackupValidationError("manifest.created_at: invalid ISO datetime") from exc
 
     raw_counts = raw_manifest["counts"]
-    counts_shapes = ({"accounts", "settings"}, {"accounts", "settings", "provider_accounts"})
-    if not isinstance(raw_counts, dict) or set(raw_counts) not in counts_shapes:
+    if (
+        not isinstance(raw_counts, dict)
+        or not {"accounts", "settings"} <= set(raw_counts)
+        or set(raw_counts) - {"accounts", "settings", "provider_accounts", "provider_activations"}
+    ):
         raise BackupValidationError(
             "manifest.counts must contain exactly 'accounts' and 'settings' keys "
-            "plus provider_accounts when the document carries provider accounts",
+            "plus provider_accounts/provider_activations when the document carries those sections",
         )
     if ("provider_accounts" in parsed) != ("provider_accounts" in raw_counts):
         raise BackupValidationError(
             "provider_accounts section and manifest.counts.provider_accounts must be present together",
         )
+    if ("provider_activations" in parsed) != ("provider_activations" in raw_counts):
+        raise BackupValidationError(
+            "provider_activations section and manifest.counts.provider_activations must be present together",
+        )
     raw_accounts_list = parsed["accounts"]
     raw_provider_accounts = parsed.get("provider_accounts", [])
+    raw_provider_activations = parsed.get("provider_activations", [])
     raw_settings = parsed["settings"]
     if not isinstance(raw_accounts_list, list):
         raise BackupValidationError("accounts: expected a list")
@@ -429,6 +500,10 @@ def decode_backup_document(
         raise BackupValidationError("provider_accounts: expected a list")
     if len(raw_provider_accounts) > max_provider_accounts:
         raise BackupValidationError(f"provider_accounts exceed the {max_provider_accounts} row bound")
+    if not isinstance(raw_provider_activations, list):
+        raise BackupValidationError("provider_activations: expected a list")
+    if len(raw_provider_activations) > max_provider_activations:
+        raise BackupValidationError(f"provider_activations exceed the {max_provider_activations} row bound")
     if isinstance(raw_counts["accounts"], bool) or not isinstance(raw_counts["accounts"], int):
         raise BackupValidationError("manifest.counts.accounts: expected an integer")
     if isinstance(raw_counts["settings"], bool) or not isinstance(raw_counts["settings"], int):
@@ -445,6 +520,14 @@ def decode_backup_document(
         if raw_provider_count != len(raw_provider_accounts):
             raise BackupValidationError(
                 "manifest.counts.provider_accounts does not match the provider_accounts list length",
+            )
+    if "provider_activations" in raw_counts:
+        raw_activation_count = raw_counts["provider_activations"]
+        if isinstance(raw_activation_count, bool) or not isinstance(raw_activation_count, int):
+            raise BackupValidationError("manifest.counts.provider_activations: expected an integer")
+        if raw_activation_count != len(raw_provider_activations):
+            raise BackupValidationError(
+                "manifest.counts.provider_activations does not match the provider_activations list length",
             )
     if raw_settings is not None and not isinstance(raw_settings, dict):
         raise BackupValidationError("settings: expected an object or null")
@@ -479,6 +562,22 @@ def decode_backup_document(
         seen_provider_identities.add(identity)
         decoded_provider_accounts.append(decoded)
 
+    seen_activation_identities: set[tuple[str, str, str]] = set()
+    decoded_provider_activations: list[dict[str, Any]] = []
+    for index, raw_provider_activation in enumerate(raw_provider_activations):
+        decoded = _decode_provider_activation_row(raw_provider_activation, index)
+        identity = (
+            cast("str", decoded["provider_key"]),
+            cast("str", decoded["account_key"]),
+            cast("str", decoded["program"]),
+        )
+        if identity in seen_activation_identities:
+            raise BackupValidationError(
+                f"provider_activations[{index}]: duplicate activation identity in payload",
+            )
+        seen_activation_identities.add(identity)
+        decoded_provider_activations.append(decoded)
+
     decoded_settings = (
         _decode_row(
             raw_settings,
@@ -498,10 +597,12 @@ def decode_backup_document(
             settings_present=settings_present,
             encryption_key_fingerprint=fingerprint,
             provider_account_count=len(decoded_provider_accounts),
+            provider_activation_count=len(decoded_provider_activations),
         ),
         accounts=decoded_accounts,
         settings=decoded_settings,
         provider_accounts=decoded_provider_accounts,
+        provider_activations=decoded_provider_activations,
     )
 
 
@@ -511,3 +612,7 @@ def _required_account_fields() -> set[str]:
 
 def _required_provider_account_fields() -> set[str]:
     return _required_row_fields(_provider_account_attr_map(), _PROVIDER_ACCOUNT_BACKUP_COLUMNS)
+
+
+def _required_provider_activation_fields() -> set[str]:
+    return _required_row_fields(_provider_activation_attr_map(), _PROVIDER_ACTIVATION_BACKUP_COLUMNS)

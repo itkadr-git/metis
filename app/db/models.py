@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -28,7 +29,7 @@ from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.auth.dashboard_session_ttl import DEFAULT_DASHBOARD_SESSION_TTL_SECONDS
-from app.modules.account_providers.states import ProviderAccountState
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 
 
 class Base(DeclarativeBase):
@@ -2914,6 +2915,48 @@ class ProviderAccount(Base):
     refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     id_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     last_refresh: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ProviderActivation(Base):
+    """Durable activation record for one program on one provider account.
+
+    Identity is the (provider_key, account_key, program) triple, scoped to the
+    same (provider_key, account_key) pair the account store uses: the composite
+    foreign key keeps every activation under exactly one stored account row and
+    cascades its deletion. The row is the persistence counterpart of the domain
+    activation axis only -- it never reads or writes the lifecycle `state` of
+    its parent account, and no column carries credential material. `state`
+    stores the declared lowercase value of the domain `ProviderActivationState`
+    enum, and app.modules.account_providers.activations owns the domain mapping
+    so no undeclared value enters or leaves the store.
+    """
+
+    __tablename__ = "provider_activations"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    program: Mapped[str] = mapped_column(String(64), primary_key=True)
+    state: Mapped[str] = mapped_column(
+        String(32),
+        default=ProviderActivationState.NOT_ACTIVATED.value,
+        server_default=text("'not_activated'"),
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
