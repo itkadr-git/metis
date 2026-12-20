@@ -116,15 +116,37 @@ convention) are checked against post-restore rows: missing references become
 null and are reported in `cleared_settings_references`. References satisfied
 by payload accounts are preserved.
 
-### D9. No surface, no side effects
+### D9. One operator surface: bounded preset-admin dashboard routes
 
-No route, CLI, or scheduler ships in this change, and the service makes no
-network calls and touches no cache singletons. Wiring an operator surface
-later must add: `get_account_selection_cache().invalidate()` (and routing
-propagation) after restore, settings-cache invalidation, audit events for
-both operations, and the dashboard authorization that surface already
-applies. Until then the service is exercised only by unit tests against the
-isolated test database (`CODEX_LB_TEST_DATABASE_URL`).
+The service ships with exactly one caller surface: `GET /api/backup/export`
+and `POST /api/backup/restore` under `/api/backup`, included in `app/main.py`
+behind the shared `require_preset_admin` gate (the router-level pattern the
+autologin and provider-account surfaces use) plus per-route dashboard admin
+and write dependencies. The service itself still makes no network calls,
+starts no background work, and touches no cache singletons on its own.
+
+Export is served as an `application/json` attachment with a generated
+`metis-account-backup-<UTC timestamp>.json` filename under the same
+no-store cache posture as the account auth export: the payload carries
+credential ciphertext and sensitive settings columns, so plain read access
+is deliberately insufficient. Restore reads its body under the codec byte
+bound at the route (the ingress body-limit middleware already caps dashboard
+bodies below it), and maps `BackupValidationError`, `BackupKeyMismatchError`
+and `BackupRestoreError` onto fixed dashboard envelopes
+(`backup_payload_invalid`, `backup_key_mismatch`, `backup_restore_failed`)
+that carry no exception text; the backup exception stays chained on the
+raised dashboard error for server-side diagnostics only.
+
+After a successful restore the route invalidates the settings cache, the
+account-selection cache and the upstream route cache -- restored account
+rows change selection inputs, and the restored settings row carries
+route-resolver inputs (`upstream_proxy_routing_enabled`,
+`upstream_proxy_default_pool_id`), the same inputs the settings surface
+invalidates the route cache for -- through the shared invalidation
+mechanisms (each drop fires its cross-replica bus bump). Both operations
+write audit events whose details carry identity and counts only; no route
+logs payload contents or credential material. Route-level coverage lives in
+`tests/integration/test_backup_api.py` against the isolated test database.
 
 ### D10. Provider accounts ride version 1 as an optional paired section
 

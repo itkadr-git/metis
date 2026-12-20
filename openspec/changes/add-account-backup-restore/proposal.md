@@ -29,13 +29,21 @@ and have no validation or rollback story.
   preserving backward compatibility, ciphertext and composite identity.
 - Enforce restorable-column allowlists and roll back provider-account changes
   together with accounts and settings.
+- Expose the service through a bounded, preset-admin dashboard surface:
+  `GET /api/backup/export` downloads the document as a no-store attachment
+  with a safe generated filename, and `POST /api/backup/restore` applies a
+  bounded JSON body. Both sit behind dashboard admin and write access plus
+  preset-admin gating; restore invalidates the settings, account-selection
+  and upstream-route caches through the shared mechanisms and writes
+  counts-only audit events (export audits the same way), with fixed error
+  envelopes that carry no exception internals or payload contents.
 
 ## Non-Goals
 
-- No API route, dashboard surface, CLI command, scheduler, or automatic
-  backup: the service is callable offline (tests today); wiring an operator
-  surface is a follow-up and must add cache invalidation, audit events, and
-  operator authorization at that surface.
+- No CLI command, scheduler, frontend page, or automatic backup: the
+  dashboard routes added here stay the service's only operator surface, and
+  any further surface (CLI, scheduler) must add the same authorization,
+  cache invalidation and audit duties at that surface.
 - No backup file storage, rotation, or transfer management; the caller owns
   the returned bytes.
 - No usage history, request logs, rollups, API keys, proxy pools, bridge
@@ -46,5 +54,7 @@ and have no validation or rollback story.
 ## Impact
 
 - Affected specs: new `account-backup-restore` capability.
-- Affected code: `app/modules/backup/**` and `tests/unit/test_backup.py`;
-  no schema migration or runtime settings.
+- Affected code: `app/modules/backup/**` (codec, service, dashboard
+  `api.py`), router wiring in `app/main.py`, `tests/unit/test_backup.py` and
+  `tests/integration/test_backup_api.py`; no schema migration or runtime
+  settings.

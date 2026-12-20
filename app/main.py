@@ -109,6 +109,7 @@ from app.modules.autologin.local.supervisor import (
 from app.modules.autologin.relogin import build_auto_relogin_tick
 from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
+from app.modules.backup import api as backup_api
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
 from app.modules.conversation_archive import api as conversation_archive_api
 from app.modules.dashboard import api as dashboard_api
@@ -1276,6 +1277,10 @@ def create_app() -> FastAPI:
         account_providers_api.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],
     )
+    # Backup export/restore carry credential ciphertext and sensitive
+    # settings, so the whole router sits behind preset-admin like the other
+    # privileged surfaces; per-route gates add admin+write access.
+    app.include_router(backup_api.router, dependencies=[Depends(accounts_api.require_preset_admin)])
     app.include_router(rate_limit_reset_credits_api.router)
     app.include_router(dashboard_api.router)
     app.include_router(usage_api.router)

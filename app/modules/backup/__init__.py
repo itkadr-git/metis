@@ -1,10 +1,8 @@
-"""Offline account/settings backup and restore (no API surface).
+"""Encryption-preserving account/provider/settings backup and restore.
 
-Provider-neutral operational backup of account identity, encrypted
-credentials, operator configuration and the dashboard settings row. The
-service only touches the database through existing repositories: it makes no
-network calls and exposes no routes (see the ``account-backup-restore``
-OpenSpec capability).
+The service touches only the configured database and makes no network calls.
+The separately authorized dashboard API in ``api.py`` invokes it for preset
+administrators (see the ``account-backup-restore`` OpenSpec capability).
 """
 
 from __future__ import annotations

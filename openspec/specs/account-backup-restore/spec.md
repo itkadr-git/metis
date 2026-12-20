@@ -200,14 +200,73 @@ ciphertext, and report created and updated identities.
 - **WHEN** a provider row has an unknown provider key, empty account key or undeclared lifecycle state
 - **THEN** decoding fails before any database write
 
-### Requirement: The backup service stays offline
+### Requirement: Dashboard routes export and restore backups under preset-admin authorization
 
-The service MUST expose no HTTP route and make no network calls: it reads and
-writes only the configured database through existing repositories. Operator
-surfaces built on it later MUST add account-selection and settings cache
-invalidation, audit logging, and their own authorization before invoking it.
+The dashboard MUST expose `GET /api/backup/export` and
+`POST /api/backup/restore` as the only HTTP surface of the offline service,
+which MUST keep making no network calls and starting no background work.
+Both routes MUST require the dashboard session, preset-admin access,
+dashboard admin access and dashboard write access. Export MUST answer with
+the `BackupService.create_backup` document as an `application/json`
+attachment carrying a generated safe filename and no-store cache headers.
 
-#### Scenario: No API surface is registered
+#### Scenario: Export downloads a no-store attachment
 
-- **WHEN** the application routes are built
-- **THEN** no route is registered for backup or restore operations
+- **WHEN** a preset admin with dashboard write access calls the export route
+- **THEN** the response is an application/json attachment with a generated
+  backup filename and no-store cache headers, and an audit event records the
+  export with the document schema and manifest counts
+
+#### Scenario: Non-admin or read-only principals are refused
+
+- **WHEN** a principal without preset-admin access, without dashboard admin
+  access, or without dashboard write access calls either route
+- **THEN** the request is refused with the permission dashboard envelope and
+  no backup audit event is written
+
+### Requirement: Restore failures answer safe envelopes without payload leakage
+
+Restore MUST read its JSON body under the codec byte bound and MUST refuse
+payloads the service rejects — validation failures and encryption-key
+mismatches before any write, restore failures after compensating rollback —
+with fixed dashboard error envelopes that carry no exception internals,
+field paths or payload contents. No backup route MAY log or echo payload
+contents or credential material.
+
+#### Scenario: Invalid or foreign-key payload is refused safely
+
+- **WHEN** a restore body is malformed, fails codec validation, or records a
+  different encryption key fingerprint
+- **THEN** the route answers a fixed dashboard error message without
+  exception internals, the database is unchanged, and no restore audit event
+  is written
+
+#### Scenario: Oversized payload is bounded before any write
+
+- **WHEN** a restore request body exceeds the ingress body limit or the
+  route byte bound
+- **THEN** the request is refused with the payload-too-large envelope before
+  any database write
+
+### Requirement: Restore refreshes caches and audits identity and counts only
+
+After a successful restore, the route MUST invalidate the settings cache and
+the account-selection cache, together with the upstream route cache whose
+inputs the restored settings row carries, through the shared cache
+invalidation mechanisms before responding. Export and restore MUST each
+write one audit event whose actor, target and details carry identity and
+counts only; responses, audit records and logs MUST NOT contain payload
+contents, plaintext credentials or stored ciphertext.
+
+#### Scenario: Restore drops stale caches
+
+- **WHEN** a restore changes settings that a warmed settings cache would
+  keep serving within its TTL
+- **THEN** a settings read after the restore observes the restored values
+  and the account-selection cache generation has advanced
+
+#### Scenario: Audit records carry identity and counts only
+
+- **WHEN** export and restore succeed
+- **THEN** each audit row records the actor, the dashboard target and
+  section counts, with no payload contents or credential material

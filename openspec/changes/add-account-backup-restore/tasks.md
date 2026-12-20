@@ -24,3 +24,12 @@
 - [x] 4.2 Restore provider accounts by composite identity with validation, bounds, key gating, post-checks and compensating rollback.
 - [x] 4.3 Cover round trips, legacy documents, invalid states/providers, duplicate identities, plaintext refusal, bounds and rollback.
 - [x] 4.4 Enforce the restorable-column allowlist even for fields present on the ORM model.
+
+## 5. Dashboard operator surface
+
+- [x] 5.1 Add `app/modules/backup/api.py`: preset-admin export served as a no-store attachment with a safe generated filename, and a restore route reading its JSON body under the codec byte bound.
+- [x] 5.2 Map validation, key-mismatch and restore errors onto fixed dashboard envelopes without exception internals; never log payload contents or credentials.
+- [x] 5.3 Invalidate settings, account-selection and upstream-route caches through the shared mechanisms after a successful restore; audit both operations with identity and counts only.
+- [x] 5.4 Wire the router into `app/main.py` behind `require_preset_admin` plus per-route admin and write gates; no frontend changes.
+- [x] 5.5 Integration tests on the real routes: admin/write/preset-admin denial, export content, disposition and no-store headers, restore round trip with cache invalidation, invalid payload, wrong key, oversized payload, and audit rows without secrets.
+- [x] 5.6 Update the canonical `account-backup-restore` spec: replace the offline/no-route requirement with the operator-surface, cache and audit requirements.

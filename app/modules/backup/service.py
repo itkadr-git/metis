@@ -13,10 +13,9 @@ Scope (see the ``account-backup-restore`` OpenSpec capability):
   compensating rollback built from pre-apply column snapshots, so a failed
   restore leaves the database as it was.
 
-The service performs no network calls, starts no background work, and exposes
-no API surface. Wiring into a CLI, dashboard route, or operator workflow must
-add: account-selection and settings cache invalidation, audit logging, and the
-operator authorization checks those surfaces already apply.
+The service performs no network calls, starts no background work, and registers
+no routes itself. The authorized dashboard surface in ``api.py`` adds audit
+logging and settings, account-selection and upstream-route cache invalidation.
 """
 
 from __future__ import annotations
