@@ -393,9 +393,8 @@ A completed device onboarding SHALL write exactly one
 `grok_provider_account_onboarded` audit event -- once per flow even when
 success is re-polled -- carrying the dashboard actor, a `provider_account`
 target of the provider key and account key, and identity/lifecycle details
-only. The surface SHALL stay out of request routing, account selection,
-model sources, and token-refresh scheduling; no frontend ships in this
-change.
+only. Request routing, account selection, model sources, and token-refresh
+scheduling remain separate capabilities.
 
 #### Scenario: Success is audited once without credentials
 
@@ -405,3 +404,27 @@ change.
 - **THEN** exactly one event exists with the provider/account target and
   identity/lifecycle details, and no token, device code, user code, or
   verification URL appears in any audit detail
+
+### Requirement: Accounts UI drives the Grok device flow safely
+
+The provider accounts section SHALL offer Grok device authorization beside
+manual onboarding. It SHALL show only the verification URL, user code and
+expiry, follow server poll intervals including `slow_down`, refresh accounts
+on success, and support a fresh start after a terminal outcome. Closing or
+unmounting SHALL cancel timers and invalidate late responses. Neither the flow
+id nor credentials SHALL be rendered or logged.
+
+#### Scenario: Pending, slow down and success
+
+- **WHEN** the provider answers pending, then slow_down, then success
+- **THEN** the UI follows the updated intervals, closes on success and refreshes the account list
+
+#### Scenario: Late response after unmount
+
+- **WHEN** a poll resolves after its owning section unmounted
+- **THEN** it produces no success callback, toast or state update
+
+#### Scenario: Terminal denial can restart
+
+- **WHEN** authorization is denied
+- **THEN** the UI shows the safe error and can start a new flow without reusing the old flow id

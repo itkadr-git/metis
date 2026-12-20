@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Plus, Smartphone, Trash2 } from "lucide-react";
 
 import { AlertMessage } from "@/components/alert-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -36,7 +36,9 @@ import {
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatDateTimeInline } from "@/utils/formatters";
 
+import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
 import { ProviderAccountOnboardDialog } from "./provider-account-onboard-dialog";
+import { useGrokDeviceAuth } from "@/features/provider-accounts/hooks/use-grok-device-auth";
 
 type DeleteTarget = { provider: string; accountKey: string };
 
@@ -100,11 +102,20 @@ export function ProviderAccountsSection() {
   const canWrite = usePermission("accounts:write");
   const [providerFilter, setProviderFilter] = useState<string>("all");
   const onboardDialog = useDialogState();
+  const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
   const { onboardMutation, deleteMutation } = useProviderAccountMutations();
+  const grokDevice = useGrokDeviceAuth({ onSuccess: () => closeGrokDeviceDialog(false) });
   const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
   const accounts = useMemo(() => query.data ?? [], [query.data]);
   const error = getErrorMessageOrNull(query.error) || getErrorMessageOrNull(deleteMutation.error);
+
+  function closeGrokDeviceDialog(nextOpen: boolean) {
+    grokDeviceDialog.onOpenChange(nextOpen);
+    if (!nextOpen) {
+      grokDevice.reset();
+    }
+  }
 
   if (!canRead) {
     return null;
@@ -149,6 +160,18 @@ export function ProviderAccountsSection() {
           >
             <Plus className="h-4 w-4" />
             {t("providerAccounts.actions.add")}
+          </Button>
+          <Button
+            data-testid="provider-accounts-grok-device"
+            variant="outline"
+            onClick={() => {
+              grokDevice.reset();
+              grokDeviceDialog.show();
+            }}
+            disabled={!canWrite}
+          >
+            <Smartphone className="h-4 w-4" />
+            {t("providerAccounts.grokDevice.action")}
           </Button>
         </div>
       </div>
@@ -197,6 +220,13 @@ export function ProviderAccountsSection() {
           </Table>
         </div>
       )}
+
+      <GrokDeviceAuthDialog
+        open={grokDeviceDialog.open}
+        state={grokDevice.state}
+        onOpenChange={closeGrokDeviceDialog}
+        onStart={grokDevice.start}
+      />
 
       <ProviderAccountOnboardDialog
         open={onboardDialog.open}

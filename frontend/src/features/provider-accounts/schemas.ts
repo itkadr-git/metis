@@ -59,3 +59,37 @@ export const ProviderAccountDeleteResponseSchema = z.object({
   status: z.enum(["deleted", "absent"]),
   removed: z.boolean(),
 });
+
+export const GROK_DEVICE_FLOW_STATUSES = [
+  "pending",
+  "success",
+  "expired",
+  "denied",
+  "error",
+] as const;
+export type GrokDeviceFlowStatus = (typeof GROK_DEVICE_FLOW_STATUSES)[number];
+
+/** The operator-facing offer of one started Grok device flow. No device code crosses the wire. */
+export const GrokDeviceStartResponseSchema = z.object({
+  flowId: z.string().min(1).max(128),
+  verificationUrl: z.string().url(),
+  userCode: z.string().min(1),
+  intervalSeconds: z.number().int().positive(),
+  expiresInSeconds: z.number().int().positive(),
+});
+export type GrokDeviceStartResponse = z.infer<typeof GrokDeviceStartResponseSchema>;
+
+export const GrokDevicePollRequestSchema = z.object({
+  flowId: z.string().min(1).max(128),
+});
+
+export const GrokDeviceStatusResponseSchema = z.object({
+  status: z.enum(GROK_DEVICE_FLOW_STATUSES),
+  errorMessage: z.string().nullable().optional(),
+  intervalSeconds: z.number().int().positive().nullable().optional(),
+  expiresInSeconds: z.number().int().nonnegative().nullable().optional(),
+  account: ProviderAccountSchema.nullable().optional(),
+  created: z.boolean().nullable().optional(),
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
+});
+export type GrokDeviceStatusResponse = z.infer<typeof GrokDeviceStatusResponseSchema>;

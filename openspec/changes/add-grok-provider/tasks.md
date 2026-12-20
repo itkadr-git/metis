@@ -96,3 +96,9 @@
 - [x] 8.1 Run the focused suites (grok onboarding, xAI client, provider
   account unit + API), Ruff check/format, `ty check` at the changed-file
   scope, and strict OpenSpec validation for the change and the specs tree.
+
+## 9. Device-auth dashboard
+
+- [x] 9.1 Add a Grok device option beside manual onboarding with verification and polling UI.
+- [x] 9.2 Honor slow_down, terminal retry, close/unmount cleanup and late-response invalidation.
+- [x] 9.3 Add five locales and focused component tests; typecheck and tests pass.

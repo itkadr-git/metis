@@ -1,6 +1,9 @@
 import { del, get, post } from "@/lib/api-client";
 
 import {
+  GrokDevicePollRequestSchema,
+  GrokDeviceStartResponseSchema,
+  GrokDeviceStatusResponseSchema,
   ProviderAccountDeleteResponseSchema,
   ProviderAccountOnboardRequestSchema,
   ProviderAccountOnboardResponseSchema,
@@ -26,4 +29,16 @@ export function deleteProviderAccount(provider: string, accountKey: string) {
     `${PROVIDER_ACCOUNTS_BASE_PATH}/${encodeURIComponent(provider)}/${encodeURIComponent(accountKey)}`,
     ProviderAccountDeleteResponseSchema,
   );
+}
+
+const GROK_DEVICE_AUTH_BASE_PATH = `${PROVIDER_ACCOUNTS_BASE_PATH}/grok/auth`;
+
+export function startGrokDeviceAuth() {
+  return post(GROK_DEVICE_AUTH_BASE_PATH + "/start", GrokDeviceStartResponseSchema);
+}
+
+export function pollGrokDeviceAuth(flowId: string) {
+  return post(`${GROK_DEVICE_AUTH_BASE_PATH}/poll`, GrokDeviceStatusResponseSchema, {
+    body: GrokDevicePollRequestSchema.parse({ flowId }),
+  });
 }
