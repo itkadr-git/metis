@@ -275,6 +275,9 @@ class LocalAutologinStore:
         *,
         status: str | None = None,
         step: str | None = None,
+        verification_url: str | None = None,
+        user_code: str | None = None,
+        expires_at: float | None = None,
         now: float | None = None,
     ) -> bool:
         if status is not None and status not in _ACTIVE_STATES:
@@ -288,6 +291,12 @@ class LocalAutologinStore:
                 fields["state"] = status
             if step is not None:
                 fields["step"] = step
+            if verification_url is not None:
+                fields["verification_url"] = verification_url
+            if user_code is not None:
+                fields["user_code"] = user_code
+            if expires_at is not None:
+                fields["expires_at"] = expires_at
             self._update_state(n, fields, timestamp)
         return True
 
@@ -313,6 +322,9 @@ class LocalAutologinStore:
                 "step": step,
                 "error": error[:300] if isinstance(error, str) else None,
                 "finished": timestamp,
+                "verification_url": None,
+                "user_code": None,
+                "expires_at": None,
             }
             if status == "done":
                 fields.update(failures=0, halt=False)

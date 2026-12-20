@@ -35,5 +35,6 @@
 - [x] 5.4 Add the opt-in internal list/import/delete API adapter with explicit unavailable browser/SMS actions.
 - [x] 5.5 Add atomic single-slot browser attempt ownership, stale-completion rejection, and credential readiness checks.
 - [x] 5.6 Add the shared browser supervisor and wire retry/cancel/screen/input/reload/back with isolated fakes.
-- [ ] 5.7 Port the real Chromium lifecycle, device OAuth, screen flow, and SMS provider autopilot.
-- [ ] 5.8 Rehearse existing-state migration and prove a real new account enters only the current Metis database.
+- [x] 5.7 Add attempt-scoped device OAuth with cancellation and nested AuthFile output.
+- [ ] 5.8 Port the real Chromium lifecycle, screen flow, and SMS provider autopilot.
+- [ ] 5.9 Rehearse existing-state migration and prove a real new account enters only the current Metis database.

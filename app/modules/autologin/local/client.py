@@ -139,6 +139,9 @@ class LocalAutologinClient(AutologinClient):
             "state": "active" if onboarding.get("state") == "done" else "not_logged_in",
             "state_ru": "работает" if onboarding.get("state") == "done" else "вход не выполнен",
             "error": error if auto_state == "failed" else None,
+            "verification_url": state.get("verification_url"),
+            "user_code": state.get("user_code"),
+            "expires_at": state.get("expires_at"),
             "auto": {
                 "state": auto_state,
                 "step": state.get("step"),

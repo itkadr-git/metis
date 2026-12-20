@@ -28,6 +28,22 @@ Metis SHALL provide an internal autologin backend with the existing `/api/autolo
 - **THEN** the API returns an explicit conflict
 - **AND** it does not report that a worker started or completed
 
+### Requirement: Attempt-scoped device OAuth
+
+Internal automatic sign-in SHALL use the lower-level device OAuth client without claiming the public OAuth singleton. Device auth IDs and tokens SHALL remain transient attempt data. Public device metadata SHALL be written only by the current attempt, and token output SHALL be rejected when that attempt has lost ownership. Successful output SHALL match the nested AuthFile contract consumed by Accounts import.
+
+#### Scenario: Public OAuth flow is active
+
+- **WHEN** an internal browser attempt starts device OAuth
+- **THEN** it does not replace or cancel the public OAuth flow
+- **AND** only the current attempt can publish its public device metadata
+
+#### Scenario: Token arrives after cancellation
+
+- **WHEN** device exchange returns tokens after the attempt has been cancelled or replaced
+- **THEN** the token output is discarded
+- **AND** no account import or success marker is created by the OAuth helper
+
 ### Requirement: Direct account onboarding
 
 After automatic sign-in, the internal backend SHALL pass the resulting auth.json payload directly to the existing Accounts service. It SHALL preserve workspace identity, encrypted token storage, account status rules, and duplicate-slot behavior. Retrying onboarding for an existing identity SHALL update that identity without creating a duplicate account.
