@@ -11,6 +11,7 @@ from cryptography.fernet import Fernet
 from app.core.crypto import TokenEncryptor
 from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.client import LocalAutologinClient
+from app.modules.autologin.local.driver import AttemptFailed, AttemptParked
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.local.supervisor import LocalAutologinSupervisor
 from app.modules.autologin.service import AutologinUpstreamError
@@ -207,6 +208,37 @@ async def test_supervisor_delegates_ready_browser_to_attempt_worker(tmp_path) ->
         await asyncio.sleep(0.01)
 
     assert calls and store.load_state(n)["state"] == "done"
+    assert factory.browser.closed is True
+    assert store.current_attempt() is None
+    await supervisor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (AttemptFailed("bad_password", "Неверный пароль", permanent=True), "failed"),
+        (AttemptParked(), "parked"),
+    ],
+)
+async def test_supervisor_maps_driver_terminal_states(tmp_path, failure, expected) -> None:
+    store, n = _store(tmp_path)
+    factory = FakeFactory()
+
+    class Worker:
+        async def run(self) -> None:
+            raise failure
+
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=lambda *args: Worker())
+    await supervisor.start(n)
+    for _ in range(100):
+        if store.load_state(n).get("state") == expected:
+            break
+        await asyncio.sleep(0.01)
+
+    state = store.load_state(n)
+    assert state["state"] == expected
+    assert bool(state.get("halt")) is (expected == "failed")
     assert factory.browser.closed is True
     assert store.current_attempt() is None
     await supervisor.close()

@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from time import time
 from typing import Any
@@ -13,12 +13,18 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from app.core.clients.http import lease_http_session
+from app.modules.autologin.local.screens import FrameSnapshot, InputSnapshot, PageSnapshot, SwitchSnapshot
 from app.modules.autologin.local.supervisor import BrowserControlError, BrowserWindowNotFound
 
 _SCREEN_W = 1280
 _SCREEN_H = 800
 _MIN_SHOT_W = 480
 _MAX_JSON_BYTES = 16 * 1024
+_MAX_PAGE_BYTES = 512 * 1024
+_MAX_TYPED_LENGTH = 256
+_FOCUS_KINDS = frozenset({"email", "password", "code", "phone", "first"})
+_ALLOWED_KEYS = frozenset({"ctrl+a", "BackSpace", "Return", "alt+Left"})
+type _Payload = dict[str, str | int | bool | list[str]]
 _MAX_JPEG_BYTES = 2 * 1024 * 1024
 _JPEG_FRAMES = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 
@@ -60,6 +66,57 @@ class BrowserAgentClient:
         self._closing = False
         self._close_lock = asyncio.Lock()
 
+    async def snapshot(self) -> PageSnapshot:
+        data = _json_object(await self._request("GET", "/page"))
+        return _page_snapshot(data)
+
+    async def goto(self, url: str) -> None:
+        if not isinstance(url, str) or not _navigation_allowed(url):
+            raise ValueError("Invalid browser navigation URL")
+        await self._post("/goto", {"url": url})
+
+    async def wait_ready(self) -> bool:
+        raw = await self._request("GET", "/ready", query={"t": 15}, timeout=25)
+        return _action_result(raw)
+
+    async def click_texts(self, texts: Sequence[str]) -> bool:
+        if (
+            not isinstance(texts, Sequence)
+            or isinstance(texts, (str, bytes))
+            or not 1 <= len(texts) <= 10
+            or any(not _valid_text(text, 160) for text in texts)
+        ):
+            raise ValueError("Invalid browser button text")
+        return await self._post_result("/clickbtn", {"texts": list(texts)})
+
+    async def focus(self, kind: str) -> bool:
+        if not isinstance(kind, str) or kind not in _FOCUS_KINDS:
+            raise ValueError("Invalid browser focus kind")
+        return await self._post_result("/focus", {"kind": kind})
+
+    async def type_text(self, text: str) -> None:
+        if not _valid_text(text, _MAX_TYPED_LENGTH, allow_spaces=True):
+            raise ValueError("Invalid browser input text")
+        await self._post("/type", {"text": text, "human": True}, timeout=30 + len(text))
+
+    async def submit(self) -> bool:
+        return await self._post_result("/submit", {})
+
+    async def key(self, key: str) -> None:
+        if not isinstance(key, str) or key not in _ALLOWED_KEYS:
+            raise ValueError("Invalid browser key")
+        await self._post("/key", {"key": key})
+
+    async def scroll(self, dy: int) -> None:
+        if type(dy) is not int or not -1280 <= dy <= 1280:
+            raise ValueError("Invalid browser scroll amount")
+        await self._post("/scroll", {"dy": dy})
+
+    async def click_switch(self, match: str) -> bool:
+        if not _valid_text(match, 160):
+            raise ValueError("Invalid browser switch match")
+        return await self._post_result("/clickswitch", {"match": match})
+
     async def screen(self, width: int) -> dict[str, Any]:
         if type(width) is not int or not _MIN_SHOT_W <= width <= _SCREEN_W:
             raise ValueError("Invalid screenshot width")
@@ -84,6 +141,13 @@ class BrowserAgentClient:
             raise ValueError("Click coordinates are outside the browser viewport")
         await self._post("/click", {"x": x, "y": y})
 
+    async def captcha_click(self, x: int, y: int) -> bool:
+        try:
+            return await self._post_result("/captcha_click", {})
+        except _EndpointNotFound:
+            await self.click(x, y)
+            return True
+
     async def reload(self) -> None:
         try:
             await self._post("/reload", {})
@@ -91,10 +155,7 @@ class BrowserAgentClient:
         except _EndpointNotFound:
             pass
         status = await self._status()
-        host = _http_host(status.url, https_only=True)
-        if status.state == "starting" or not any(
-            host == domain or host.endswith(f".{domain}") for domain in ("openai.com", "chatgpt.com")
-        ):
+        if status.state == "starting" or not _navigation_allowed(status.url):
             raise BrowserControlError("Browser agent cannot reload the current page")
         try:
             await self._post("/go", {"url": status.url})
@@ -103,7 +164,7 @@ class BrowserAgentClient:
             await self._post("/goto", {"url": status.url})
 
     async def back(self) -> None:
-        await self._post("/key", {"key": "alt+Left"})
+        await self.key("alt+Left")
 
     async def wait(self) -> None:
         await self._stopped.wait()
@@ -139,22 +200,25 @@ class BrowserAgentClient:
             raise BrowserControlError("Browser agent returned invalid metadata")
         return _Status(_metadata_label(data.get("state")), _metadata_label(data.get("step")), url or "")
 
-    async def _post(self, path: str, payload: dict[str, str | int]) -> None:
-        data = _json_object(await self._request("POST", path, payload=payload))
-        if data.get("ok") is not True:
+    async def _post(self, path: str, payload: _Payload, *, timeout: int = 15) -> None:
+        if not await self._post_result(path, payload, timeout=timeout):
             raise BrowserControlError("Browser agent rejected the action")
+
+    async def _post_result(self, path: str, payload: _Payload, *, timeout: int = 15) -> bool:
+        return _action_result(await self._request("POST", path, payload=payload, timeout=timeout))
 
     async def _request(
         self,
         method: str,
         path: str,
         *,
-        payload: dict[str, str | int] | None = None,
+        payload: _Payload | None = None,
         query: dict[str, int] | None = None,
         jpeg: bool = False,
+        timeout: int = 15,
     ) -> bytes:
         self._ensure_open()
-        limit = _MAX_JPEG_BYTES if jpeg else _MAX_JSON_BYTES
+        limit = _MAX_JPEG_BYTES if jpeg else (_MAX_PAGE_BYTES if path == "/page" else _MAX_JSON_BYTES)
         content_type = "image/jpeg" if jpeg else "application/json"
         try:
             if self._session is None:
@@ -172,7 +236,7 @@ class BrowserAgentClient:
                         "Accept": content_type,
                         "Accept-Encoding": "identity",
                     },
-                    timeout=aiohttp.ClientTimeout(total=15),
+                    timeout=aiohttp.ClientTimeout(total=timeout),
                     allow_redirects=False,
                     auto_decompress=False,
                     raise_for_status=False,
@@ -206,6 +270,101 @@ def _json_object(body: bytes) -> dict[str, Any]:
         if isinstance(data, dict):
             return data
     raise BrowserControlError("Browser agent returned invalid JSON")
+
+
+def _action_result(body: bytes) -> bool:
+    ok = _json_object(body).get("ok")
+    if not isinstance(ok, bool):
+        raise BrowserControlError("Browser agent returned an invalid action result")
+    return ok
+
+
+def _valid_text(value: object, limit: int, *, allow_spaces: bool = False) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= limit
+        and (allow_spaces or bool(value.strip()))
+        and value.isprintable()
+    )
+
+
+def _invalid_snapshot() -> BrowserControlError:
+    return BrowserControlError("Browser agent returned an invalid page snapshot")
+
+
+def _snapshot_object(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _invalid_snapshot()
+    return value
+
+
+def _snapshot_text(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        raise _invalid_snapshot()
+    return value[:limit]
+
+
+def _snapshot_bool(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise _invalid_snapshot()
+    return value
+
+
+def _snapshot_items(data: dict[str, Any], key: str, limit: int) -> list[Any]:
+    items = data.get(key, [])
+    if not isinstance(items, list):
+        raise _invalid_snapshot()
+    return items[:limit]
+
+
+def _input_snapshot(value: object) -> InputSnapshot:
+    item = _snapshot_object(value)
+    return InputSnapshot(
+        type=_snapshot_text(item.get("type", "text"), 64),
+        name=_snapshot_text(item.get("name", ""), 256),
+        id=_snapshot_text(item.get("id", ""), 256),
+        ac=_snapshot_text(item.get("ac", ""), 256),
+        im=_snapshot_text(item.get("im", ""), 64),
+        ph=_snapshot_text(item.get("ph", ""), 256),
+        aria=_snapshot_text(item.get("aria", ""), 256),
+        disabled=_snapshot_bool(item.get("disabled", False)),
+    )
+
+
+def _switch_snapshot(value: object) -> SwitchSnapshot:
+    item = _snapshot_object(value)
+    return SwitchSnapshot(
+        label=_snapshot_text(item.get("label"), 160),
+        checked=_snapshot_bool(item.get("checked", False)),
+        disabled=_snapshot_bool(item.get("disabled", False)),
+    )
+
+
+def _page_snapshot(data: dict[str, Any]) -> PageSnapshot:
+    ready = data.get("ready")
+    if ready is not None and ready not in ("loading", "interactive", "complete"):
+        raise _invalid_snapshot()
+    combos = data.get("combos", 0)
+    if type(combos) is not int or combos < 0:
+        raise _invalid_snapshot()
+    return PageSnapshot(
+        url=_snapshot_text(data.get("url", ""), 4096),
+        title=_snapshot_text(data.get("title", ""), 512),
+        text=_snapshot_text(data.get("text", ""), 4000),
+        inputs=tuple(_input_snapshot(value) for value in _snapshot_items(data, "inputs", 128)),
+        switches=tuple(_switch_snapshot(value) for value in _snapshot_items(data, "switches", 128)),
+        frames=tuple(FrameSnapshot(_snapshot_text(value, 4096)) for value in _snapshot_items(data, "frames", 10)),
+        buttons=tuple(_snapshot_text(value, 80) for value in _snapshot_items(data, "buttons", 40)),
+        has_prompt=_snapshot_bool(data.get("hasPrompt", False)),
+        combos=min(combos, 128),
+        busy=_snapshot_bool(data.get("busy", False)),
+        ready=ready,
+    )
+
+
+def _navigation_allowed(url: str) -> bool:
+    host = _http_host(url, https_only=True)
+    return any(host == domain or host.endswith(f".{domain}") for domain in ("openai.com", "chatgpt.com"))
 
 
 def _metadata_label(value: object) -> str | None:

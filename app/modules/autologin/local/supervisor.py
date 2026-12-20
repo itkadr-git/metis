@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.modules.autologin.local.driver import AttemptFailed, AttemptParked
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,22 @@ class LocalAutologinSupervisor:
                 status="failed",
                 step="browser_closed",
                 error="BrowserStopped",
+            )
+        except AttemptParked:
+            self.store.finish_attempt(
+                attempt.n,
+                attempt.attempt_id,
+                status="parked",
+                step="owner_wait",
+            )
+        except AttemptFailed as exc:
+            self.store.finish_attempt(
+                attempt.n,
+                attempt.attempt_id,
+                status="failed",
+                step=exc.code,
+                error=str(exc),
+                halt=exc.permanent,
             )
         except asyncio.CancelledError:
             self.store.finish_attempt(

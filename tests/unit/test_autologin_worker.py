@@ -77,7 +77,7 @@ async def test_worker_imports_tokens_before_marking_done(tmp_path) -> None:
     driver = FakeDriver()
     onboard = AsyncMock(side_effect=lambda raw: store.mark_onboarding(n, "done", account_id="account-1"))
 
-    await AttemptWorker(store, n, attempt_id, oauth, driver, onboard).run()
+    await AttemptWorker(store, n, attempt_id, oauth, lambda code: driver, onboard).run()
 
     assert driver.ran is True
     assert oauth.finished is True
@@ -99,7 +99,7 @@ async def test_driver_failure_cancels_and_awaits_oauth_polling(tmp_path) -> None
             n,
             attempt_id,
             oauth,
-            FakeDriver(RuntimeError("driver failed"), wait_for=oauth.started),
+            lambda code: FakeDriver(RuntimeError("driver failed"), wait_for=oauth.started),
             onboard,
         ).run()
 
@@ -121,7 +121,7 @@ async def test_stale_tokens_never_reach_onboarding(tmp_path) -> None:
 
     oauth = FakeOAuth(before_return=replace_attempt)
     onboard = AsyncMock()
-    worker = AttemptWorker(store, n, attempt_id, oauth, FakeDriver(), onboard)
+    worker = AttemptWorker(store, n, attempt_id, oauth, lambda code: FakeDriver(), onboard)
 
     with pytest.raises(LocalAutologinConflictError):
         await worker.run()

@@ -8,6 +8,8 @@ from app.core.clients.oauth import DeviceCode
 from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.db.session import get_background_session
 from app.dependencies import get_accounts_context
+from app.modules.autologin.local.device_flow import LocalDeviceOAuthFlow
+from app.modules.autologin.local.driver import BrowserAutomation, LocalSignInDriver
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 
@@ -44,7 +46,7 @@ class AttemptWorker:
         n: int,
         attempt_id: str,
         oauth: DeviceOAuth,
-        driver: SignInDriver,
+        driver_factory: Callable[[str], SignInDriver],
         onboard: Callable[[bytes], Awaitable[dict[str, Any]]],
         *,
         route: ResolvedUpstreamRoute | None = None,
@@ -54,7 +56,7 @@ class AttemptWorker:
         self._n = n
         self._attempt_id = attempt_id
         self._oauth = oauth
-        self._driver = driver
+        self._driver_factory = driver_factory
         self._onboard = onboard
         self._route = route
         self._allow_direct_egress = allow_direct_egress
@@ -78,7 +80,8 @@ class AttemptWorker:
                 ),
                 name=f"local-autologin-oauth-{self._n}-{self._attempt_id}",
             )
-            await self._driver.run()
+            driver = self._driver_factory(device.user_code)
+            await driver.run()
             if not self._store.heartbeat_attempt(self._n, self._attempt_id, step="await_token"):
                 raise LocalAutologinConflictError("Autologin attempt is no longer owned")
             raw = await polling
@@ -97,3 +100,24 @@ async def onboard_local_auth(store: LocalAutologinStore, n: int, raw: bytes) -> 
     async with get_background_session() as session:
         accounts = get_accounts_context(session).service
         return await LocalAutologinOnboarding(store, accounts).import_auth(n, raw)
+
+
+def build_local_attempt_worker(
+    store: LocalAutologinStore,
+    n: int,
+    attempt_id: str,
+    browser: BrowserAutomation,
+    *,
+    route: ResolvedUpstreamRoute | None = None,
+    allow_direct_egress: bool = False,
+) -> AttemptWorker:
+    return AttemptWorker(
+        store,
+        n,
+        attempt_id,
+        LocalDeviceOAuthFlow(store),
+        lambda device_code: LocalSignInDriver(store, n, attempt_id, browser, device_code),
+        lambda raw: onboard_local_auth(store, n, raw),
+        route=route,
+        allow_direct_egress=allow_direct_egress,
+    )

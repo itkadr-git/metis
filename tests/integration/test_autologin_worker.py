@@ -67,7 +67,7 @@ async def test_worker_onboards_real_auth_into_the_current_accounts_db(async_clie
         n,
         attempt_id,
         OAuth(),
-        Driver(),
+        lambda code: Driver(),
         lambda value: onboard_local_auth(store, n, value),
     )
     await worker.run()

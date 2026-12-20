@@ -13,6 +13,7 @@ import pytest
 
 from app.modules.autologin.local import browser
 from app.modules.autologin.local.browser import BrowserAgentClient
+from app.modules.autologin.local.screens import FrameSnapshot, InputSnapshot, PageSnapshot, SwitchSnapshot
 from app.modules.autologin.local.supervisor import BrowserControlError, BrowserHandle, BrowserWindowNotFound
 
 _ORIGIN = "http://browser.invalid:7900"
@@ -263,3 +264,192 @@ async def test_stop_error_is_sanitized_and_unblocks_wait() -> None:
     assert caught.value.__context__ is None
     await asyncio.wait_for(client.wait(), timeout=1)
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_maps_legacy_page_fields() -> None:
+    session = _Session(
+        _json(
+            {
+                "url": "https://auth.openai.com/log-in",
+                "title": "Sign in",
+                "text": "Welcome\nSign in",
+                "inputs": [
+                    {
+                        "type": "password",
+                        "name": "pass",
+                        "id": "p",
+                        "ac": "current-password",
+                        "im": "text",
+                        "ph": "Password",
+                        "aria": "Enter password",
+                        "disabled": True,
+                        "filled": True,
+                        "value": _TOKEN,
+                    }
+                ],
+                "switches": [{"label": "Device sign-in", "checked": True, "disabled": False}],
+                "frames": ["https://example.invalid/frame"],
+                "buttons": ["Continue"],
+                "hasPrompt": True,
+                "combos": 2,
+                "busy": True,
+                "ready": "complete",
+            }
+        ),
+        _json({}),
+    )
+    client = _client(session)
+    assert await client.snapshot() == PageSnapshot(
+        url="https://auth.openai.com/log-in",
+        title="Sign in",
+        text="Welcome\nSign in",
+        inputs=(
+            InputSnapshot("password", "pass", "p", "current-password", "text", "Password", "Enter password", True),
+        ),
+        switches=(SwitchSnapshot("Device sign-in", True),),
+        frames=(FrameSnapshot("https://example.invalid/frame"),),
+        buttons=("Continue",),
+        has_prompt=True,
+        combos=2,
+        busy=True,
+        ready="complete",
+    )
+    assert await client.snapshot() == PageSnapshot()
+    assert [(method, path) for method, path, _ in session.calls] == [("GET", "/page")] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"url": 42},
+        {"inputs": {}},
+        {"inputs": [{"disabled": "false"}]},
+        {"switches": [{}]},
+        {"frames": [False]},
+        {"buttons": [None]},
+        {"hasPrompt": 1},
+        {"combos": True},
+        {"combos": -1},
+        {"ready": _TOKEN},
+    ],
+)
+async def test_snapshot_rejects_malformed_fields_with_fixed_error(payload: object) -> None:
+    session = _Session(_json(payload))
+    with pytest.raises(BrowserControlError, match="^Browser agent returned an invalid page snapshot$") as error:
+        await _client(session).snapshot()
+    assert error.value.__context__ is None
+    assert session.released == 1
+
+
+@pytest.mark.asyncio
+async def test_snapshot_bounds_fields_and_uses_a_separate_body_limit() -> None:
+    large = _json(
+        {
+            "text": "x" * 5000,
+            "inputs": [{"name": "n" * 300}] * 140,
+            "buttons": ["b" * 90] * 45,
+            "switches": [{"label": "s" * 180}] * 140,
+            "frames": ["f" * 4200] * 12,
+            "combos": 500,
+        }
+    )
+    oversized = _Response(200, _Stream(b"x" * (browser._MAX_PAGE_BYTES + 100)))
+    large_control = _json({"ok": True, "extra": "x" * browser._MAX_JSON_BYTES})
+    session = _Session(large, oversized, large_control)
+    client = _client(session)
+    page = await client.snapshot()
+    assert page.text == "x" * 4000
+    assert len(page.inputs) == len(page.switches) == page.combos == 128
+    assert page.inputs[-1].name == "n" * 256
+    assert page.switches[-1].label == "s" * 160
+    assert page.buttons == ("b" * 80,) * 40
+    assert page.frames == (FrameSnapshot("f" * 4096),) * 10
+    with pytest.raises(BrowserControlError, match="response is too large"):
+        await client.snapshot()
+    assert oversized.content.offset == browser._MAX_PAGE_BYTES + 1
+    with pytest.raises(BrowserControlError, match="response is too large"):
+        await client.submit()
+    assert large_control.content.offset == browser._MAX_JSON_BYTES + 1
+
+
+@pytest.mark.asyncio
+async def test_dispatches_sign_in_controls_and_preserves_false_results() -> None:
+    session = _Session(*(_json({"ok": result}) for result in (True, False, True, False, True, False, True, True, True)))
+    client = _client(session)
+    url = "https://auth.openai.com/codex/device"
+    await client.goto(url)
+    assert await client.wait_ready() is False
+    assert await client.click_texts(("Continue", "Продолжить")) is True
+    assert await client.focus("password") is False
+    await client.type_text("fixture text")
+    assert await client.submit() is False
+    await client.key("ctrl+a")
+    await client.scroll(-900)
+    assert await client.click_switch("Device sign-in") is True
+    assert [(method, path, kw["json"], kw["params"]) for method, path, kw in session.calls] == [
+        ("POST", "/goto", {"url": url}, None),
+        ("GET", "/ready", None, {"t": 15}),
+        ("POST", "/clickbtn", {"texts": ["Continue", "Продолжить"]}, None),
+        ("POST", "/focus", {"kind": "password"}, None),
+        ("POST", "/type", {"text": "fixture text", "human": True}, None),
+        ("POST", "/submit", {}, None),
+        ("POST", "/key", {"key": "ctrl+a"}, None),
+        ("POST", "/scroll", {"dy": -900}, None),
+        ("POST", "/clickswitch", {"match": "Device sign-in"}, None),
+    ]
+    assert session.calls[1][2]["timeout"].total > 15
+    assert session.calls[4][2]["timeout"].total == 30 + len("fixture text")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "arg"),
+    [
+        ("goto", "http://chatgpt.com"),
+        ("goto", "https://chatgpt.com.example.invalid"),
+        ("goto", "https://private@openai.com"),
+        ("goto", "https://openai.com:8443"),
+        ("goto", "https://example.invalid\\@openai.com"),
+        ("goto", "about:blank"),
+        ("click_texts", "Continue"),
+        ("click_texts", []),
+        ("click_texts", ["ok"] * 11),
+        ("click_texts", [" "]),
+        ("focus", "selector"),
+        ("key", "alt+F4"),
+        ("key", "Return BackSpace"),
+        ("scroll", 1281),
+        ("scroll", True),
+        ("type_text", "x" * 257),
+        ("type_text", "bad\ntext"),
+        ("click_switch", "x" * 161),
+    ],
+)
+async def test_invalid_sign_in_controls_fail_before_http(method: str, arg: object) -> None:
+    session = _Session()
+    with pytest.raises(ValueError, match="^Invalid browser"):
+        await getattr(_client(session), method)(arg)
+    assert session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_action_result_requires_a_json_boolean() -> None:
+    session = _Session(_json({"ok": 1, "error": _TOKEN}), _json({"state": "complete"}))
+    client = _client(session)
+    for action in (client.submit, client.wait_ready):
+        with pytest.raises(BrowserControlError, match="^Browser agent returned an invalid action result$"):
+            await action()
+
+
+@pytest.mark.asyncio
+async def test_captcha_click_uses_agent_and_coordinate_fallback() -> None:
+    native = _Session(_json({"ok": True}))
+    assert await _client(native).captcha_click(213, 336) is True
+    assert [call[1] for call in native.calls] == ["/captcha_click"]
+
+    fallback = _Session(_json({}, 404), _json({"ok": True}))
+    assert await _client(fallback).captcha_click(213, 336) is True
+    assert [call[1] for call in fallback.calls] == ["/captcha_click", "/click"]
+    assert fallback.calls[1][2]["json"] == {"x": 213, "y": 336}

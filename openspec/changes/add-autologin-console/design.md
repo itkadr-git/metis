@@ -20,4 +20,6 @@ The browser agent client holds a per-attempt bearer token only in memory, disabl
 
 Screen recognition is pure: one typed snapshot produces one attempt-local Flow action, and the worker executes it once before taking a fresh snapshot. Cloudflare clicks require Cloudflare-specific evidence and use visible frame bounds or the fixed fallback point. Other CAPTCHA providers preserve the browser and request operator help without automatic clicks.
 
+The async driver owns no independent process. It heartbeats the current attempt, resolves credentials only in attempt memory, and excludes operator waiting from its 15-minute work budget. Permanent credential failures set `halt`; twenty minutes of owner wait lead to `waiting_owner`, followed by `parked` after one further minute. Browser closure remains the supervisor's responsibility.
+
 `AUTOLOGIN_BACKEND=internal` is the server-only rehearsal switch. The internal adapter serves list, import, delete, SMS provider settings, cdkfast links, and durable operator commands. Browser actions return an explicit conflict until their workers are ported. SMS settings and phone-bearing attempts use authenticated encryption; links and commands contain no account credentials. Delete uses the request-scoped Accounts service so a completed onboarding marker removes the linked Metis account through the standard deletion path.

@@ -278,6 +278,8 @@ class LocalAutologinStore:
         verification_url: str | None = None,
         user_code: str | None = None,
         expires_at: float | None = None,
+        error: str | None = None,
+        clear_error: bool = False,
         now: float | None = None,
     ) -> bool:
         if status is not None and status not in _ACTIVE_STATES:
@@ -297,6 +299,10 @@ class LocalAutologinStore:
                 fields["user_code"] = user_code
             if expires_at is not None:
                 fields["expires_at"] = expires_at
+            if error is not None:
+                fields["error"] = error[:300]
+            if clear_error:
+                fields["error"] = None
             self._update_state(n, fields, timestamp)
         return True
 
@@ -308,6 +314,7 @@ class LocalAutologinStore:
         status: str,
         step: str | None = None,
         error: str | None = None,
+        halt: bool | None = None,
         now: float | None = None,
     ) -> bool:
         if status not in {"done", "failed", "parked"}:
@@ -330,6 +337,8 @@ class LocalAutologinStore:
                 fields.update(failures=0, halt=False)
             elif status == "failed" and step != "cancelled":
                 fields["failures"] = int(current.get("failures", 0)) + 1
+            if halt is not None:
+                fields["halt"] = halt
             self._update_state(n, fields, timestamp)
             (self.root / "attempt.json").unlink(missing_ok=True)
         return True
