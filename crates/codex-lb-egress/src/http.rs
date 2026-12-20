@@ -37,6 +37,7 @@ pub(crate) struct ClientKey {
     pub(crate) proxy_url: Option<String>,
     pub(crate) connect_timeout_ms: Option<u64>,
     pub(crate) decode_response: bool,
+    pub(crate) client_scope: Option<String>,
 }
 
 #[derive(Default)]
@@ -415,6 +416,7 @@ mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(5_000),
             decode_response: true,
+            client_scope: None,
         };
         let client = pool.get(&key);
         assert!(client.is_ok());

@@ -4410,6 +4410,8 @@ async def _stream_responses_with_session(
                     request_kwargs["native_sse"] = NativeSseOptions(
                         effective_idle_timeout, max_sse_event_bytes, interpret_responses=True
                     )
+                if codex_lb_account_id or account_id:
+                    request_kwargs["client_scope"] = codex_lb_account_id or account_id
                 request_with_metadata = getattr(active_codex_client, "request_with_route_metadata", None)
                 if callable(request_with_metadata):
                     try:
@@ -4568,6 +4570,7 @@ async def _stream_responses_with_session(
                             connect_timeout_seconds=current_timeout.sock_connect,
                             response_head_timeout_seconds=current_timeout.sock_read,
                             proxy_url=resolve_http_proxy_from_env(url),
+                            client_scope=codex_lb_account_id or account_id,
                             sse=(
                                 NativeSseOptions(effective_idle_timeout, max_sse_event_bytes, interpret_responses=True)
                                 if not non_streaming_http
@@ -5501,6 +5504,7 @@ class _CompactCommandTransport:
                             connect_timeout_seconds=effective_connect_timeout,
                             response_head_timeout_seconds=compact_timeout_seconds,
                             proxy_url=resolve_http_proxy_from_env(url),
+                            client_scope=self.account_id,
                             sse=sse_options,
                         )
                     )
@@ -5540,6 +5544,7 @@ class _CompactCommandTransport:
                     "timeout": timeout,
                     "buffer_response": False,
                     "native_sse": sse_options,
+                    "client_scope": self.account_id,
                 }
                 request_with_metadata = getattr(active_codex_client, "request_with_route_metadata", None)
                 if callable(request_with_metadata):

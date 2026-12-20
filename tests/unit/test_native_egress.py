@@ -5,7 +5,9 @@ import contextlib
 import os
 import stat
 from pathlib import Path
+from typing import cast
 
+import aiohttp
 import anyio
 import pytest
 
@@ -25,8 +27,11 @@ from app.core.clients.native_egress import (
     close_discovered_native_egress_client,
     discover_native_egress_client,
 )
+from app.core.clients.proxy import stream_responses
 from app.core.clients.proxy_websocket import NativeUpstreamWebSocket
 from app.core.clients.stream_errors import StreamEventTooLargeError, StreamIdleTimeoutError
+from app.core.openai.requests import ResponsesRequest
+from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
 
 _HELPER_PROTOCOL_PREAMBLE = r"""
 import json
@@ -153,6 +158,68 @@ async def test_subprocess_native_egress_reuses_process_and_streams_response(tmp_
 
     await client.aclose()
     assert process.returncode is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routed", [False, True], ids=["direct", "routed"])
+async def test_stream_responses_scopes_native_client_to_local_account(tmp_path: Path, routed: bool) -> None:
+    scope_path = tmp_path / "client-scope"
+    helper = tmp_path / "native-helper"
+    _write_helper(
+        helper,
+        f"""#!/usr/bin/env python3
+import base64
+import json
+import sys
+from pathlib import Path
+
+scope_path = Path({str(scope_path)!r})
+for line in sys.stdin:
+    command = json.loads(line)
+    request_id = command["request_id"]
+    scope_path.write_text(command.get("client_scope") or "")
+    print(json.dumps({{
+        "type": "head", "request_id": request_id, "status": 200,
+        "http_version": "HTTP/2.0", "headers": [["content-type", "text/event-stream"]],
+    }}), flush=True)
+    event = 'data: {{"type":"response.completed","response":{{"id":"resp_scope"}}}}\\n\\n'.encode()
+    print(json.dumps({{
+        "type": "responses_event", "request_id": request_id,
+        "text": event.decode(), "more": False,
+        "event_type": "response.completed", "python_normalization": False,
+        "stream_complete": True,
+    }}), flush=True)
+    print(json.dumps({{"type": "end", "request_id": request_id}}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    try:
+        events = [
+            event
+            async for event in stream_responses(
+                ResponsesRequest(model="gpt-6.3-astra", instructions="", input="scope probe", stream=True),
+                {},
+                "test-access-token",
+                "upstream-account",
+                session=cast(aiohttp.ClientSession, object()),
+                route=ResolvedUpstreamRoute(
+                    mode="account_bound",
+                    pool_id="scope-test",
+                    endpoint=ResolvedProxyEndpoint("scope-proxy", "http", "127.0.0.1", 18080),
+                )
+                if routed
+                else None,
+                upstream_stream_transport_override="http",
+                native_egress_client=client,
+                codex_lb_account_id="local-account-1",
+                suppress_live_usage=True,
+            )
+        ]
+        assert any("response.completed" in event for event in events), repr(events)
+        assert scope_path.read_text() == "local-account-1"
+        assert scope_path.read_text() != "test-access-token"
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio

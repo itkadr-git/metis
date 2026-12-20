@@ -249,6 +249,7 @@ class CodexClient:
         *,
         route: ResolvedUpstreamRoute,
         native_sse: NativeSseOptions | None = None,
+        client_scope: str | None = None,
         **kwargs: Any,
     ) -> CodexRequestResult:
         if route is None:
@@ -282,6 +283,7 @@ class CodexClient:
                                 connect_timeout_seconds=native_request.connect_timeout_seconds,
                                 response_head_timeout_seconds=native_request.response_head_timeout_seconds,
                                 proxy_url=endpoint.proxy_url,
+                                client_scope=client_scope,
                                 sse=native_sse,
                             )
                         )

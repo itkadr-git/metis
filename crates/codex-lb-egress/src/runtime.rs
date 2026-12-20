@@ -106,6 +106,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         let key = ClientKey {
                             proxy_url: request.proxy_url.clone(),
                             connect_timeout_ms: request.connect_timeout_ms,
+                            client_scope: request.client_scope.clone(),
                             decode_response: request
                                 .headers
                                 .iter()
@@ -415,12 +416,35 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
 
         pool.get(&key).expect("first client");
         pool.get(&key).expect("reused client");
 
         assert_eq!(pool.clients.len(), 1);
+    }
+
+    #[test]
+    fn account_scope_partitions_client_pool_entries_without_losing_reuse() {
+        install_provider();
+        let mut pool = ClientPool::default();
+        let first = ClientKey {
+            proxy_url: None,
+            connect_timeout_ms: Some(10_000),
+            decode_response: true,
+            client_scope: Some("account-1".to_owned()),
+        };
+        let second = ClientKey {
+            client_scope: Some("account-2".to_owned()),
+            ..first.clone()
+        };
+
+        pool.get(&first).expect("first account client");
+        pool.get(&first).expect("same account reuse");
+        pool.get(&second).expect("second account client");
+
+        assert_eq!(pool.clients.len(), 2);
     }
 
     #[test]
@@ -431,6 +455,7 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
         let decoding_disabled = ClientKey {
             decode_response: false,
@@ -452,11 +477,13 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
         let proxied = ClientKey {
             proxy_url: Some("http://127.0.0.1:18080".to_owned()),
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
 
         pool.get(&direct).expect("direct client");
