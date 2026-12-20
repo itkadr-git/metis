@@ -2195,6 +2195,9 @@
   "providerAccounts.states.banned": "禁止",
   "providerAccounts.states.retired": "削除済み",
   "providerAccounts.actions.add": "プロバイダーアカウントを追加",
+  "providerAccounts.actions.pause": "一時停止",
+  "providerAccounts.actions.resume": "再開",
+  "providerAccounts.reauthHint": "再認証が必要です。再開するとアカウント選択が再度有効になりますが、再度サインインするまで保存済みの資格情報は変更されません。",
   "providerAccounts.delete": "削除",
   "providerAccounts.deleteDialog.title": "プロバイダーアカウントを削除",
   "providerAccounts.deleteDialog.description": "{{provider}} / {{accountKey}} をストアから削除しますか？この操作は元に戻せません。",
@@ -2233,5 +2236,8 @@
   "providerAccounts.toasts.onboardFailed": "プロバイダーアカウントを追加できませんでした",
   "providerAccounts.toasts.deleted": "プロバイダーアカウントを削除しました",
   "providerAccounts.toasts.deleteAbsent": "プロバイダーアカウントは既にありませんでした",
-  "providerAccounts.toasts.deleteFailed": "プロバイダーアカウントを削除できませんでした"
+  "providerAccounts.toasts.deleteFailed": "プロバイダーアカウントを削除できませんでした",
+  "providerAccounts.toasts.stateChanged": "プロバイダーアカウントの状態を更新しました",
+  "providerAccounts.toasts.stateUnchanged": "プロバイダーアカウントはすでにこの状態です",
+  "providerAccounts.toasts.stateFailed": "プロバイダーアカウントの状態を更新できませんでした"
 }

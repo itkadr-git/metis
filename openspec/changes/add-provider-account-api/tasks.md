@@ -67,3 +67,5 @@
       writes or audit rows, and the token/ciphertext/audit leakage sweep.
 - [x] Extend the delta requirements and sync the canonical
       `account-providers` spec with the lifecycle contract.
+- [x] Add per-row pause/resume UI with write gating, busy state, safe errors,
+      five locales and focused component tests.

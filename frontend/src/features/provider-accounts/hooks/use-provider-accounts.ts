@@ -6,8 +6,12 @@ import {
   deleteProviderAccount,
   listProviderAccounts,
   onboardProviderAccount,
+  setProviderAccountState,
 } from "@/features/provider-accounts/api";
-import type { ProviderAccountOnboardRequest } from "@/features/provider-accounts/schemas";
+import type {
+  ProviderAccountOnboardRequest,
+  ProviderAccountState,
+} from "@/features/provider-accounts/schemas";
 
 function invalidateProviderAccounts(queryClient: ReturnType<typeof useQueryClient>) {
   return queryClient.invalidateQueries({ queryKey: ["provider-accounts"] });
@@ -57,5 +61,28 @@ export function useProviderAccountMutations() {
     },
   });
 
-  return { onboardMutation, deleteMutation };
+  const stateMutation = useMutation({
+    mutationFn: ({
+      provider,
+      accountKey,
+      state,
+    }: {
+      provider: string;
+      accountKey: string;
+      state: ProviderAccountState;
+    }) => setProviderAccountState(provider, accountKey, state),
+    onSuccess: (data) => {
+      toast.success(
+        data.changed
+          ? t("providerAccounts.toasts.stateChanged")
+          : t("providerAccounts.toasts.stateUnchanged"),
+      );
+      void invalidateProviderAccounts(queryClient);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("providerAccounts.toasts.stateFailed"));
+    },
+  });
+
+  return { onboardMutation, deleteMutation, stateMutation };
 }

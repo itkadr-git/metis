@@ -2195,6 +2195,9 @@
   "providerAccounts.states.banned": "차단됨",
   "providerAccounts.states.retired": "제거됨",
   "providerAccounts.actions.add": "공급자 계정 추가",
+  "providerAccounts.actions.pause": "일시 중지",
+  "providerAccounts.actions.resume": "재개",
+  "providerAccounts.reauthHint": "재인증이 필요합니다. 재개하면 계정 선택이 다시 활성화되지만 새로 로그인할 때까지 저장된 자격 증명은 변경되지 않습니다.",
   "providerAccounts.delete": "삭제",
   "providerAccounts.deleteDialog.title": "공급자 계정 삭제",
   "providerAccounts.deleteDialog.description": "{{provider}} / {{accountKey}} 계정을 저장소에서 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
@@ -2233,5 +2236,8 @@
   "providerAccounts.toasts.onboardFailed": "공급자 계정을 추가하지 못했습니다",
   "providerAccounts.toasts.deleted": "공급자 계정을 삭제했습니다",
   "providerAccounts.toasts.deleteAbsent": "공급자 계정이 이미 없었습니다",
-  "providerAccounts.toasts.deleteFailed": "공급자 계정을 삭제하지 못했습니다"
+  "providerAccounts.toasts.deleteFailed": "공급자 계정을 삭제하지 못했습니다",
+  "providerAccounts.toasts.stateChanged": "공급자 계정 상태가 업데이트되었습니다",
+  "providerAccounts.toasts.stateUnchanged": "공급자 계정이 이미 이 상태입니다",
+  "providerAccounts.toasts.stateFailed": "공급자 계정 상태를 업데이트하지 못했습니다"
 }

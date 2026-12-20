@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { KeyRound, Plus, Smartphone, Trash2 } from "lucide-react";
+import { KeyRound, Pause, Play, Plus, Smartphone, Trash2 } from "lucide-react";
 
 import { AlertMessage } from "@/components/alert-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -32,6 +32,7 @@ import {
 import {
   PROVIDER_ACCOUNT_PROVIDERS,
   type ProviderAccount,
+  type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatDateTimeInline } from "@/utils/formatters";
@@ -42,6 +43,20 @@ import { useGrokDeviceAuth } from "@/features/provider-accounts/hooks/use-grok-d
 
 type DeleteTarget = { provider: string; accountKey: string };
 
+/**
+ * Operator-facing subset of the declared lifecycle graph: an `active` account
+ * may be paused, and a `paused` or `reauth_required` account may be resumed.
+ * `banned` and `retired` rows render no recovery control here, and an unknown
+ * state falls through to no control at all.
+ */
+const LIFECYCLE_ACTIONS: Partial<
+  Record<ProviderAccountState, { target: ProviderAccountState; labelKey: string; Icon: typeof Pause }>
+> = {
+  active: { target: "paused", labelKey: "providerAccounts.actions.pause", Icon: Pause },
+  paused: { target: "active", labelKey: "providerAccounts.actions.resume", Icon: Play },
+  reauth_required: { target: "active", labelKey: "providerAccounts.actions.resume", Icon: Play },
+};
+
 function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t"]): string {
   const option = PROVIDER_ACCOUNT_PROVIDERS.find((item) => item.value === provider);
   return option ? t(option.labelKey) : provider;
@@ -51,15 +66,20 @@ function ProviderAccountRow({
   account,
   canWrite,
   deleteBusy,
+  stateBusy,
   onDelete,
+  onSetState,
 }: {
   account: ProviderAccount;
   canWrite: boolean;
   deleteBusy: boolean;
+  stateBusy: boolean;
   onDelete: (target: DeleteTarget) => void;
+  onSetState: (account: ProviderAccount, target: ProviderAccountState) => void;
 }) {
   const { t } = useTranslation();
   const stateLabel = t(`providerAccounts.states.${account.state}`, { defaultValue: account.state });
+  const lifecycleAction = LIFECYCLE_ACTIONS[account.state as ProviderAccountState];
 
   return (
     <TableRow data-testid="provider-account-row">
@@ -71,6 +91,14 @@ function ProviderAccountRow({
       <TableCell className="max-w-56 truncate font-mono text-xs">{account.accountKey}</TableCell>
       <TableCell>
         <Badge variant="outline">{stateLabel}</Badge>
+        {account.state === "reauth_required" ? (
+          <p
+            data-testid="provider-account-reauth-hint"
+            className="mt-1 max-w-56 text-xs text-muted-foreground"
+          >
+            {t("providerAccounts.reauthHint")}
+          </p>
+        ) : null}
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
         {formatDateTimeInline(account.lastRefresh)}
@@ -82,15 +110,29 @@ function ProviderAccountRow({
         {formatDateTimeInline(account.updatedAt)}
       </TableCell>
       <TableCell className="text-right">
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!canWrite || deleteBusy}
-          onClick={() => onDelete({ provider: account.provider, accountKey: account.accountKey })}
-        >
-          <Trash2 className="h-4 w-4" />
-          {t("providerAccounts.delete")}
-        </Button>
+        <div className="flex items-center justify-end gap-1">
+          {lifecycleAction ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="provider-account-state-action"
+              disabled={!canWrite || stateBusy}
+              onClick={() => onSetState(account, lifecycleAction.target)}
+            >
+              <lifecycleAction.Icon className="h-4 w-4" />
+              {t(lifecycleAction.labelKey)}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!canWrite || deleteBusy}
+            onClick={() => onDelete({ provider: account.provider, accountKey: account.accountKey })}
+          >
+            <Trash2 className="h-4 w-4" />
+            {t("providerAccounts.delete")}
+          </Button>
+        </div>
       </TableCell>
     </TableRow>
   );
@@ -104,11 +146,17 @@ export function ProviderAccountsSection() {
   const onboardDialog = useDialogState();
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
-  const { onboardMutation, deleteMutation } = useProviderAccountMutations();
+  const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
   const grokDevice = useGrokDeviceAuth({ onSuccess: () => closeGrokDeviceDialog(false) });
   const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
   const accounts = useMemo(() => query.data ?? [], [query.data]);
-  const error = getErrorMessageOrNull(query.error) || getErrorMessageOrNull(deleteMutation.error);
+  const error =
+    getErrorMessageOrNull(query.error) ||
+    getErrorMessageOrNull(deleteMutation.error) ||
+    getErrorMessageOrNull(stateMutation.error);
+  const pendingStateKey = stateMutation.isPending
+    ? `${stateMutation.variables?.provider}:${stateMutation.variables?.accountKey}`
+    : null;
 
   function closeGrokDeviceDialog(nextOpen: boolean) {
     grokDeviceDialog.onOpenChange(nextOpen);
@@ -213,7 +261,17 @@ export function ProviderAccountsSection() {
                   account={account}
                   canWrite={canWrite}
                   deleteBusy={deleteMutation.isPending}
+                  stateBusy={pendingStateKey === `${account.provider}:${account.accountKey}`}
                   onDelete={(target) => deleteDialog.show(target)}
+                  onSetState={(rowAccount, target) => {
+                    void stateMutation
+                      .mutateAsync({
+                        provider: rowAccount.provider,
+                        accountKey: rowAccount.accountKey,
+                        state: target,
+                      })
+                      .catch(() => null);
+                  }}
                 />
               ))}
             </TableBody>

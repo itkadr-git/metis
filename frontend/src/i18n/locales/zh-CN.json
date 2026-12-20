@@ -2195,6 +2195,9 @@
   "providerAccounts.states.banned": "已封禁",
   "providerAccounts.states.retired": "已退役",
   "providerAccounts.actions.add": "添加服务商账号",
+  "providerAccounts.actions.pause": "暂停",
+  "providerAccounts.actions.resume": "恢复",
+  "providerAccounts.reauthHint": "需要重新认证。恢复会重新启用账号选择，但在重新登录前已存储的凭据保持不变。",
   "providerAccounts.delete": "删除",
   "providerAccounts.deleteDialog.title": "删除服务商账号",
   "providerAccounts.deleteDialog.description": "要从存储中删除 {{provider}} / {{accountKey}} 吗？此操作无法撤销。",
@@ -2233,5 +2236,8 @@
   "providerAccounts.toasts.onboardFailed": "无法添加服务商账号",
   "providerAccounts.toasts.deleted": "已删除服务商账号",
   "providerAccounts.toasts.deleteAbsent": "服务商账号已不存在",
-  "providerAccounts.toasts.deleteFailed": "无法删除服务商账号"
+  "providerAccounts.toasts.deleteFailed": "无法删除服务商账号",
+  "providerAccounts.toasts.stateChanged": "服务商账号状态已更新",
+  "providerAccounts.toasts.stateUnchanged": "服务商账号已处于该状态",
+  "providerAccounts.toasts.stateFailed": "更新服务商账号状态失败"
 }

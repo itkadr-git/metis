@@ -26,6 +26,31 @@ vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
   useProviderAccountMutations: vi.fn(() => ({
     onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
     deleteMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    stateMutation: { isPending: false, error: null, mutateAsync: vi.fn(), variables: undefined },
+  })),
+}));
+
+vi.mock("@/features/provider-accounts/hooks/use-grok-device-auth", () => ({
+  useGrokDeviceAuth: vi.fn(() => ({
+    state: { status: "idle" },
+    start: vi.fn(),
+    reset: vi.fn(),
+  })),
+}));
+
+vi.mock("@/features/provider-accounts/hooks/use-grok-device-auth", () => ({
+  useGrokDeviceAuth: vi.fn(() => ({
+    state: {
+      status: "idle",
+      flowId: null,
+      verificationUrl: null,
+      userCode: null,
+      intervalSeconds: null,
+      expiresInSeconds: null,
+      errorMessage: null,
+    },
+    start: vi.fn(),
+    reset: vi.fn(),
   })),
 }));
 

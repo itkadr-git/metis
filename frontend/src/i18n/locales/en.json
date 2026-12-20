@@ -2278,6 +2278,9 @@
   "providerAccounts.states.banned": "Banned",
   "providerAccounts.states.retired": "Retired",
   "providerAccounts.actions.add": "Add provider account",
+  "providerAccounts.actions.pause": "Pause",
+  "providerAccounts.actions.resume": "Resume",
+  "providerAccounts.reauthHint": "Re-authentication is required. Resume re-enables account selection, but stored credentials stay unchanged until a fresh sign-in.",
   "providerAccounts.delete": "Delete",
   "providerAccounts.deleteDialog.title": "Delete provider account",
   "providerAccounts.deleteDialog.description": "Remove {{provider}} / {{accountKey}} from the provider store? This cannot be undone.",
@@ -2316,5 +2319,8 @@
   "providerAccounts.toasts.onboardFailed": "Failed to add provider account",
   "providerAccounts.toasts.deleted": "Provider account deleted",
   "providerAccounts.toasts.deleteAbsent": "Provider account was already absent",
-  "providerAccounts.toasts.deleteFailed": "Failed to delete provider account"
+  "providerAccounts.toasts.deleteFailed": "Failed to delete provider account",
+  "providerAccounts.toasts.stateChanged": "Provider account state updated",
+  "providerAccounts.toasts.stateUnchanged": "Provider account already holds this state",
+  "providerAccounts.toasts.stateFailed": "Failed to update provider account state"
 }

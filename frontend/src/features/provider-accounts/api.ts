@@ -8,8 +8,13 @@ import {
   ProviderAccountOnboardRequestSchema,
   ProviderAccountOnboardResponseSchema,
   ProviderAccountsResponseSchema,
+  ProviderAccountStateRequestSchema,
+  ProviderAccountStateResponseSchema,
 } from "@/features/provider-accounts/schemas";
-import type { ProviderAccountOnboardRequest } from "@/features/provider-accounts/schemas";
+import type {
+  ProviderAccountOnboardRequest,
+  ProviderAccountState,
+} from "@/features/provider-accounts/schemas";
 
 const PROVIDER_ACCOUNTS_BASE_PATH = "/api/provider-accounts";
 
@@ -28,6 +33,20 @@ export function deleteProviderAccount(provider: string, accountKey: string) {
   return del(
     `${PROVIDER_ACCOUNTS_BASE_PATH}/${encodeURIComponent(provider)}/${encodeURIComponent(accountKey)}`,
     ProviderAccountDeleteResponseSchema,
+  );
+}
+
+export function setProviderAccountState(
+  provider: string,
+  accountKey: string,
+  state: ProviderAccountState,
+) {
+  return post(
+    `${PROVIDER_ACCOUNTS_BASE_PATH}/${encodeURIComponent(provider)}/${encodeURIComponent(accountKey)}/state`,
+    ProviderAccountStateResponseSchema,
+    {
+      body: ProviderAccountStateRequestSchema.parse({ state }),
+    },
   );
 }
 

@@ -723,3 +723,17 @@ routing or lifecycle controls.
 
 - **WHEN** a principal lacks write access
 - **THEN** add and delete controls are disabled
+
+### Requirement: Accounts UI exposes declared lifecycle actions
+
+Provider account rows SHALL offer active→pause and paused/reauth→resume actions through the state route. Banned, retired and unknown states SHALL offer no recovery action. Controls SHALL require write access, show per-row busy state, refresh the list and surface safe errors.
+
+#### Scenario: Pause and resume
+
+- **WHEN** an operator pauses an active row and resumes it
+- **THEN** the UI sends the declared target states and renders the refreshed lifecycle
+
+#### Scenario: Read-only lifecycle controls
+
+- **WHEN** the principal lacks write access or the row is banned/retired
+- **THEN** no lifecycle mutation can be started from that row

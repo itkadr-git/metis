@@ -60,6 +60,18 @@ export const ProviderAccountDeleteResponseSchema = z.object({
   removed: z.boolean(),
 });
 
+export const ProviderAccountStateRequestSchema = z.object({
+  state: z.enum(PROVIDER_ACCOUNT_STATES),
+});
+export type ProviderAccountStateRequest = z.infer<typeof ProviderAccountStateRequestSchema>;
+
+export const ProviderAccountStateResponseSchema = z.object({
+  account: ProviderAccountSchema,
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()),
+  changed: z.boolean(),
+});
+export type ProviderAccountStateResponse = z.infer<typeof ProviderAccountStateResponseSchema>;
+
 export const GROK_DEVICE_FLOW_STATUSES = [
   "pending",
   "success",

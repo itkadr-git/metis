@@ -1585,6 +1585,9 @@
   "providerAccounts.states.banned": "Заблокирован",
   "providerAccounts.states.retired": "Выведен",
   "providerAccounts.actions.add": "Добавить аккаунт провайдера",
+  "providerAccounts.actions.pause": "Приостановить",
+  "providerAccounts.actions.resume": "Возобновить",
+  "providerAccounts.reauthHint": "Требуется повторный вход. Возобновление снова включает выбор аккаунта, но сохранённые учётные данные не меняются до нового входа.",
   "providerAccounts.delete": "Удалить",
   "providerAccounts.deleteDialog.title": "Удалить аккаунт провайдера",
   "providerAccounts.deleteDialog.description": "Удалить {{provider}} / {{accountKey}} из хранилища провайдеров? Действие необратимо.",
@@ -1623,5 +1626,8 @@
   "providerAccounts.toasts.onboardFailed": "Не удалось добавить аккаунт провайдера",
   "providerAccounts.toasts.deleted": "Аккаунт провайдера удалён",
   "providerAccounts.toasts.deleteAbsent": "Аккаунт провайдера уже отсутствовал",
-  "providerAccounts.toasts.deleteFailed": "Не удалось удалить аккаунт провайдера"
+  "providerAccounts.toasts.deleteFailed": "Не удалось удалить аккаунт провайдера",
+  "providerAccounts.toasts.stateChanged": "Состояние аккаунта провайдера обновлено",
+  "providerAccounts.toasts.stateUnchanged": "Аккаунт провайдера уже в этом состоянии",
+  "providerAccounts.toasts.stateFailed": "Не удалось обновить состояние аккаунта провайдера"
 }
