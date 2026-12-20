@@ -14,4 +14,6 @@ Device OAuth uses the lower-level OAuth client directly, outside the public sing
 
 One application-owned supervisor owns every worker task and browser handle. Its narrow browser interface supports start, readiness, screenshot, click, reload, back, wait, and close. Dashboard controls address only the current handle; cancel, delete, and application shutdown cancel and await the worker before releasing ownership. Native click coordinates are bounded to 1280×800.
 
+The browser agent client holds a per-attempt bearer token only in memory, disables redirects and environment proxy inheritance, bounds JSON and JPEG reads, validates native image dimensions, and exposes only fixed errors. Reload fallback navigates only to the current HTTPS OpenAI/ChatGPT URL after the native reload endpoint is absent.
+
 `AUTOLOGIN_BACKEND=internal` is the server-only rehearsal switch. The internal adapter serves list, import, delete, SMS provider settings, cdkfast links, and durable operator commands. Browser actions return an explicit conflict until their workers are ported. SMS settings and phone-bearing attempts use authenticated encryption; links and commands contain no account credentials. Delete uses the request-scoped Accounts service so a completed onboarding marker removes the linked Metis account through the standard deletion path.
