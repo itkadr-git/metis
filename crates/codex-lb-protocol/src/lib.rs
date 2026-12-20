@@ -200,6 +200,8 @@ pub enum NativeEvent {
         failure_phase: String,
         retryable_same_contract: bool,
         is_tls_verification_failure: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure_detail: Option<String>,
     },
 }
 

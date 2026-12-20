@@ -371,6 +371,52 @@ pub(crate) fn classify_error(
     )
 }
 
+pub(crate) fn typed_failure_detail(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let mut current = Some(error);
+    while let Some(source) = current {
+        if let Some(protocol_error) = source.downcast_ref::<h2::Error>() {
+            if let Some(reason) = protocol_error.reason() {
+                return Some(format!("h2:{reason:?}"));
+            }
+        }
+        if let Some(tls_error) = source.downcast_ref::<rustls::Error>() {
+            let kind = match tls_error {
+                rustls::Error::InappropriateMessage { .. } => "InappropriateMessage",
+                rustls::Error::InappropriateHandshakeMessage { .. } => {
+                    "InappropriateHandshakeMessage"
+                }
+                rustls::Error::InvalidEncryptedClientHello(_) => "InvalidEncryptedClientHello",
+                rustls::Error::InvalidMessage(_) => "InvalidMessage",
+                rustls::Error::NoCertificatesPresented => "NoCertificatesPresented",
+                rustls::Error::UnsupportedNameType => "UnsupportedNameType",
+                rustls::Error::DecryptError => "DecryptError",
+                rustls::Error::EncryptError => "EncryptError",
+                rustls::Error::PeerIncompatible(_) => "PeerIncompatible",
+                rustls::Error::PeerMisbehaved(_) => "PeerMisbehaved",
+                rustls::Error::AlertReceived(_) => "AlertReceived",
+                rustls::Error::InvalidCertificate(_) => "InvalidCertificate",
+                rustls::Error::InvalidCertRevocationList(_) => "InvalidCertRevocationList",
+                rustls::Error::General(_) => "General",
+                rustls::Error::FailedToGetCurrentTime => "FailedToGetCurrentTime",
+                rustls::Error::FailedToGetRandomBytes => "FailedToGetRandomBytes",
+                rustls::Error::HandshakeNotComplete => "HandshakeNotComplete",
+                rustls::Error::PeerSentOversizedRecord => "PeerSentOversizedRecord",
+                rustls::Error::NoApplicationProtocol => "NoApplicationProtocol",
+                rustls::Error::BadMaxFragmentSize => "BadMaxFragmentSize",
+                rustls::Error::InconsistentKeys(_) => "InconsistentKeys",
+                rustls::Error::Other(_) => "Other",
+                _ => "Unknown",
+            };
+            return Some(format!("rustls:{kind}"));
+        }
+        if let Some(io_error) = source.downcast_ref::<std::io::Error>() {
+            return Some(format!("io:{:?}", io_error.kind()));
+        }
+        current = source.source();
+    }
+    None
+}
+
 pub(crate) fn error_chain_has_invalid_certificate(
     error: &(dyn std::error::Error + 'static),
 ) -> bool {

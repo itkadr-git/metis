@@ -4945,7 +4945,7 @@ async def _stream_responses_with_session(
         )
         response_error_message = cast(str, error_message)
         failure_phase = exc.failure_phase or "upstream"
-        failure_detail = "transport_error"
+        failure_detail = exc.failure_detail or "transport_error"
         failure_exception_type = type(exc).__name__
         retryable_same_contract = exc.retryable_same_contract and not exc.is_tls_verification_failure
         if routed_error_code == PROCESS_NETWORK_UNAVAILABLE_CODE and retryable_same_contract:
@@ -4979,7 +4979,7 @@ async def _stream_responses_with_session(
         error_code = native_error_code
         error_message = native_error_message
         failure_phase = exc.failure_phase
-        failure_detail = "native_transport_error"
+        failure_detail = exc.failure_detail or "native_transport_error"
         failure_exception_type = type(exc).__name__
         if raise_for_status and retryable_same_contract:
             raise ProxyResponseError(

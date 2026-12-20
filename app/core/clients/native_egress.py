@@ -161,6 +161,7 @@ class NativeEgressTransportError(NativeEgressError):
         retryable_same_contract: bool = False,
         is_tls_verification_failure: bool = False,
         is_dispatch_timeout: bool = False,
+        failure_detail: str | None = None,
         status_code: int | None = None,
         headers: tuple[tuple[str, str], ...] = (),
         body: bytes | None = None,
@@ -170,6 +171,7 @@ class NativeEgressTransportError(NativeEgressError):
         self.retryable_same_contract = retryable_same_contract
         self.is_tls_verification_failure = is_tls_verification_failure
         self.is_dispatch_timeout = is_dispatch_timeout
+        self.failure_detail = failure_detail
         self.status_code = status_code
         self.headers = headers
         self.body = body
@@ -1389,6 +1391,7 @@ def _transport_error_from_event(event: Mapping[str, object]) -> NativeEgressTran
     failure_phase = event.get("failure_phase")
     retryable_same_contract = event.get("retryable_same_contract")
     is_tls_verification_failure = event.get("is_tls_verification_failure")
+    detail = event.get("failure_detail")
     return NativeEgressTransportError(
         message if isinstance(message, str) else "native request failed",
         failure_phase=failure_phase if isinstance(failure_phase, str) else "request",
@@ -1396,6 +1399,7 @@ def _transport_error_from_event(event: Mapping[str, object]) -> NativeEgressTran
         is_tls_verification_failure=(
             is_tls_verification_failure if isinstance(is_tls_verification_failure, bool) else False
         ),
+        failure_detail=detail if isinstance(detail, str) else None,
     )
 
 
@@ -1407,6 +1411,7 @@ def _websocket_error_from_event(event: Mapping[str, object]) -> NativeEgressErro
     status = event.get("status")
     raw_headers = event.get("headers")
     encoded_body = event.get("body")
+    detail = event.get("failure_detail")
     headers: tuple[tuple[str, str], ...] = ()
     if isinstance(raw_headers, list):
         headers = tuple(_decode_header_pair(pair) for pair in raw_headers)
@@ -1425,6 +1430,7 @@ def _websocket_error_from_event(event: Mapping[str, object]) -> NativeEgressErro
         is_tls_verification_failure=(
             is_tls_verification_failure if isinstance(is_tls_verification_failure, bool) else False
         ),
+        failure_detail=detail if isinstance(detail, str) else None,
         status_code=status if isinstance(status, int) else None,
         headers=headers,
         body=body,
