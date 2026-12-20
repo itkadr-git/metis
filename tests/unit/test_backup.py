@@ -324,7 +324,13 @@ async def test_backup_round_trip_restores_provider_accounts(db_setup) -> None:
     del db_setup
     encryptor = TokenEncryptor()
     await _insert_provider_accounts(
-        _make_provider_account("grok", "pa-1", encryptor=encryptor),
+        _make_provider_account(
+            "grok",
+            "pa-1",
+            encryptor=encryptor,
+            access_expires_at=datetime(2027, 1, 2, 3, 4, 5),
+            provider_project_id="project-backup",
+        ),
         _make_provider_account(
             "gemini",
             "pa-2",
@@ -384,6 +390,25 @@ async def test_restore_updates_provider_identity_and_keeps_unlisted_rows(db_setu
     assert snapshot[("grok", "pa-1")]["state"] == "active"
     assert snapshot[("grok", "pa-1")]["access_token_encrypted"] == restored.access_token_encrypted
     assert snapshot[("gemini", "pa-keep")] == keep_before
+
+
+async def test_restore_accepts_legacy_provider_row_without_credential_metadata(db_setup) -> None:
+    del db_setup
+    document = encode_backup_document(
+        accounts=[],
+        settings=None,
+        provider_accounts=[_make_provider_account("grok", "legacy")],
+        encryption_key_fingerprint=compute_encryption_key_fingerprint(),
+    )
+    document["provider_accounts"][0].pop("access_expires_at")
+    document["provider_accounts"][0].pop("provider_project_id")
+
+    result = await BackupService().restore_backup(serialize_backup_document(document))
+
+    assert result.provider_accounts_created == [("grok", "legacy")]
+    row = (await _provider_accounts_snapshot())[("grok", "legacy")]
+    assert row["access_expires_at"] is None
+    assert row["provider_project_id"] is None
 
 
 async def test_decode_and_restore_accept_legacy_v1_without_provider_accounts(db_setup) -> None:

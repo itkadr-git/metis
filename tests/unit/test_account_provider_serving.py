@@ -116,6 +116,8 @@ async def _seed(
     *,
     access: str = ACCESS,
     last_refresh: datetime | None = None,
+    access_expires_at: datetime | None = None,
+    provider_project_id: str | None = None,
 ) -> None:
     async with session_factory() as session:
         repo = ProviderAccountRepository(session, encryptor)
@@ -125,6 +127,8 @@ async def _seed(
             refresh_token=REFRESH,
             id_token=ID_TOKEN,
             last_refresh=last_refresh,
+            access_expires_at=access_expires_at,
+            provider_project_id=provider_project_id,
         )
 
 
@@ -155,6 +159,29 @@ async def _stored_ciphertext(
 
 
 @pytest.mark.asyncio
+async def test_lease_carries_serving_metadata_without_rendering_it(
+    session_factory, encryptor: TokenEncryptor, clock: _FakeClock
+) -> None:
+    expires_at = datetime(2027, 2, 3, 4, 5, 6)
+    await _seed(
+        session_factory,
+        encryptor,
+        GROK_PROVIDER,
+        "with-metadata",
+        access_expires_at=expires_at,
+        provider_project_id="project-internal",
+    )
+
+    lease = await _pool(session_factory, encryptor, clock).acquire(GROK_PROVIDER)
+
+    assert lease is not None
+    assert lease.access_expires_at == expires_at
+    assert lease.provider_project_id == "project-internal"
+    rendered = repr(lease)
+    assert "project-internal" not in rendered
+    assert "2027-02-03" not in rendered
+
+
 async def test_acquire_serves_only_active_accounts(
     session_factory: Callable[[], AsyncSession], encryptor: TokenEncryptor, clock: _FakeClock
 ) -> None:

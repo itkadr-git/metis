@@ -29,6 +29,7 @@ pytestmark = pytest.mark.integration
 PARENT_REVISION = "20261219_000000_scale_api_key_credit_counters"
 PROVIDER_ACCOUNTS_REVISION = "20261220_050000_add_provider_accounts"
 PROVIDER_ACTIVATIONS_REVISION = "20261220_060000_add_provider_activations"
+CREDENTIAL_METADATA_REVISION = "20261220_070000_add_provider_account_credential_metadata"
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 EXPECTED_COLUMNS = {
@@ -42,9 +43,12 @@ EXPECTED_COLUMNS = {
     "refresh_token_encrypted",
     "id_token_encrypted",
     "last_refresh",
+    "access_expires_at",
+    "provider_project_id",
     "created_at",
     "updated_at",
 }
+BASE_PROVIDER_ACCOUNT_COLUMNS = EXPECTED_COLUMNS - {"access_expires_at", "provider_project_id"}
 
 
 def _script_heads() -> set[str]:
@@ -65,7 +69,7 @@ def _table_state(sync_conn: Any) -> dict[str, Any] | None:
 
 @pytest.mark.asyncio
 async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path):
-    assert PROVIDER_ACTIVATIONS_REVISION in _script_heads()
+    assert CREDENTIAL_METADATA_REVISION in _script_heads()
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-accounts.sqlite'}"
 
     # Below the revision the table does not exist.
@@ -83,7 +87,7 @@ async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path)
     try:
         async with engine.connect() as conn:
             state = await conn.run_sync(_table_state)
-        assert state == {"columns": EXPECTED_COLUMNS, "pk": ["provider_key", "account_key"]}
+        assert state == {"columns": BASE_PROVIDER_ACCOUNT_COLUMNS, "pk": ["provider_key", "account_key"]}
 
         async with engine.begin() as conn:
             await conn.execute(
@@ -114,7 +118,7 @@ async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path)
     # Single-head sanity: upgrading to head from the parent must pass through
     # the provider-accounts revision without a multi-head failure.
     result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-    assert result.current_revision == PROVIDER_ACTIVATIONS_REVISION
+    assert result.current_revision == CREDENTIAL_METADATA_REVISION
     engine = create_async_engine(db_url, future=True)
     try:
         async with engine.connect() as conn:
@@ -122,7 +126,7 @@ async def test_provider_accounts_migration_upgrade_and_downgrade(tmp_path: Path)
         assert state == {"columns": EXPECTED_COLUMNS, "pk": ["provider_key", "account_key"]}
         async with engine.connect() as conn:
             revision_rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).fetchall()
-        assert {str(row[0]) for row in revision_rows} == {PROVIDER_ACTIVATIONS_REVISION}
+        assert {str(row[0]) for row in revision_rows} == {CREDENTIAL_METADATA_REVISION}
     finally:
         await engine.dispose()
 
@@ -177,7 +181,7 @@ def _fk_enforcing_engine(db_url: str):
 
 @pytest.mark.asyncio
 async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_path: Path):
-    assert _script_heads() == {PROVIDER_ACTIVATIONS_REVISION}
+    assert _script_heads() == {CREDENTIAL_METADATA_REVISION}
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-activations.sqlite'}"
 
     # Below the revision the table does not exist.
@@ -254,7 +258,7 @@ async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_
     # Single-head sanity: upgrading to head from the parent revision passes
     # through both provider revisions without a multi-head failure.
     result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-    assert result.current_revision == PROVIDER_ACTIVATIONS_REVISION
+    assert result.current_revision == CREDENTIAL_METADATA_REVISION
     engine = _fk_enforcing_engine(db_url)
     try:
         async with engine.connect() as conn:
@@ -262,6 +266,51 @@ async def test_provider_activations_migration_upgrade_downgrade_and_cascade(tmp_
         assert state is not None and state["pk"] == ["provider_key", "account_key", "program"]
         async with engine.connect() as conn:
             revision_rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).fetchall()
-        assert {str(row[0]) for row in revision_rows} == {PROVIDER_ACTIVATIONS_REVISION}
+        assert {str(row[0]) for row in revision_rows} == {CREDENTIAL_METADATA_REVISION}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_credential_metadata_migration_preserves_existing_accounts(tmp_path: Path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-credential-metadata.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, PROVIDER_ACTIVATIONS_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts "
+                    "(provider_key, account_key, state, access_token_encrypted, refresh_token_encrypted, last_refresh) "
+                    "VALUES ('grok', 'existing', 'active', :access, :refresh, '2026-12-20 00:00:00')"
+                ),
+                {"access": b"cipher-a", "refresh": b"cipher-r"},
+            )
+        await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT access_expires_at, provider_project_id FROM provider_accounts "
+                        "WHERE account_key='existing'"
+                    )
+                )
+            ).one()
+            columns = {
+                column["name"] for column in await conn.run_sync(lambda sync: sa_inspect(sync).get_columns(TABLE_NAME))
+            }
+        assert (row.access_expires_at, row.provider_project_id) == (None, None)
+        assert {"access_expires_at", "provider_project_id"} <= columns
+
+        await to_thread.run_sync(
+            lambda: command.downgrade(_build_alembic_config(db_url), PROVIDER_ACTIVATIONS_REVISION)
+        )
+        async with engine.connect() as conn:
+            columns = {
+                column["name"] for column in await conn.run_sync(lambda sync: sa_inspect(sync).get_columns(TABLE_NAME))
+            }
+            count = (await conn.execute(text("SELECT COUNT(*) FROM provider_accounts"))).scalar_one()
+        assert not {"access_expires_at", "provider_project_id"} & columns
+        assert count == 1
     finally:
         await engine.dispose()

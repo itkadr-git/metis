@@ -115,6 +115,8 @@ _PROVIDER_ACCOUNT_BACKUP_COLUMNS: tuple[str, ...] = (
     "refresh_token_encrypted",
     "id_token_encrypted",
     "last_refresh",
+    "access_expires_at",
+    "provider_project_id",
 )
 _PROVIDER_ACCOUNT_IDENTITY_COLUMNS = frozenset({"provider_key", "account_key"})
 _PROVIDER_ACCOUNT_STATES = frozenset(state.value for state in ProviderAccountState)

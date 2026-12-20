@@ -2915,6 +2915,8 @@ class ProviderAccount(Base):
     refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     id_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     last_refresh: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    provider_project_id: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,

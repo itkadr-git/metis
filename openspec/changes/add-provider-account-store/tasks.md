@@ -59,3 +59,6 @@
 - [x] `codex-lb-db upgrade head` + `codex-lb-db check` (policy + schema
       drift) on a throwaway SQLite database.
 - [x] Repository and migration tests pass with a throwaway test database URL.
+- [x] Add optional access-expiry/provider-project metadata through migration,
+      onboarding, serving lease and backward-compatible backup, with replacement
+      and legacy-row regression coverage.

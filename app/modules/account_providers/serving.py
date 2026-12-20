@@ -83,6 +83,8 @@ class ServingLease:
     credentials: ProviderAccountCredentials = field(repr=False)
     expected_access_token_encrypted: bytes = field(repr=False)
     expected_last_refresh: datetime = field(repr=False)
+    access_expires_at: datetime | None = field(default=None, repr=False)
+    provider_project_id: str | None = field(default=None, repr=False)
 
     @property
     def identity(self) -> tuple[str, str]:
@@ -185,6 +187,8 @@ class ProviderServingPool:
                 credentials=credentials,
                 expected_access_token_encrypted=row.access_token_encrypted,
                 expected_last_refresh=row.last_refresh,
+                access_expires_at=row.access_expires_at,
+                provider_project_id=row.provider_project_id,
             )
 
     def report_success(self, lease: ServingLease) -> None:

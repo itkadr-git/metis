@@ -799,3 +799,17 @@ Provider account rows SHALL offer active→pause and paused/reauth→resume acti
 
 - **WHEN** the principal lacks write access or the row is banned/retired
 - **THEN** no lifecycle mutation can be started from that row
+
+### Requirement: Optional credential metadata stays serving-scoped
+
+A provider account MAY store access expiry and a provider project id as non-secret serving metadata. A replacing import SHALL write or clear both values. The selected lease SHALL carry them without rendering them; the project id SHALL NOT appear on dashboard/API views. Backup version 1 SHALL preserve them while accepting historical rows without either field.
+
+#### Scenario: Reimport clears stale metadata
+
+- **WHEN** an identity with expiry/project is reimported without them
+- **THEN** the same row clears both fields and retains one identity record
+
+#### Scenario: Historical backup restores without metadata
+
+- **WHEN** a legacy provider row omits both fields
+- **THEN** restore accepts it and stores null metadata

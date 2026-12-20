@@ -90,6 +90,8 @@ class ProviderAccountRepository:
         display_name: str | None = None,
         identity_subject: str | None = None,
         last_refresh: datetime | None = None,
+        access_expires_at: datetime | None = None,
+        provider_project_id: str | None = None,
     ) -> ProviderAccount:
         """Insert or fully replace the store row for `snapshot`'s identity.
 
@@ -117,6 +119,8 @@ class ProviderAccountRepository:
                 refresh_token_encrypted=encrypted_refresh,
                 id_token_encrypted=encrypted_id,
                 last_refresh=refreshed_at,
+                access_expires_at=access_expires_at,
+                provider_project_id=provider_project_id,
             )
             self._session.add(row)
         else:
@@ -128,6 +132,8 @@ class ProviderAccountRepository:
             row.refresh_token_encrypted = encrypted_refresh
             row.id_token_encrypted = encrypted_id
             row.last_refresh = refreshed_at
+            row.access_expires_at = access_expires_at
+            row.provider_project_id = provider_project_id
         await self._session.commit()
         await self._session.refresh(row)
         return row

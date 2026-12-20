@@ -11,6 +11,7 @@ and error surfaces.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime
 from typing import Final
 
 import pytest
@@ -57,6 +58,8 @@ def _import(
     id_token: str | None = ID_PLAIN,
     email: str | None = "user@gmail.com",
     display_name: str | None = "Primary Google account",
+    access_expires_at: datetime | None = None,
+    provider_project_id: str | None = None,
 ) -> ProviderAccountImport:
     return ProviderAccountImport(
         provider_key=provider,
@@ -67,6 +70,8 @@ def _import(
         email=email,
         display_name=display_name,
         identity_subject=subject,
+        access_expires_at=access_expires_at,
+        provider_project_id=provider_project_id,
     )
 
 
@@ -165,6 +170,26 @@ async def test_import_without_id_token_stores_no_id_ciphertext(
 
 
 # --------------------------------------------------------------------- reimport
+
+
+@pytest.mark.asyncio
+async def test_reimport_replaces_and_clears_optional_serving_metadata(
+    service: ProviderAccountOnboardingService, repository: ProviderAccountRepository
+) -> None:
+    expires_at = datetime(2027, 1, 2, 3, 4, 5)
+    await service.onboard_account(_import(access_expires_at=expires_at, provider_project_id="project-one"))
+    initial = await repository.get(ProviderKey.GEMINI, "acct-google-1")
+    assert initial is not None
+    assert initial.access_expires_at == expires_at
+    assert initial.provider_project_id == "project-one"
+
+    await service.onboard_account(_import())
+
+    row = await repository.get(ProviderKey.GEMINI, "acct-google-1")
+    assert row is not None
+    assert row.access_expires_at is None
+    assert row.provider_project_id is None
+    assert len(await repository.list(ProviderKey.GEMINI)) == 1
 
 
 @pytest.mark.asyncio

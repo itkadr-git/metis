@@ -42,6 +42,7 @@ provider.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Final
 
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
@@ -111,6 +112,8 @@ class ProviderAccountImport:
     email: str | None = None
     display_name: str | None = None
     identity_subject: str | None = None
+    access_expires_at: datetime | None = None
+    provider_project_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.account_key:
@@ -208,6 +211,8 @@ class ProviderAccountOnboardingService:
             email=request.email,
             display_name=request.display_name,
             identity_subject=request.identity_subject,
+            access_expires_at=request.access_expires_at,
+            provider_project_id=request.provider_project_id,
         )
         return OnboardedProviderAccount(
             snapshot=self._repository.to_snapshot(row),
