@@ -44,3 +44,10 @@
       (`CODEX_LB_TEST_DATABASE_URL`), plus the dashboard route permission
       matrix regression.
 - [x] Strict OpenSpec validation for the change and the specs tree.
+
+## 5. Dashboard surface
+
+- [x] Add the provider-accounts frontend feature and mount it on Accounts.
+- [x] Add provider filtering, write-only onboarding and confirmed deletion.
+- [x] Cover loading, errors, empty state, filtering, secret clearing, permissions and narrow layout.
+- [x] Add locale keys across en/ru/ja/ko/zh-CN and sync dashboard requirements.

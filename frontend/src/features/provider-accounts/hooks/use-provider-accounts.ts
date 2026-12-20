@@ -1,0 +1,61 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+import {
+  deleteProviderAccount,
+  listProviderAccounts,
+  onboardProviderAccount,
+} from "@/features/provider-accounts/api";
+import type { ProviderAccountOnboardRequest } from "@/features/provider-accounts/schemas";
+
+function invalidateProviderAccounts(queryClient: ReturnType<typeof useQueryClient>) {
+  return queryClient.invalidateQueries({ queryKey: ["provider-accounts"] });
+}
+
+export function useProviderAccounts(provider: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["provider-accounts", "list", provider],
+    queryFn: () => listProviderAccounts(provider ?? undefined),
+    enabled,
+    select: (data) => data.accounts,
+  });
+}
+
+export function useProviderAccountMutations() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+
+  const onboardMutation = useMutation({
+    mutationFn: (payload: ProviderAccountOnboardRequest) => onboardProviderAccount(payload),
+    onSuccess: (data) => {
+      toast.success(
+        data.created
+          ? t("providerAccounts.toasts.onboarded")
+          : t("providerAccounts.toasts.reimported"),
+      );
+      void invalidateProviderAccounts(queryClient);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("providerAccounts.toasts.onboardFailed"));
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: ({ provider, accountKey }: { provider: string; accountKey: string }) =>
+      deleteProviderAccount(provider, accountKey),
+    onSuccess: (data) => {
+      toast.success(
+        data.removed
+          ? t("providerAccounts.toasts.deleted")
+          : t("providerAccounts.toasts.deleteAbsent"),
+      );
+      void invalidateProviderAccounts(queryClient);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("providerAccounts.toasts.deleteFailed"));
+    },
+  });
+
+  return { onboardMutation, deleteMutation };
+}

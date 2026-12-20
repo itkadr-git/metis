@@ -16,6 +16,19 @@ vi.mock("@/features/accounts/components/account-routing-observation", () => ({
   AccountRoutingObservation: () => <div>Local routing observation</div>,
 }));
 
+vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
+  useProviderAccounts: vi.fn(() => ({
+    data: [],
+    isPending: false,
+    isSuccess: true,
+    error: null,
+  })),
+  useProviderAccountMutations: vi.fn(() => ({
+    onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    deleteMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+  })),
+}));
+
 vi.mock("@/features/accounts/hooks/use-accounts", () => ({
   useAccounts: vi.fn(),
   useAccountTrends: vi.fn(() => ({ data: null })),

@@ -33,6 +33,7 @@ import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
 import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
+import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
 
 const OauthDialog = lazy(() =>
   import("@/features/accounts/components/oauth-dialog").then((m) => ({
@@ -320,6 +321,8 @@ export function AccountsPage() {
       )}
 
       {selectedAccount && canWrite ? <AccountRoutingObservation key={`routing-${selectedAccount.accountId}`} accountId={selectedAccount.accountId} /> : null}
+
+      <ProviderAccountsSection />
 
       <AccountTestDialog
         key={probeDialog.data ?? "account-test"}

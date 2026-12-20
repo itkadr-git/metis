@@ -1,0 +1,29 @@
+import { del, get, post } from "@/lib/api-client";
+
+import {
+  ProviderAccountDeleteResponseSchema,
+  ProviderAccountOnboardRequestSchema,
+  ProviderAccountOnboardResponseSchema,
+  ProviderAccountsResponseSchema,
+} from "@/features/provider-accounts/schemas";
+import type { ProviderAccountOnboardRequest } from "@/features/provider-accounts/schemas";
+
+const PROVIDER_ACCOUNTS_BASE_PATH = "/api/provider-accounts";
+
+export function listProviderAccounts(provider?: string) {
+  const suffix = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+  return get(`${PROVIDER_ACCOUNTS_BASE_PATH}${suffix}`, ProviderAccountsResponseSchema);
+}
+
+export function onboardProviderAccount(payload: ProviderAccountOnboardRequest) {
+  return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/onboard`, ProviderAccountOnboardResponseSchema, {
+    body: ProviderAccountOnboardRequestSchema.parse(payload),
+  });
+}
+
+export function deleteProviderAccount(provider: string, accountKey: string) {
+  return del(
+    `${PROVIDER_ACCOUNTS_BASE_PATH}/${encodeURIComponent(provider)}/${encodeURIComponent(accountKey)}`,
+    ProviderAccountDeleteResponseSchema,
+  );
+}

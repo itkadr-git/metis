@@ -161,3 +161,33 @@ SHALL write no provider account audit event.
 - **WHEN** an onboard or delete request is refused
 - **THEN** no provider account audit event is written and the store is
   unchanged
+
+### Requirement: The dashboard renders provider accounts on the accounts page
+
+The accounts page SHALL show stored provider accounts with identity metadata,
+lifecycle and timestamps, plus a provider filter. Principals with dashboard
+admin access MAY read the section. Add and delete controls SHALL require write
+access. The add form SHALL support declared token providers with write-only
+token inputs, clear credentials after success and on close, and require explicit
+delete confirmation. It SHALL NOT expose stored credentials or add OAuth,
+routing or lifecycle controls.
+
+#### Scenario: Stored facts and provider filter render
+
+- **WHEN** an administrator opens the section and selects one provider
+- **THEN** rows show identity, lifecycle and timestamps and only the selected provider remains
+
+#### Scenario: Successful onboarding clears credentials
+
+- **WHEN** an account is added successfully
+- **THEN** the dialog closes and every token input is cleared without rendering a token value
+
+#### Scenario: Deletion requires confirmation
+
+- **WHEN** an operator chooses delete
+- **THEN** a confirmation naming provider and account key precedes the request
+
+#### Scenario: Read-only access disables mutations
+
+- **WHEN** a principal lacks write access
+- **THEN** add and delete controls are disabled
