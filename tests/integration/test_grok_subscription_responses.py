@@ -40,7 +40,7 @@ from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.db.models import ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
-from app.modules.account_providers.descriptors import GROK_PROVIDER
+from app.modules.account_providers.descriptors import ANTIGRAVITY_PROVIDER, GROK_PROVIDER
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.serving import ProviderServingPool
 from app.modules.account_providers.states import ProviderAccountState
@@ -368,9 +368,18 @@ async def test_grok_model_streams_over_real_responses_route(
 
 
 @pytest.mark.asyncio
-async def test_grok_model_is_not_routed_without_an_active_account(
+async def test_grok_model_cannot_use_an_active_antigravity_account(
     async_client, fake_relay: _FakeRelay, grok_pool: ProviderServingPool
 ) -> None:
+    async with SessionLocal() as session:
+        await ProviderAccountRepository(session, TokenEncryptor()).upsert(
+            ProviderAccountSnapshot(
+                provider=ANTIGRAVITY_PROVIDER, account_key="antigravity-fixture", state=ProviderAccountState.ACTIVE
+            ),
+            access_token="antigravity-access-fixture",
+            refresh_token="antigravity-refresh-fixture",
+            provider_project_id="antigravity-project-fixture",
+        )
     await _enable_api_key_auth(async_client)
     source_id = await _create_grok_source(async_client)
     key, key_id = await _create_key(async_client, name="grok-key", source_ids=[source_id], limited=True)

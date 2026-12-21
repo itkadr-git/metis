@@ -23,7 +23,12 @@ from app.core.crypto import TokenEncryptor
 from app.core.utils.time import utcnow
 from app.db.models import Base, ProviderAccount
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
-from app.modules.account_providers.descriptors import GEMINI_PROVIDER, GROK_PROVIDER, ProviderDescriptor
+from app.modules.account_providers.descriptors import (
+    ANTIGRAVITY_PROVIDER,
+    GEMINI_PROVIDER,
+    GROK_PROVIDER,
+    ProviderDescriptor,
+)
 from app.modules.account_providers.errors import AccountProviderError, UnknownProviderError
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.serving import ProviderServingPool, ServingFailureKind
@@ -592,11 +597,12 @@ async def test_store_rows_are_not_written_by_the_pool(
         assert row.updated_at is not None
 
 
+@pytest.mark.parametrize("provider", [GEMINI_PROVIDER, ANTIGRAVITY_PROVIDER])
 @pytest.mark.parametrize("rotated_refresh", [None, "rotated-refresh-fixture"])
-async def test_rotation_persists_a_new_serving_generation(session_factory, encryptor, clock, rotated_refresh):
-    await _seed(session_factory, encryptor, GEMINI_PROVIDER, "gemini", provider_project_id="project-fixture")
+async def test_rotation_persists_a_new_serving_generation(session_factory, encryptor, clock, rotated_refresh, provider):
+    await _seed(session_factory, encryptor, provider, "rotation-fixture", provider_project_id="project-fixture")
     pool = _pool(session_factory, encryptor, clock)
-    original = await pool.acquire(GEMINI_PROVIDER)
+    original = await pool.acquire(provider)
     assert original is not None
     expiry = datetime(2027, 1, 1, tzinfo=timezone.utc)
     replacement = await pool.persist_rotation(
@@ -608,7 +614,7 @@ async def test_rotation_persists_a_new_serving_generation(session_factory, encry
     assert replacement.credentials.id_token == ID_TOKEN
     assert replacement.provider_project_id == "project-fixture"
     assert replacement.access_expires_at == expiry.replace(tzinfo=None)
-    stored = await pool.acquire(GEMINI_PROVIDER)
+    stored = await pool.acquire(provider)
     assert stored == replacement
     assert stored is not None and stored.credentials.access_token == "rotated-access-fixture"
     assert stored.expected_access_token_encrypted != original.expected_access_token_encrypted
