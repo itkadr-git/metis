@@ -16,7 +16,9 @@ import { Form } from "@/components/ui/form";
 import { ModelSourceFormFields } from "@/features/model-sources/components/model-source-form-fields";
 import {
   createModelSourceFormSchema,
+  cursorModelInputsFromForm,
   grokModelInputsFromForm,
+  initialCursorModelSourceDraft,
   initialGrokModelSourceDraft,
   initialModelSourceDraft,
   modelInputsFromForm,
@@ -24,7 +26,9 @@ import {
   type ModelSourceFormValues,
 } from "@/features/model-sources/components/model-source-form";
 import {
+  CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
   GROK_SUBSCRIPTION_BASE_URL,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   type ModelSourceCreateRequest,
   type ModelSourceKind,
@@ -59,21 +63,37 @@ export function ModelSourceCreateDialog({
   });
   const kind = useWatch({ control: form.control, name: "kind" });
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, initialModelSourceDraft);
 
   const handleKindChange = (nextKind: ModelSourceKind) => {
     form.setValue("kind", nextKind);
-    // The two kinds list models in different formats and a Grok source owns a
-    // single fixed endpoint, so switching resets both instead of carrying
-    // half-interpretable text over.
-    form.setValue("baseUrl", nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? GROK_SUBSCRIPTION_BASE_URL : "");
+    // The kinds list models in different formats, a Grok source owns a single
+    // fixed endpoint and a Cursor source defaults to the pinned Cursor host,
+    // so switching resets both instead of carrying half-interpretable text
+    // over.
+    form.setValue(
+      "baseUrl",
+      nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+        ? GROK_SUBSCRIPTION_BASE_URL
+        : nextKind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+          ? CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL
+          : "",
+    );
     form.setValue("models", "");
-    updateDraft(nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? initialGrokModelSourceDraft : initialModelSourceDraft);
+    updateDraft(
+      nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+        ? initialGrokModelSourceDraft
+        : nextKind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+          ? initialCursorModelSourceDraft
+          : initialModelSourceDraft,
+    );
   };
 
   const handleSubmit = async (values: ModelSourceFormValues) => {
     const kind = values.kind;
     const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+    const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
     const payload: ModelSourceCreateRequest = {
       kind,
       name: values.name,
@@ -84,12 +104,16 @@ export function ModelSourceCreateDialog({
       supportsEmbeddings: draft.supportsEmbeddings,
       supportsDecisions: draft.supportsDecisions,
       supportsSystemone: draft.supportsSystemone,
-      models: isGrok ? grokModelInputsFromForm(values, draft) : modelInputsFromForm(values, draft),
+      models: isGrok
+        ? grokModelInputsFromForm(values, draft)
+        : isCursor
+          ? cursorModelInputsFromForm(values, draft)
+          : modelInputsFromForm(values, draft),
     };
-    // grok_subscription sources store no source API key: sending the field at
-    // all would fail the backend contract. An empty OpenAI-compatible key
-    // keeps meaning "no key".
-    if (!isGrok) {
+    // Subscription sources store no source API key: sending the field at all
+    // would fail the backend contract. An empty OpenAI-compatible key keeps
+    // meaning "no key".
+    if (!isGrok && !isCursor) {
       payload.apiKey = values.apiKey.trim() ? values.apiKey.trim() : undefined;
     }
     await onSubmit(payload);
@@ -115,7 +139,13 @@ export function ModelSourceCreateDialog({
                 draft={draft}
                 updateDraft={updateDraft}
                 kind={kind}
-                kindLabel={t(isGrok ? "modelSources.kinds.grokSubscription" : "modelSources.kinds.openaiCompatible")}
+                kindLabel={t(
+                  isGrok
+                    ? "modelSources.kinds.grokSubscription"
+                    : isCursor
+                      ? "modelSources.kinds.cursorSubscription"
+                      : "modelSources.kinds.openaiCompatible",
+                )}
                 kindEditable
                 onKindChange={handleKindChange}
                 apiKeyLabel={t("modelSources.fields.upstreamApiKey")}

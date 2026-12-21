@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/utils";
-import { GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
+import { CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL, GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
 import type { ModelSource } from "@/features/model-sources/schemas";
 
 import { ModelSourceEditDialog } from "./model-source-edit-dialog";
@@ -70,6 +70,30 @@ function createGrokModelSource(overrides: Partial<ModelSource> = {}): ModelSourc
         inputPer1M: null,
         outputPer1M: null,
         rawMetadataJson: '{"upstream_model":"grok-code-fast-1"}',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function createCursorModelSource(overrides: Partial<ModelSource> = {}): ModelSource {
+  const base = createModelSource();
+  return {
+    ...base,
+    kind: "cursor_subscription",
+    name: "cursor-sub",
+    baseUrl: CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+    supportsChatCompletions: false,
+    supportsResponses: true,
+    models: [
+      {
+        ...base.models[0],
+        model: "cursor/composer-fast-1",
+        displayName: "cursor/composer-fast-1",
+        supportsTools: false,
+        inputPer1M: null,
+        outputPer1M: null,
+        rawMetadataJson: '{"upstream_model":"composer-fast-1"}',
       },
     ],
     ...overrides,
@@ -547,6 +571,86 @@ describe("ModelSourceEditDialog", () => {
     });
     expect(JSON.parse(payload.models[1].rawMetadataJson)).toEqual({
       upstream_model: "grok-vision-4",
+    });
+  });
+
+  it("shows the stored cursor kind with the editable endpoint and mapping", () => {
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={createCursorModelSource()}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const kind = screen.getByLabelText("Source type");
+    expect(kind).toHaveValue("Cursor subscription");
+    expect(kind).toBeDisabled();
+
+    const baseUrl = screen.getByTestId("cursor-base-url-input");
+    expect(baseUrl).toHaveValue(CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL);
+    expect(baseUrl).not.toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    expect(screen.getByTestId("cursor-model-mappings-input")).toHaveValue(
+      "cursor/composer-fast-1=composer-fast-1",
+    );
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).not.toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Chat completions" })).toBeDisabled();
+  });
+
+  it("re-points cursor mappings and keeps the streaming toggle on rebuilt rows", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createCursorModelSource({
+      models: [
+        {
+          ...createModelSource().models[0],
+          model: "cursor/composer-fast-1",
+          displayName: "cursor/composer-fast-1",
+          supportsStreaming: false,
+          rawMetadataJson: '{"upstream_model":"old-upstream","custom_key":"kept"}',
+        },
+      ],
+    });
+
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={source}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const mappings = screen.getByTestId("cursor-model-mappings-input");
+    await user.clear(mappings);
+    await user.type(mappings, "cursor/composer-fast-1=composer-fast-1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const [sourceId, payload] = onSubmit.mock.calls[0];
+    expect(sourceId).toBe("src_1");
+    expect("apiKey" in payload).toBe(false);
+    expect("kind" in payload).toBe(false);
+    expect(payload.models).toHaveLength(1);
+    // The streaming flag follows the operator toggle, which mirrors the
+    // stored row (false here) -- never the Grok force-streaming default.
+    expect(payload.models[0]).toMatchObject({
+      model: "cursor/composer-fast-1",
+      supportsStreaming: false,
+    });
+    expect(JSON.parse(payload.models[0].rawMetadataJson)).toEqual({
+      upstream_model: "composer-fast-1",
+      custom_key: "kept",
     });
   });
 

@@ -109,3 +109,29 @@ The serving opener SHALL settle the leased account's health exactly once per req
 - **GIVEN** a streamed Cursor run the client stops reading or cancels
 - **WHEN** the stream teardown completes
 - **THEN** the lease settles release-equivalently exactly once and the account's health is unchanged
+
+### Requirement: Cursor source configuration in the dashboard
+
+The dashboard SHALL let an operator create and edit `cursor_subscription` sources: the kind selectable alongside the existing kinds, model rows entered as `cursor/<public-id>=<upstream-model-id>` mapping lines, no source API key field, the base URL editable with the pinned Cursor API host as the default, and route capabilities locked to Responses while streaming stays operator-editable. New operator-facing strings SHALL be localized like the existing model-source strings.
+
+#### Scenario: Operator creates a Cursor subscription source
+
+- **GIVEN** the model-sources settings and the Cursor kind selected
+- **WHEN** the operator submits mapping lines without an API key
+- **THEN** the created source carries the public `cursor/<slug>` rows with their `upstream_model` metadata, the typed base URL, and no source API key
+
+#### Scenario: Operator edits an existing Cursor source
+
+- **GIVEN** a stored `cursor_subscription` source
+- **WHEN** the operator re-points a mapping at another upstream model and saves
+- **THEN** the updated rows carry the new `upstream_model` metadata, other raw metadata keys survive, and the streaming flag follows the operator toggle
+
+### Requirement: Cursor source models in the catalog
+
+Enabled, assigned `cursor_subscription` source models SHALL appear in the operator-visible catalog routes (`/v1/models` and the Codex models listing) beside the OpenAI-compatible source models, and an API key without source scope SHALL select and serve a reserved `cursor/<slug>` model instead of skipping it in favor of the subscription registry. The Grok kind's catalog presence SHALL stay unchanged.
+
+#### Scenario: Cursor model is listed and served without source scope
+
+- **GIVEN** an enabled `cursor_subscription` source and an API key without source assignments
+- **WHEN** the key lists models and requests the public `cursor/<slug>` id
+- **THEN** the model appears in both catalog listings and the Responses request is served by the Cursor source

@@ -4,18 +4,26 @@ import type { ModelSource } from "@/features/model-sources/schemas";
 import { GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
 
 import {
+  cursorModelInputsFromForm,
+  draftFromSource,
+  formatCursorModelMappings,
   formatGrokModelMappings,
   grokModelInputsFromForm,
   grokUpstreamModelFromMetadata,
+  hasNoDuplicateCursorPublicIds,
   hasNoDuplicateGrokPublicIds,
+  initialCursorModelSourceDraft,
   initialGrokModelSourceDraft,
+  isValidCursorModelMappings,
   isValidGrokModelMappings,
   mergeGrokUpstreamMetadata,
   mergeReasoningMetadata,
+  parseCursorModelMappings,
   parseGrokModelMappings,
   parseReasoningEffortsInput,
   withGrokUpstreamMetadata,
 } from "./model-source-form";
+import { CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL } from "@/features/model-sources/schemas";
 
 function createGrokSource(overrides: Partial<ModelSource> = {}): ModelSource {
   return {
@@ -205,6 +213,83 @@ describe("grok model inputs", () => {
     const missing = createGrokSource();
     missing.models[0].rawMetadataJson = null;
     expect(formatGrokModelMappings(missing)).toBe("grok/beta-coder=");
+  });
+});
+
+describe("cursor model mappings and inputs", () => {
+  it("parses one cursor/public-id=upstream pair per line and rejects foreign prefixes", () => {
+    expect(
+      parseCursorModelMappings("cursor/composer-fast-1=composer-fast-1\n cursor/vision-x = cursor-vision-2 "),
+    ).toEqual([
+      { publicId: "cursor/composer-fast-1", upstreamModel: "composer-fast-1" },
+      { publicId: "cursor/vision-x", upstreamModel: "cursor-vision-2" },
+    ]);
+    // The grok prefix belongs to the other kind and must not parse here.
+    expect(parseCursorModelMappings("grok/beta-coder=grok-code-fast-1")).toEqual([]);
+  });
+
+  it("validates complete cursor mapping lists and rejects duplicates", () => {
+    expect(isValidCursorModelMappings("cursor/a=up-1\ncursor/b=up-2")).toBe(true);
+    expect(isValidCursorModelMappings("cursor/a=up-1\nbroken")).toBe(false);
+    expect(isValidCursorModelMappings("grok/a=up-1")).toBe(false);
+    expect(hasNoDuplicateCursorPublicIds("cursor/a=up-1\ncursor/a=up-2")).toBe(false);
+    expect(hasNoDuplicateCursorPublicIds("cursor/a=up-1\ncursor/b=up-2")).toBe(true);
+  });
+
+  it("builds rows with the upstream metadata and the operator streaming toggle", () => {
+    const draft = { ...initialCursorModelSourceDraft, supportsStreaming: false, inputPer1M: "0.1" };
+    const inputs = cursorModelInputsFromForm({ models: "cursor/composer-fast-1=composer-fast-1" }, draft);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toMatchObject({
+      model: "cursor/composer-fast-1",
+      displayName: "cursor/composer-fast-1",
+      supportsStreaming: false,
+      inputPer1M: 0.1,
+      rawMetadataJson: '{"upstream_model":"composer-fast-1"}',
+    });
+  });
+
+  it("round-trips stored rows through the mapping formatter", () => {
+    const source = createGrokSource({
+      kind: "cursor_subscription",
+      baseUrl: CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+      models: [
+        {
+          ...createGrokSource().models[0],
+          model: "cursor/composer-fast-1",
+          displayName: "cursor/composer-fast-1",
+          rawMetadataJson: '{"upstream_model":"composer-fast-1","supports_reasoning":true}',
+        },
+      ],
+    });
+    expect(formatCursorModelMappings(source)).toBe("cursor/composer-fast-1=composer-fast-1");
+  });
+
+  it("clamps the stored cursor draft to responses-only and keeps streaming editable", () => {
+    const source = createGrokSource({
+      kind: "cursor_subscription",
+      baseUrl: CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+      models: [
+        { ...createGrokSource().models[0], model: "cursor/composer-fast-1", supportsStreaming: false },
+      ],
+    });
+    const draft = draftFromSource(source);
+    expect(draft.supportsResponses).toBe(true);
+    expect(draft.supportsChatCompletions).toBe(false);
+    expect(draft.supportsEmbeddings).toBe(false);
+    expect(draft.supportsStreaming).toBe(false);
+  });
+
+  it("overlays cursor mappings while keeping the operator streaming toggle", () => {
+    const draft = { ...initialCursorModelSourceDraft, supportsStreaming: false };
+    const inputs = cursorModelInputsFromForm({ models: "cursor/a=up-1" }, draft);
+    const overlaid = withGrokUpstreamMetadata(inputs, [{ publicId: "cursor/a", upstreamModel: "up-9" }], false);
+    expect(overlaid[0].supportsStreaming).toBe(false);
+    expect(JSON.parse(overlaid[0].rawMetadataJson ?? "{}")).toEqual({ upstream_model: "up-9" });
+    // The Grok default stays force-streaming.
+    const grokInputs = grokModelInputsFromForm({ models: "grok/a=up-1" }, initialGrokModelSourceDraft);
+    const grokOverlaid = withGrokUpstreamMetadata(grokInputs, [{ publicId: "grok/a", upstreamModel: "up-9" }]);
+    expect(grokOverlaid[0].supportsStreaming).toBe(true);
   });
 });
 

@@ -2,8 +2,11 @@ import { z } from "zod";
 import type { TFunction } from "i18next";
 
 import {
+  CURSOR_MODEL_ID_PREFIX,
+  GROK_MODEL_ID_PREFIX,
   GROK_SUBSCRIPTION_BASE_URL,
   GROK_UPSTREAM_MODEL_METADATA_KEY,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   ModelSourceKindSchema,
@@ -22,6 +25,9 @@ export function createModelSourceFormSchema(
   kind: ModelSourceKind = MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 ) {
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
+  const isSubscription = isGrok || isCursor;
+  const mappingPrefix = isCursor ? CURSOR_MODEL_ID_PREFIX : GROK_MODEL_ID_PREFIX;
   return z.object({
     kind: ModelSourceKindSchema,
     name: z.string().min(1, t("modelSources.validation.nameRequired")),
@@ -32,12 +38,22 @@ export function createModelSourceFormSchema(
         )
       : z.string().min(1, t("modelSources.validation.baseUrlRequired")),
     apiKey: z.string(),
-    models: isGrok
+    models: isSubscription
       ? z
           .string()
           .min(1, t("modelSources.validation.modelsRequired"))
-          .refine(isValidGrokModelMappings, t("modelSources.validation.grokMappingInvalid"))
-          .refine(hasNoDuplicateGrokPublicIds, t("modelSources.validation.grokDuplicate"))
+          .refine(
+            (value) => isValidSubscriptionModelMappings(value, mappingPrefix),
+            isCursor
+              ? t("modelSources.validation.cursorMappingInvalid")
+              : t("modelSources.validation.grokMappingInvalid"),
+          )
+          .refine(
+            (value) => hasNoDuplicateSubscriptionPublicIds(value, mappingPrefix),
+            isCursor
+              ? t("modelSources.validation.cursorDuplicate")
+              : t("modelSources.validation.grokDuplicate"),
+          )
       : z.string().min(1, t("modelSources.validation.modelsRequired")),
   });
 }
@@ -98,6 +114,19 @@ export const initialGrokModelSourceDraft: ModelSourceDraft = {
   supportsChatCompletions: false,
   supportsResponses: true,
   supportsStreaming: true,
+};
+
+// The fixed kind contract of ``cursor_subscription``: Responses only, no
+// other route shape. Streaming stays operator-editable -- the transport
+// serves both streaming and synthesized non-streaming turns.
+export const initialCursorModelSourceDraft: ModelSourceDraft = {
+  ...initialModelSourceDraft,
+  supportsChatCompletions: false,
+  supportsResponses: true,
+  supportsAudioTranscriptions: false,
+  supportsEmbeddings: false,
+  supportsDecisions: false,
+  supportsSystemone: false,
 };
 
 export function modelSourceDraftReducer(
@@ -202,8 +231,12 @@ export function mergeReasoningMetadata(
 // so the upstream id never leaks into the public id.
 
 // Same shape the backend enforces on create/update: alphanumeric slug, no
-// leading/trailing separator, no second slash.
-const GROK_PUBLIC_ID_PATTERN = /^grok\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+// leading/trailing separator, no second slash -- under the kind's public id
+// prefix (``grok/`` or ``cursor/``).
+function subscriptionPublicIdPattern(prefix: string): RegExp {
+  const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escapedPrefix}[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$`);
+}
 
 export type GrokModelMapping = {
   publicId: string;
@@ -212,7 +245,8 @@ export type GrokModelMapping = {
 
 // Lines split on newlines only: the OpenAI-compatible list also treats commas
 // as separators, and neither side of a mapping may contain one by accident.
-export function parseGrokModelMappings(value: string): GrokModelMapping[] {
+function parseSubscriptionModelMappings(value: string, prefix: string): GrokModelMapping[] {
+  const pattern = subscriptionPublicIdPattern(prefix);
   const mappings: GrokModelMapping[] = [];
   for (const line of value.split("\n")) {
     const trimmed = line.trim();
@@ -221,23 +255,47 @@ export function parseGrokModelMappings(value: string): GrokModelMapping[] {
     if (separatorIndex <= 0) continue;
     const publicId = trimmed.slice(0, separatorIndex).trim();
     const upstreamModel = trimmed.slice(separatorIndex + 1).trim();
-    if (!GROK_PUBLIC_ID_PATTERN.test(publicId) || !upstreamModel) continue;
+    if (!pattern.test(publicId) || !upstreamModel) continue;
     mappings.push({ publicId, upstreamModel });
   }
   return mappings;
 }
 
-export function isValidGrokModelMappings(value: string): boolean {
+function isValidSubscriptionModelMappings(value: string, prefix: string): boolean {
   const lines = value
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  return lines.length > 0 && parseGrokModelMappings(value).length === lines.length;
+  return lines.length > 0 && parseSubscriptionModelMappings(value, prefix).length === lines.length;
+}
+
+function hasNoDuplicateSubscriptionPublicIds(value: string, prefix: string): boolean {
+  const publicIds = parseSubscriptionModelMappings(value, prefix).map((mapping) => mapping.publicId);
+  return new Set(publicIds).size === publicIds.length;
+}
+
+export function parseGrokModelMappings(value: string): GrokModelMapping[] {
+  return parseSubscriptionModelMappings(value, GROK_MODEL_ID_PREFIX);
+}
+
+export function isValidGrokModelMappings(value: string): boolean {
+  return isValidSubscriptionModelMappings(value, GROK_MODEL_ID_PREFIX);
 }
 
 export function hasNoDuplicateGrokPublicIds(value: string): boolean {
-  const publicIds = parseGrokModelMappings(value).map((mapping) => mapping.publicId);
-  return new Set(publicIds).size === publicIds.length;
+  return hasNoDuplicateSubscriptionPublicIds(value, GROK_MODEL_ID_PREFIX);
+}
+
+export function parseCursorModelMappings(value: string): GrokModelMapping[] {
+  return parseSubscriptionModelMappings(value, CURSOR_MODEL_ID_PREFIX);
+}
+
+export function isValidCursorModelMappings(value: string): boolean {
+  return isValidSubscriptionModelMappings(value, CURSOR_MODEL_ID_PREFIX);
+}
+
+export function hasNoDuplicateCursorPublicIds(value: string): boolean {
+  return hasNoDuplicateSubscriptionPublicIds(value, CURSOR_MODEL_ID_PREFIX);
 }
 
 export function grokUpstreamModelFromMetadata(
@@ -275,13 +333,15 @@ export function mergeGrokUpstreamMetadata(
   return JSON.stringify(metadata);
 }
 
-// Overlay the mapping's upstream ids (and the fixed streaming flag) onto
-// model inputs already built from the edited textarea. Inputs are matched by
+// Overlay the mapping's upstream ids (and the streaming flag) onto model
+// inputs already built from the edited textarea. Inputs are matched by
 // public id, so re-pointing an existing id at a different upstream model
-// updates the metadata instead of silently keeping the stale mapping.
+// updates the metadata instead of silently keeping the stale mapping. The
+// Grok kind always streams; the Cursor kind keeps the operator's toggle.
 export function withGrokUpstreamMetadata(
   inputs: ModelSourceModelInput[],
   mappings: GrokModelMapping[],
+  supportsStreaming = true,
 ): ModelSourceModelInput[] {
   const upstreamByPublicId = new Map(mappings.map((m) => [m.publicId, m.upstreamModel]));
   return inputs.map((input) => {
@@ -289,7 +349,7 @@ export function withGrokUpstreamMetadata(
     if (!upstreamModel) return input;
     return {
       ...input,
-      supportsStreaming: true,
+      supportsStreaming,
       rawMetadataJson: mergeGrokUpstreamMetadata(input.rawMetadataJson, upstreamModel),
     };
   });
@@ -333,11 +393,16 @@ export function modelInputsFromForm(
     }));
 }
 
-// grok_subscription create path: public ids come from the mapping lines and
-// each row's raw metadata carries the mandatory ``upstream_model`` key.
-export function grokModelInputsFromForm(
+// Subscription create path (``grok_subscription`` and
+// ``cursor_subscription``): public ids come from the mapping lines and each
+// row's raw metadata carries the mandatory ``upstream_model`` key. The Grok
+// kind is Responses streaming only, so every row streams; the Cursor kind
+// keeps the operator's streaming toggle.
+function subscriptionModelInputsFromForm(
   values: Pick<ModelSourceFormValues, "models">,
   draft: ModelSourceDraft,
+  prefix: string,
+  supportsStreaming: boolean,
   existingRawMetadata: Record<string, string | null> = {},
   existingEnabledByModel: Record<string, boolean> = {},
 ): ModelSourceModelInput[] {
@@ -347,13 +412,12 @@ export function grokModelInputsFromForm(
   const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
   const outputPer1M = parseNonNegativeFloat(draft.outputPer1M);
   const audioPerMinute = parseNonNegativeFloat(draft.audioPerMinute);
-  return parseGrokModelMappings(values.models).map(({ publicId, upstreamModel }) => ({
+  return parseSubscriptionModelMappings(values.models, prefix).map(({ publicId, upstreamModel }) => ({
     model: publicId,
     displayName: publicId,
     contextWindow,
     maxOutputTokens,
-    // The kind is Responses streaming only, so every row streams.
-    supportsStreaming: true,
+    supportsStreaming,
     supportsTools: draft.supportsTools,
     supportsVision: draft.supportsVision,
     inputPer1M: inputPer1M ?? null,
@@ -371,6 +435,38 @@ export function grokModelInputsFromForm(
     ),
     isEnabled: existingEnabledByModel[publicId] ?? true,
   }));
+}
+
+export function grokModelInputsFromForm(
+  values: Pick<ModelSourceFormValues, "models">,
+  draft: ModelSourceDraft,
+  existingRawMetadata: Record<string, string | null> = {},
+  existingEnabledByModel: Record<string, boolean> = {},
+): ModelSourceModelInput[] {
+  return subscriptionModelInputsFromForm(
+    values,
+    draft,
+    GROK_MODEL_ID_PREFIX,
+    true,
+    existingRawMetadata,
+    existingEnabledByModel,
+  );
+}
+
+export function cursorModelInputsFromForm(
+  values: Pick<ModelSourceFormValues, "models">,
+  draft: ModelSourceDraft,
+  existingRawMetadata: Record<string, string | null> = {},
+  existingEnabledByModel: Record<string, boolean> = {},
+): ModelSourceModelInput[] {
+  return subscriptionModelInputsFromForm(
+    values,
+    draft,
+    CURSOR_MODEL_ID_PREFIX,
+    draft.supportsStreaming,
+    existingRawMetadata,
+    existingEnabledByModel,
+  );
 }
 
 function numberToInput(value: number | null | undefined): string {
@@ -467,6 +563,17 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
       supportsStreaming: initialGrokModelSourceDraft.supportsStreaming,
     };
   }
+  if (source.kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION) {
+    return {
+      ...draft,
+      supportsChatCompletions: initialCursorModelSourceDraft.supportsChatCompletions,
+      supportsResponses: initialCursorModelSourceDraft.supportsResponses,
+      supportsAudioTranscriptions: initialCursorModelSourceDraft.supportsAudioTranscriptions,
+      supportsEmbeddings: initialCursorModelSourceDraft.supportsEmbeddings,
+      supportsDecisions: initialCursorModelSourceDraft.supportsDecisions,
+      supportsSystemone: initialCursorModelSourceDraft.supportsSystemone,
+    };
+  }
   return draft;
 }
 
@@ -474,12 +581,21 @@ export function modelIdsToInput(source: ModelSource): string {
   return source.models.map((model) => model.model).join(", ");
 }
 
-// Edit-dialog prefill for grok_subscription sources: one editable mapping
-// line per stored row, ``grok/<public-id>=<upstream-model-id>``.
-export function formatGrokModelMappings(source: ModelSource): string {
+// Edit-dialog prefill for subscription sources: one editable mapping line
+// per stored row, ``<prefix><public-id>=<upstream-model-id>``.
+function formatSubscriptionModelMappings(source: ModelSource, prefix: string): string {
   return source.models
+    .filter((model) => model.model.startsWith(prefix))
     .map((model) => `${model.model}=${grokUpstreamModelFromMetadata(model.rawMetadataJson) ?? ""}`)
     .join("\n");
+}
+
+export function formatGrokModelMappings(source: ModelSource): string {
+  return formatSubscriptionModelMappings(source, GROK_MODEL_ID_PREFIX);
+}
+
+export function formatCursorModelMappings(source: ModelSource): string {
+  return formatSubscriptionModelMappings(source, CURSOR_MODEL_ID_PREFIX);
 }
 
 export function rawMetadataByModel(source: ModelSource): Record<string, string | null> {

@@ -693,3 +693,66 @@ async def test_cursor_owned_models_are_source_owned_for_the_websocket_guard(asyn
     await async_client.patch(f"/api/model-sources/{source_id}", json={"isEnabled": False})
     ownership = await resolve_responses_model_source_ownership("cursor/disabled-model", None)
     assert ownership.value == "source_owned"
+
+
+# -- catalog wiring: enabled Cursor source models are operator-visible ----------
+
+
+@pytest.mark.asyncio
+async def test_cursor_models_appear_in_v1_models_and_codex_catalog(async_client, fake_run: _FakeRun) -> None:
+    """Enabled ``cursor/<slug>`` rows surface on both catalog routes.
+
+    The key is deliberately unscoped (no source assignment): the catalog must
+    list the source-owned model and the Responses selection must serve it,
+    proving the subscription-registry precedence does not swallow a reserved
+    ``cursor/<slug>`` id.
+    """
+    await _enable_api_key_auth(async_client)
+    await _seed_cursor_account()
+    await _create_cursor_source(async_client)
+    key, _key_id = await _create_key(async_client, name="unscoped-key", source_ids=None)
+
+    v1_models = await async_client.get("/v1/models", headers={"authorization": f"Bearer {key}"})
+    assert v1_models.status_code == 200, v1_models.text
+    v1_by_id = {item["id"] for item in v1_models.json()["data"]}
+    assert PUBLIC_MODEL in v1_by_id
+
+    codex_models = await async_client.get("/backend-api/codex/models", headers={"authorization": f"Bearer {key}"})
+    assert codex_models.status_code == 200, codex_models.text
+    codex_body = codex_models.json()
+    codex_slugs = {entry["slug"] for entry in codex_body.get("models", [])}
+    assert PUBLIC_MODEL in codex_slugs
+    data_slugs = {item["id"] for item in codex_body.get("data", [])}
+    assert PUBLIC_MODEL in data_slugs
+
+
+@pytest.mark.asyncio
+async def test_cursor_source_model_is_selectable_without_source_scope(
+    async_client, fake_run: _FakeRun, cursor_pool: ProviderServingPool
+) -> None:
+    """An unscoped key's request is served by the Cursor source, not skipped.
+
+    The selection rule prefers a subscription-registry model over a source
+    when the API key has no source scope; a reserved ``cursor/<slug>`` id is
+    never in the subscription registry, so the source must win and serve.
+    """
+    await _enable_api_key_auth(async_client)
+    await _seed_cursor_account()
+    source_id = await _create_cursor_source(async_client)
+    key, key_id = await _create_key(async_client, name="unscoped-key", source_ids=None, limited=True)
+    fake_run.attempts = [_success_attempt()]
+
+    response = await async_client.post(
+        "/v1/responses",
+        json=_request_body(stream=False),
+        headers={"authorization": f"Bearer {key}"},
+    )
+    await _drain(async_client)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == UPSTREAM_MODEL
+    assert fake_run.started == 1
+    rows = await _source_rows(source_id)
+    assert [row.status for row in rows] == ["success"]
+    reservations = await _reservations(key_id)
+    assert [reservation.status for reservation in reservations] == ["finalized"]

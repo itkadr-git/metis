@@ -8,10 +8,18 @@ import { z } from "zod";
 // ``grok/<public-id>`` rows whose raw metadata carries ``upstream_model``.
 export const MODEL_SOURCE_KIND_OPENAI_COMPATIBLE = "openai_compatible";
 export const MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription";
+// A ``cursor_subscription`` source serves one-turn text through the Agent v1
+// transport: like the Grok kind it lists ``cursor/<public-id>`` rows whose
+// raw metadata carries ``upstream_model``, and it stores no source API key
+// (Cursor credentials live in provider accounts). Unlike the Grok kind its
+// base URL is editable -- the transport pins ``api2.cursor.sh`` as the
+// default and accepts an operator override.
+export const MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription";
 
 export const MODEL_SOURCE_KINDS = [
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
 ] as const;
 
 export const ModelSourceKindSchema = z.enum(MODEL_SOURCE_KINDS);
@@ -29,7 +37,12 @@ export const GROK_SUBSCRIPTION_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
 // Public exact id prefix of ``grok_subscription`` source models; the upstream
 // Grok model id a public id maps to travels under this raw metadata key.
 export const GROK_MODEL_ID_PREFIX = "grok/";
+export const CURSOR_MODEL_ID_PREFIX = "cursor/";
 export const GROK_UPSTREAM_MODEL_METADATA_KEY = "upstream_model";
+
+// Default Cursor API host of the Agent v1 transport; the stored base URL
+// overrides it per source.
+export const CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL = "https://api2.cursor.sh";
 
 export const ModelSourceModelSchema = z.object({
   id: z.number(),

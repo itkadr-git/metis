@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/utils";
-import { GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
+import {
+  CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GROK_SUBSCRIPTION_BASE_URL,
+} from "@/features/model-sources/schemas";
 
 import { ModelSourceCreateDialog } from "./model-source-create-dialog";
 
@@ -144,6 +147,83 @@ describe("ModelSourceCreateDialog", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("submits cursor_subscription mappings without an api key", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+
+    await selectKind(user, "Cursor subscription");
+    const baseUrl = screen.getByTestId("cursor-base-url-input");
+    expect(baseUrl).toHaveValue(CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL);
+    expect(screen.getByTestId("cursor-no-api-key-note")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).not.toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Chat completions" })).toBeDisabled();
+
+    // The base URL stays operator-editable per source.
+    await user.clear(baseUrl);
+    await user.type(baseUrl, "https://cursor-mirror.example.com");
+    await user.type(screen.getByLabelText("Name"), "Cursor");
+    await user.type(
+      screen.getByTestId("cursor-model-mappings-input"),
+      "cursor/composer-fast-1=composer-fast-1",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const [payload] = onSubmit.mock.calls[0];
+    expect(payload.kind).toBe("cursor_subscription");
+    expect(payload.baseUrl).toBe("https://cursor-mirror.example.com");
+    expect("apiKey" in payload).toBe(false);
+    expect(payload.supportsResponses).toBe(true);
+    expect(payload.supportsChatCompletions).toBe(false);
+    expect(payload.models).toHaveLength(1);
+    expect(payload.models[0]).toMatchObject({
+      model: "cursor/composer-fast-1",
+      displayName: "cursor/composer-fast-1",
+      supportsStreaming: true,
+      rawMetadataJson: '{"upstream_model":"composer-fast-1"}',
+    });
+  });
+
+  it("rejects a malformed cursor mapping line before submit", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+
+    await selectKind(user, "Cursor subscription");
+    await user.type(screen.getByLabelText("Name"), "Cursor");
+    await user.type(screen.getByTestId("cursor-model-mappings-input"), "composer-fast-1");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Each line must be cursor/public-id=upstream-model-id")).toBeInTheDocument();
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate cursor public ids before submit", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+
+    await selectKind(user, "Cursor subscription");
+    await user.type(screen.getByLabelText("Name"), "Cursor");
+    await user.type(
+      screen.getByTestId("cursor-model-mappings-input"),
+      "cursor/a=one\ncursor/a=two",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Each public model id may be listed only once")).toBeInTheDocument();
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("resets endpoint and models when switching kinds", async () => {
     const user = userEvent.setup();
     renderCreateDialog();
@@ -154,6 +234,10 @@ describe("ModelSourceCreateDialog", () => {
     await selectKind(user, "Grok subscription");
     expect(screen.getByTestId("grok-base-url-input")).toHaveValue(GROK_SUBSCRIPTION_BASE_URL);
     expect(screen.getByTestId("grok-model-mappings-input")).toHaveValue("");
+
+    await selectKind(user, "Cursor subscription");
+    expect(screen.getByTestId("cursor-base-url-input")).toHaveValue(CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL);
+    expect(screen.getByTestId("cursor-model-mappings-input")).toHaveValue("");
 
     await selectKind(user, "OpenAI-compatible");
     expect(screen.getByLabelText("Base URL")).toHaveValue("");

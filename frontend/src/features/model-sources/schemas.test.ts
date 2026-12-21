@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   GROK_SUBSCRIPTION_BASE_URL,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
@@ -148,6 +149,25 @@ describe("ModelSourceCreateRequestSchema kind", () => {
     expect(parsed.baseUrl).toBe(GROK_SUBSCRIPTION_BASE_URL);
     expect(parsed.models[0].model).toBe("grok/beta-coder");
     expect(parsed.models[0].rawMetadataJson).toBe('{"upstream_model":"grok-code-fast-1"}');
+  });
+
+  it("accepts a cursor_subscription create payload", () => {
+    const parsed = ModelSourceCreateRequestSchema.parse({
+      kind: MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+      name: "Cursor",
+      baseUrl: "https://api2.cursor.sh",
+      supportsResponses: true,
+      models: [
+        {
+          model: "cursor/composer-fast-1",
+          rawMetadataJson: '{"upstream_model":"composer-fast-1"}',
+        },
+      ],
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION);
+    expect(parsed.models[0].model).toBe("cursor/composer-fast-1");
+    expect(parsed.models[0].rawMetadataJson).toBe('{"upstream_model":"composer-fast-1"}');
   });
 
   it("rejects unknown kinds", () => {

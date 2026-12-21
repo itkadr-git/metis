@@ -244,6 +244,7 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    cursor_source_models_to_upstream_models,
     cursor_source_upstream_model_id,
     grok_source_upstream_model_id,
     source_model_audio_cost_usd,
@@ -4314,7 +4315,11 @@ async def _list_enabled_source_catalog_models(
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     if assigned_source_ids is not None:
         sources = [source for source in sources if source.id in assigned_source_ids]
-    return source_models_to_upstream_models(sources)
+    # The Cursor subscription kind joins the operator-visible catalog beside
+    # the OpenAI-compatible kind; the Grok kind stays out by design (its
+    # public ids are requested directly, and adding it here would change the
+    # Grok surface).
+    return source_models_to_upstream_models(sources) + cursor_source_models_to_upstream_models(sources)
 
 
 def _strip_null_model_metadata_fields(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:

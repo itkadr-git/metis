@@ -8,6 +8,8 @@
 
 - [x] Map Cursor provider leases to the transport and the existing model-source dispatch.
 - [x] Add source catalog/configuration, account health settlement and public route regression tests.
+- [x] Add dashboard create/edit/mapping configuration for the cursor_subscription kind with localized strings.
+- [x] Wire enabled cursor_subscription source models into the /v1/models and Codex catalog projections.
 - [x] Preserve other providers' serving isolation.
 
 ## 3. Acceptance

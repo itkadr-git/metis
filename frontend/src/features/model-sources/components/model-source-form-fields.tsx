@@ -6,6 +6,8 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/comp
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   type ModelSourceKind,
@@ -54,17 +56,30 @@ const GROK_LOCKED_CAPABILITIES: Partial<Record<keyof ModelSourceDraft, boolean>>
   supportsStreaming: true,
 };
 
+// Route capabilities a cursor_subscription source must always report:
+// Responses only, but streaming stays operator-editable because the
+// transport serves both streaming and synthesized non-streaming turns.
+const CURSOR_LOCKED_CAPABILITIES: Partial<Record<keyof ModelSourceDraft, boolean>> = {
+  supportsChatCompletions: false,
+  supportsResponses: true,
+  supportsAudioTranscriptions: false,
+  supportsEmbeddings: false,
+  supportsDecisions: false,
+  supportsSystemone: false,
+};
+
 const DEFAULT_REASONING_EFFORTS = ["low", "medium", "high"];
 
-// Same visual box as Input, as a multi-line control: grok_subscription
-// mappings are one ``grok/<public-id>=<upstream-model-id>`` pair per line.
-function GrokModelsTextarea({
+// Same visual box as Input, as a multi-line control: subscription mappings
+// are one ``<prefix><public-id>=<upstream-model-id>`` pair per line.
+function SubscriptionModelsTextarea({
   value,
   onChange,
   onBlur,
   name,
   placeholder,
   disabled,
+  testId,
 }: {
   value: string;
   onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void;
@@ -72,6 +87,7 @@ function GrokModelsTextarea({
   name: string;
   placeholder?: string;
   disabled?: boolean;
+  testId: string;
 }) {
   const { t } = useTranslation();
   return (
@@ -86,7 +102,7 @@ function GrokModelsTextarea({
       autoComplete="off"
       spellCheck={false}
       aria-label={t("apiKeys.table.models")}
-      data-testid="grok-model-mappings-input"
+      data-testid={testId}
       className="border-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 h-auto min-h-[5.5rem] w-full rounded-md border bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm"
     />
   );
@@ -105,6 +121,8 @@ export function ModelSourceFormFields({
 }: ModelSourceFormFieldsProps) {
   const { t } = useTranslation();
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
+  const isSubscription = isGrok || isCursor;
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -116,7 +134,11 @@ export function ModelSourceFormFields({
             <Select
               value={kind}
               onValueChange={(value) => {
-                if (value === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE || value === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION) {
+                if (
+                  value === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE ||
+                  value === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ||
+                  value === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                ) {
                   onKindChange(value);
                 }
               }}
@@ -130,6 +152,9 @@ export function ModelSourceFormFields({
                 </SelectItem>
                 <SelectItem value={MODEL_SOURCE_KIND_GROK_SUBSCRIPTION}>
                   {t("modelSources.kinds.grokSubscription")}
+                </SelectItem>
+                <SelectItem value={MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION}>
+                  {t("modelSources.kinds.cursorSubscription")}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -170,25 +195,30 @@ export function ModelSourceFormFields({
             <FormControl>
               <Input
                 {...field}
-                placeholder="https://api.example.com/v1"
+                placeholder={isCursor ? CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL : "https://api.example.com/v1"}
                 autoComplete="off"
                 readOnly={isGrok}
                 {...(isGrok ? { "aria-readonly": true } : {})}
                 className={isGrok ? "text-muted-foreground" : undefined}
-                data-testid={isGrok ? "grok-base-url-input" : undefined}
+                data-testid={isGrok ? "grok-base-url-input" : isCursor ? "cursor-base-url-input" : undefined}
               />
             </FormControl>
             {isGrok ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokBaseUrlHint")}</p>
+            ) : isCursor ? (
+              <p className="text-xs text-muted-foreground">{t("modelSources.fields.cursorBaseUrlHint")}</p>
             ) : null}
             <FormMessage />
           </FormItem>
         )}
       />
 
-      {isGrok ? (
-        <p className="text-xs text-muted-foreground" data-testid="grok-no-api-key-note">
-          {t("modelSources.fields.grokNoApiKey")}
+      {isSubscription ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid={isCursor ? "cursor-no-api-key-note" : "grok-no-api-key-note"}
+        >
+          {t(isCursor ? "modelSources.fields.cursorNoApiKey" : "modelSources.fields.grokNoApiKey")}
         </p>
       ) : (
         <FormField
@@ -213,13 +243,16 @@ export function ModelSourceFormFields({
           <FormItem>
             <FormLabel>{t("apiKeys.table.models")}</FormLabel>
             <FormControl>
-              {isGrok ? (
-                <GrokModelsTextarea
+              {isSubscription ? (
+                <SubscriptionModelsTextarea
                   name={field.name}
                   value={field.value}
                   onChange={field.onChange}
                   onBlur={field.onBlur}
-                  placeholder="grok/beta-coder=grok-code-fast-1"
+                  placeholder={
+                    isCursor ? "cursor/composer-fast-1=composer-fast-1" : "grok/beta-coder=grok-code-fast-1"
+                  }
+                  testId={isCursor ? "cursor-model-mappings-input" : "grok-model-mappings-input"}
                 />
               ) : (
                 <Input {...field} placeholder="deepseek-v4-flash, local-coder" autoComplete="off" />
@@ -227,6 +260,8 @@ export function ModelSourceFormFields({
             </FormControl>
             {isGrok ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokModelsDescription")}</p>
+            ) : isCursor ? (
+              <p className="text-xs text-muted-foreground">{t("modelSources.fields.cursorModelsDescription")}</p>
             ) : null}
             <FormMessage />
           </FormItem>
@@ -310,7 +345,11 @@ export function ModelSourceFormFields({
 
       <div className="grid gap-2 sm:grid-cols-2">
         {CAPABILITY_TOGGLES.map(([key, labelKey]) => {
-          const lockedValue = isGrok ? GROK_LOCKED_CAPABILITIES[key] : undefined;
+          const lockedValue = isGrok
+            ? GROK_LOCKED_CAPABILITIES[key]
+            : isCursor
+              ? CURSOR_LOCKED_CAPABILITIES[key]
+              : undefined;
           return (
             <label key={key} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
