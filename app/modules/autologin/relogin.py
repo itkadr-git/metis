@@ -177,6 +177,7 @@ class AutoReloginScheduler:
         self._max_scan_per_tick = max_scan_per_tick
         self._max_enqueue_per_tick = max_enqueue_per_tick
         self._clock = clock
+        self._scan_offset = 0
 
     async def tick(self) -> ReloginTickReport:
         now = self._clock()
@@ -184,11 +185,17 @@ class AutoReloginScheduler:
             await self._accounts_loader(),
             key=lambda account: (account.email.strip().casefold(), account.account_id),
         )
-        scan_truncated = len(accounts) > self._max_scan_per_tick
+        account_count = len(accounts)
+        scan_truncated = account_count > self._max_scan_per_tick
         skipped_extra: Counter[str] = Counter()
         if scan_truncated:
-            skipped_extra[_SCAN_BUDGET] = len(accounts) - self._max_scan_per_tick
-            accounts = accounts[: self._max_scan_per_tick]
+            skipped_extra[_SCAN_BUDGET] = account_count - self._max_scan_per_tick
+            start = self._scan_offset % account_count
+            rotated = accounts[start:] + accounts[:start]
+            accounts = rotated[: self._max_scan_per_tick]
+            self._scan_offset = (start + len(accounts)) % account_count
+        else:
+            self._scan_offset = 0
         records = self._record_snapshots(now=now)
         plan, skipped = plan_auto_relogin(accounts, records, now=now)
         skipped.update(skipped_extra)

@@ -246,6 +246,24 @@ async def test_tick_respects_scan_and_enqueue_bounds(store) -> None:
     assert store.queue_position(enqueue_bounded.enqueued_records[0]) == (1, 1)
 
 
+async def test_later_tick_reaches_eligible_account_beyond_scan_prefix(store) -> None:
+    n = _record(store, "b@example.org", account_id="acc-2")
+    scheduler = _scheduler(
+        store,
+        [_view("a@example.org", "acc-1"), _view("b@example.org", "acc-2")],
+        max_scan_per_tick=1,
+    )
+
+    first = await scheduler.tick()
+    second = await scheduler.tick()
+
+    assert first.enqueued_records == ()
+    assert first.scan_truncated is True
+    assert second.enqueued_records == (n,)
+    assert second.scan_truncated is True
+    assert store.queue_position(n) == (1, 1)
+
+
 async def test_scheduler_never_claims_or_drives_attempts(tmp_path) -> None:
     store = NoAttemptStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
     _record(store, "seat@example.org", account_id="acc-1")
