@@ -3,7 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/utils";
-import { CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL, GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
+import {
+  CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GEMINI_SUBSCRIPTION_BASE_URL,
+  GROK_SUBSCRIPTION_BASE_URL,
+} from "@/features/model-sources/schemas";
 import type { ModelSource } from "@/features/model-sources/schemas";
 
 import { ModelSourceEditDialog } from "./model-source-edit-dialog";
@@ -650,6 +654,50 @@ describe("ModelSourceEditDialog", () => {
     });
     expect(JSON.parse(payload.models[0].rawMetadataJson)).toEqual({
       upstream_model: "composer-fast-1",
+      custom_key: "kept",
+    });
+  });
+
+  it("edits gemini mappings without losing metadata or changing the pinned endpoint", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createCursorModelSource({
+      kind: "gemini_subscription",
+      name: "gemini-sub",
+      baseUrl: GEMINI_SUBSCRIPTION_BASE_URL,
+      models: [
+        {
+          ...createModelSource().models[0],
+          model: "gemini/flash-latest",
+          displayName: "gemini/flash-latest",
+          supportsStreaming: false,
+          rawMetadataJson: '{"upstream_model":"old-upstream","custom_key":"kept"}',
+        },
+      ],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+
+    expect(screen.getByLabelText("Source type")).toHaveValue("Gemini subscription");
+    expect(screen.getByTestId("gemini-base-url-input")).toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    expect(screen.getByTestId("gemini-model-mappings-input")).toHaveValue("gemini/flash-latest=old-upstream");
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).not.toBeDisabled();
+
+    const mappings = screen.getByTestId("gemini-model-mappings-input");
+    await user.clear(mappings);
+    await user.type(mappings, "gemini/flash-latest=gemini-2.5-flash");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const [, payload] = onSubmit.mock.calls[0];
+    expect("apiKey" in payload).toBe(false);
+    expect("kind" in payload).toBe(false);
+    expect(payload.baseUrl).toBe(GEMINI_SUBSCRIPTION_BASE_URL);
+    expect(payload.models[0].supportsStreaming).toBe(false);
+    expect(JSON.parse(payload.models[0].rawMetadataJson)).toEqual({
+      upstream_model: "gemini-2.5-flash",
       custom_key: "kept",
     });
   });

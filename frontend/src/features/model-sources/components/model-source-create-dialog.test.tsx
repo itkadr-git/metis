@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/utils";
 import {
   CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GEMINI_SUBSCRIPTION_BASE_URL,
   GROK_SUBSCRIPTION_BASE_URL,
 } from "@/features/model-sources/schemas";
 
@@ -220,6 +221,58 @@ describe("ModelSourceCreateDialog", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Each public model id may be listed only once")).toBeInTheDocument();
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("submits gemini_subscription mappings with a pinned endpoint and no api key", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+
+    await selectKind(user, "Gemini subscription");
+    expect(screen.getByTestId("gemini-base-url-input")).toHaveValue(GEMINI_SUBSCRIPTION_BASE_URL);
+    expect(screen.getByTestId("gemini-base-url-input")).toHaveAttribute("readonly");
+    expect(screen.getByTestId("gemini-no-api-key-note")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Streaming" })).not.toBeDisabled();
+
+    await user.type(screen.getByLabelText("Name"), "Gemini");
+    await user.type(screen.getByTestId("gemini-model-mappings-input"), "gemini/flash-latest=gemini-2.5-flash");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const [payload] = onSubmit.mock.calls[0];
+    expect(payload.kind).toBe("gemini_subscription");
+    expect(payload.baseUrl).toBe(GEMINI_SUBSCRIPTION_BASE_URL);
+    expect("apiKey" in payload).toBe(false);
+    expect(payload.supportsResponses).toBe(true);
+    expect(payload.supportsChatCompletions).toBe(false);
+    expect(payload.models[0]).toMatchObject({
+      model: "gemini/flash-latest",
+      supportsStreaming: true,
+      rawMetadataJson: '{"upstream_model":"gemini-2.5-flash"}',
+    });
+  });
+
+  it("rejects malformed and duplicate gemini mappings before submit", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+    await selectKind(user, "Gemini subscription");
+    await user.type(screen.getByLabelText("Name"), "Gemini");
+    await user.type(screen.getByTestId("gemini-model-mappings-input"), "gemini/a=one\ngemini/a=two");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(screen.getByText("Each public model id may be listed only once")).toBeInTheDocument();
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user.clear(screen.getByTestId("gemini-model-mappings-input"));
+    await user.type(screen.getByTestId("gemini-model-mappings-input"), "broken");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(screen.getByText("Each line must be gemini/public-id=upstream-model-id")).toBeInTheDocument();
     });
     expect(onSubmit).not.toHaveBeenCalled();
   });

@@ -18,12 +18,14 @@ import {
   createModelSourceFormSchema,
   draftFromSource,
   formatCursorModelMappings,
+  formatGeminiModelMappings,
   formatGrokModelMappings,
   grokUpstreamModelFromMetadata,
   mergeReasoningMetadata,
   modelIdsToInput,
   modelSourceDraftReducer,
   parseCursorModelMappings,
+  parseGeminiModelMappings,
   parseGrokModelMappings,
   rawMetadataByModel,
   withGrokUpstreamMetadata,
@@ -177,7 +179,8 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
   const kind: ModelSourceKind = isModelSourceKind(source.kind) ? source.kind : "openai_compatible";
   const isGrok = kind === "grok_subscription";
   const isCursor = kind === "cursor_subscription";
-  const isSubscription = isGrok || isCursor;
+  const isGemini = kind === "gemini_subscription";
+  const isSubscription = isGrok || isCursor || isGemini;
   const form = useForm<ModelSourceFormValues>({
     resolver: (values, context, options) =>
       zodResolver(createModelSourceFormSchema(t, kind))(values, context, options),
@@ -190,7 +193,9 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
         ? formatGrokModelMappings(source)
         : isCursor
           ? formatCursorModelMappings(source)
-          : modelIdsToInput(source),
+          : isGemini
+            ? formatGeminiModelMappings(source)
+            : modelIdsToInput(source),
     },
   });
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, source, draftFromSource);
@@ -203,7 +208,9 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
       ? parseGrokModelMappings(values.models)
       : isCursor
         ? parseCursorModelMappings(values.models)
-        : [];
+        : isGemini
+          ? parseGeminiModelMappings(values.models)
+          : [];
     const modelNames = isSubscription ? mappings.map((mapping) => mapping.publicId) : splitModelIds(values.models);
     const existingMetadata = rawMetadataByModel(source);
     // A mapping edit that only re-points an existing public id at another
@@ -233,11 +240,9 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
       const inputs = buildModelInputs(modelNames, draft, draftChangeFlags, existingModelsByName);
       // The Grok kind always streams; the Cursor kind keeps the operator's
       // streaming toggle on the rebuilt rows.
-      payload.models = isGrok
-        ? withGrokUpstreamMetadata(inputs, mappings)
-        : isCursor
-          ? withGrokUpstreamMetadata(inputs, mappings, draft.supportsStreaming)
-          : inputs;
+      payload.models = isSubscription
+        ? withGrokUpstreamMetadata(inputs, mappings, isGrok ? true : draft.supportsStreaming)
+        : inputs;
     }
 
     // The stored key is never returned, so a blank field means "keep it";
@@ -275,7 +280,9 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
                       ? "modelSources.kinds.grokSubscription"
                       : isCursor
                         ? "modelSources.kinds.cursorSubscription"
-                        : "modelSources.kinds.openaiCompatible",
+                        : isGemini
+                          ? "modelSources.kinds.geminiSubscription"
+                          : "modelSources.kinds.openaiCompatible",
                   )
                 : source.kind
             }

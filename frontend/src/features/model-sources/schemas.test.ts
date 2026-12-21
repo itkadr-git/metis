@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  GEMINI_SUBSCRIPTION_BASE_URL,
   MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
   GROK_SUBSCRIPTION_BASE_URL,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
@@ -168,6 +170,25 @@ describe("ModelSourceCreateRequestSchema kind", () => {
     expect(parsed.kind).toBe(MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION);
     expect(parsed.models[0].model).toBe("cursor/composer-fast-1");
     expect(parsed.models[0].rawMetadataJson).toBe('{"upstream_model":"composer-fast-1"}');
+  });
+
+  it("accepts a gemini_subscription create payload", () => {
+    const parsed = ModelSourceCreateRequestSchema.parse({
+      kind: MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
+      name: "Gemini",
+      baseUrl: GEMINI_SUBSCRIPTION_BASE_URL,
+      supportsResponses: true,
+      models: [
+        {
+          model: "gemini/flash-latest",
+          rawMetadataJson: '{"upstream_model":"gemini-2.5-flash"}',
+        },
+      ],
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION);
+    expect(parsed.baseUrl).toBe(GEMINI_SUBSCRIPTION_BASE_URL);
+    expect(parsed.models[0].rawMetadataJson).toBe('{"upstream_model":"gemini-2.5-flash"}');
   });
 
   it("rejects unknown kinds", () => {

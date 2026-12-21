@@ -1,0 +1,16 @@
+## Context
+
+The official `google-gemini/gemini-cli` client uses `https://cloudcode-pa.googleapis.com/v1internal`. Its `CodeAssistServer` calls `loadCodeAssist`, `onboardUser`, `generateContent` and `streamGenerateContent?alt=sse`. `converter.ts` defines an outer `{model, project, user_prompt_id, request}` envelope and wrapped `{response, traceId}` responses. This is the Gemini subscription path; the Generative Language API-key executor and Antigravity credentials are separate.
+
+## Decisions
+
+1. Pin the Code Assist host, API version, envelope and response unwrapping to the official Gemini CLI source. Use the existing route-aware HTTP machinery and require an explicit direct-egress opt-in when no service route is resolved.
+2. Keep OAuth access and refresh tokens out of logs, exceptions and source rows. Refresh through the existing `refresh_google_tokens` grant and persist only upstream-provided expiry facts through the pool's compare-and-set rotation.
+3. Resolve each account's Cloud Code project through `loadCodeAssist`. Reuse a persisted project id; when the account has no current tier, run the appropriate `onboardUser` flow and bounded operation polling. Free-tier onboarding omits a user project; a paid or user-defined tier uses the discovered or configured project. Never silently substitute Antigravity's project or tier.
+4. Serve enabled, assigned `gemini_subscription` sources through `SourceDispatch`, with reserved `gemini/<slug>` public ids and a mandatory `upstream_model` mapping. Gemini-owned models never reach ChatGPT, Cursor, Grok, Antigravity or Copilot accounts.
+5. Translate Responses input items in order into Gemini `contents`; map instructions to `systemInstruction`, function declarations and calls/results to their native Gemini representations, and inline image data to `inlineData`. Unsupported hosted tools, remote file references, remote conversation references and remote compaction receive typed refusals instead of silent loss.
+6. Use native `generateContent` for non-streaming Responses and `streamGenerateContent` for streaming. Project text deltas, function calls, finish state, usage and safety blocks into canonical Responses events; never answer a truncated stream as complete.
+7. Bound request setup, operation polling, SSE frames, total response bytes, idle gaps and total stream duration. Close upstream responses on success, error, cancellation and early consumer exit.
+8. Settle account health exactly once: success clears failure state, credential rejection after the bounded refresh moves the account to reauthentication, rate limits and quota exhaustion cool the selected account, request-shape and safety refusals release without demotion, and client departure has no health effect.
+9. Reuse the subscription mapping UI for create/edit, omit a source API key, pin the default Code Assist base URL, localize new strings and project enabled source models into `/v1/models` and the Codex catalog. Preserve the behavior of every existing source kind.
+10. Live sign-in, project/tier discovery, model listing, streaming, non-streaming, image input and tool calling are separate acceptance checks. Local mocks and a healthy container do not prove upstream acceptance.

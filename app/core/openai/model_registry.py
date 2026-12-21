@@ -23,6 +23,10 @@ MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription"
 # Subscription-backed Cursor serving: public ``cursor/<slug>`` model ids map to
 # upstream Cursor model ids through the mandatory ``upstream_model`` metadata.
 MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription"
+# Subscription-backed Gemini Code Assist serving: public ``gemini/<slug>`` model
+# ids map to upstream Cloud Code model ids through the mandatory
+# ``upstream_model`` metadata.
+MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION = "gemini_subscription"
 
 
 @dataclass(frozen=True)

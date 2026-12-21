@@ -8,6 +8,7 @@ from sqlalchemy.orm import InstrumentedAttribute, selectinload
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 )
@@ -24,15 +25,16 @@ _ENDPOINT_CAPABILITY_COLUMNS: dict[SourceEndpointCapability, InstrumentedAttribu
 }
 
 
-# Route shapes served through the OpenAI-compatible forwarding machinery. The
-# Grok subscription kind rides the same Responses query: its rows declare
-# Responses support only, so the capability column keeps every other route
-# shape (chat, audio, embeddings, decisions, system one) gated to
-# ``openai_compatible`` sources alone.
+# Route shapes served through the subscription source kinds. The Grok,
+# Cursor and Gemini subscription kinds ride the same Responses query: their
+# rows declare Responses support only, so the capability column keeps every
+# other route shape (chat, audio, embeddings, decisions, system one) gated
+# to ``openai_compatible`` sources alone.
 _RESPONSES_SOURCE_KINDS = (
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
 )
 
 
@@ -171,6 +173,31 @@ class ModelSourcesRepository:
             .options(selectinload(ModelSource.models))
             .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
             .where(ModelSource.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION)
+            .where(ModelSourceModel.model == model)
+            .order_by(ModelSource.name, ModelSource.id)
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def find_gemini_subscription_claim_for_model(self, model: str) -> ModelSource | None:
+        """Any ``gemini_subscription`` source declaring ``model``, whatever its state.
+
+        The Gemini counterpart of the Cursor and Grok ownership probes: it
+        ignores enablement, per-model enablement, streaming and API-key
+        assignment, so routing can tell "no Gemini source declares this
+        model" apart from "a Gemini source declares it but this request may
+        not use it". Both answers must stay off the Gemini provider accounts
+        and every other provider's pool; the caller turns the second answer
+        into its specific denial. The query matches the public exact id only
+        -- the same ``ModelSourceModel.model`` equality the selection query
+        uses.
+        """
+        stmt = (
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
+            .where(ModelSource.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION)
             .where(ModelSourceModel.model == model)
             .order_by(ModelSource.name, ModelSource.id)
             .limit(1)

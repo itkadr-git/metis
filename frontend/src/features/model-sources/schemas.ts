@@ -15,11 +15,13 @@ export const MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription";
 // base URL is editable -- the transport pins ``api2.cursor.sh`` as the
 // default and accepts an operator override.
 export const MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription";
+export const MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION = "gemini_subscription";
 
 export const MODEL_SOURCE_KINDS = [
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
 ] as const;
 
 export const ModelSourceKindSchema = z.enum(MODEL_SOURCE_KINDS);
@@ -43,6 +45,8 @@ export const GROK_UPSTREAM_MODEL_METADATA_KEY = "upstream_model";
 // Default Cursor API host of the Agent v1 transport; the stored base URL
 // overrides it per source.
 export const CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL = "https://api2.cursor.sh";
+export const GEMINI_SUBSCRIPTION_BASE_URL = "https://cloudcode-pa.googleapis.com";
+export const GEMINI_MODEL_ID_PREFIX = "gemini/";
 
 export const ModelSourceModelSchema = z.object({
   id: z.number(),
@@ -108,7 +112,7 @@ export const ModelSourceModelInputSchema = z.object({
 
 export const ModelSourceCreateRequestSchema = z.object({
   // Defaults to the existing OpenAI-compatible endpoint source, matching the
-  // backend create contract; ``grok_subscription`` is the only other kind.
+  // backend create contract; subscription kinds use their declared contracts.
   kind: ModelSourceKindSchema.default(MODEL_SOURCE_KIND_OPENAI_COMPATIBLE),
   name: z.string().min(1).max(128),
   baseUrl: z.string().min(1).max(2048),

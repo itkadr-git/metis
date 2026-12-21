@@ -17,8 +17,10 @@ import { ModelSourceFormFields } from "@/features/model-sources/components/model
 import {
   createModelSourceFormSchema,
   cursorModelInputsFromForm,
+  geminiModelInputsFromForm,
   grokModelInputsFromForm,
   initialCursorModelSourceDraft,
+  initialGeminiModelSourceDraft,
   initialGrokModelSourceDraft,
   initialModelSourceDraft,
   modelInputsFromForm,
@@ -27,8 +29,10 @@ import {
 } from "@/features/model-sources/components/model-source-form";
 import {
   CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GEMINI_SUBSCRIPTION_BASE_URL,
   GROK_SUBSCRIPTION_BASE_URL,
   MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   type ModelSourceCreateRequest,
   type ModelSourceKind,
@@ -64,6 +68,7 @@ export function ModelSourceCreateDialog({
   const kind = useWatch({ control: form.control, name: "kind" });
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
   const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
+  const isGemini = kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION;
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, initialModelSourceDraft);
 
   const handleKindChange = (nextKind: ModelSourceKind) => {
@@ -78,7 +83,9 @@ export function ModelSourceCreateDialog({
         ? GROK_SUBSCRIPTION_BASE_URL
         : nextKind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
           ? CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL
-          : "",
+          : nextKind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
+            ? GEMINI_SUBSCRIPTION_BASE_URL
+            : "",
     );
     form.setValue("models", "");
     updateDraft(
@@ -86,7 +93,9 @@ export function ModelSourceCreateDialog({
         ? initialGrokModelSourceDraft
         : nextKind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
           ? initialCursorModelSourceDraft
-          : initialModelSourceDraft,
+          : nextKind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
+            ? initialGeminiModelSourceDraft
+            : initialModelSourceDraft,
     );
   };
 
@@ -94,6 +103,7 @@ export function ModelSourceCreateDialog({
     const kind = values.kind;
     const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
     const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
+    const isGemini = kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION;
     const payload: ModelSourceCreateRequest = {
       kind,
       name: values.name,
@@ -108,12 +118,14 @@ export function ModelSourceCreateDialog({
         ? grokModelInputsFromForm(values, draft)
         : isCursor
           ? cursorModelInputsFromForm(values, draft)
-          : modelInputsFromForm(values, draft),
+          : isGemini
+            ? geminiModelInputsFromForm(values, draft)
+            : modelInputsFromForm(values, draft),
     };
     // Subscription sources store no source API key: sending the field at all
     // would fail the backend contract. An empty OpenAI-compatible key keeps
     // meaning "no key".
-    if (!isGrok && !isCursor) {
+    if (!isGrok && !isCursor && !isGemini) {
       payload.apiKey = values.apiKey.trim() ? values.apiKey.trim() : undefined;
     }
     await onSubmit(payload);
@@ -144,7 +156,9 @@ export function ModelSourceCreateDialog({
                     ? "modelSources.kinds.grokSubscription"
                     : isCursor
                       ? "modelSources.kinds.cursorSubscription"
-                      : "modelSources.kinds.openaiCompatible",
+                      : isGemini
+                        ? "modelSources.kinds.geminiSubscription"
+                        : "modelSources.kinds.openaiCompatible",
                 )}
                 kindEditable
                 onKindChange={handleKindChange}

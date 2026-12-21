@@ -6,12 +6,18 @@ import uuid
 from typing import Final
 from urllib.parse import urlparse
 
+from app.core.clients.gemini_code_assist import GEMINI_CODE_ASSIST_ENDPOINT
 from app.core.clients.grok import GROK_CLI_CHAT_PROXY_BASE_URL
 from app.core.crypto import TokenEncryptor
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+)
 from app.db.models import ModelSource, ModelSourceModel
 from app.modules.model_sources.catalog import (
     CURSOR_MODEL_ID_PREFIX,
+    GEMINI_MODEL_ID_PREFIX,
     GROK_MODEL_ID_PREFIX,
     GROK_UPSTREAM_MODEL_METADATA_KEY,
 )
@@ -31,11 +37,19 @@ MODEL_SOURCE_HEALTH_UNKNOWN = "unknown"
 # never an endpoint or a source API key -- Grok credentials live in
 # ProviderAccount rows, and the relay client owns the URL.
 GROK_SUBSCRIPTION_SOURCE_BASE_URL: Final[str] = GROK_CLI_CHAT_PROXY_BASE_URL
+# The pinned Cloud Code host of the Gemini subscription kind: like Grok, an
+# operator configures the kind, never an endpoint or a source API key --
+# Gemini credentials live in Gemini provider accounts, and the Code Assist
+# transport owns the same host. Unlike the Cursor kind there is no stored
+# base_url override.
+GEMINI_SUBSCRIPTION_SOURCE_BASE_URL: Final[str] = GEMINI_CODE_ASSIST_ENDPOINT
 # ``grok/<slug>`` public ids forbid a second slash and require an
 # alphanumeric slug that neither starts nor ends with a separator.
 _GROK_MODEL_ID_RE = re.compile(r"grok/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 # ``cursor/<slug>`` public ids: the same slug grammar as the Grok kind.
 _CURSOR_MODEL_ID_RE = re.compile(r"cursor/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+# ``gemini/<slug>`` public ids: the same slug grammar as the Cursor kind.
+_GEMINI_MODEL_ID_RE = re.compile(r"gemini/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 # Route-shape capabilities a grok_subscription source must never declare.
 _GROK_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
     "supports_chat_completions",
@@ -47,6 +61,8 @@ _GROK_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
 
 
 _CURSOR_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = _GROK_UNSUPPORTED_CAPABILITY_FIELDS
+
+_GEMINI_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = _GROK_UNSUPPORTED_CAPABILITY_FIELDS
 
 
 def _cursor_subscription_capability_values() -> dict[str, bool]:
@@ -71,6 +87,19 @@ def _grok_subscription_capability_values() -> dict[str, bool]:
     Responses and never the unsupported route shapes.
     """
     values = dict.fromkeys(_GROK_UNSUPPORTED_CAPABILITY_FIELDS, False)
+    values["supports_responses"] = True
+    return values
+
+
+def _gemini_subscription_capability_values() -> dict[str, bool]:
+    """The fixed Responses-only capability set of the ``gemini_subscription`` kind.
+
+    The same shape as the Cursor and Grok kinds: one stored row always
+    supports Responses (streaming and synthesized non-streaming) and never
+    the unsupported route shapes; the create validator rejects explicitly
+    contradictory values instead of coercing them.
+    """
+    values = dict.fromkeys(_GEMINI_UNSUPPORTED_CAPABILITY_FIELDS, False)
     values["supports_responses"] = True
     return values
 
@@ -105,6 +134,8 @@ class ModelSourcesService:
             _validate_grok_subscription_create(payload)
         elif payload.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
             _validate_cursor_subscription_create(payload)
+        elif payload.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+            _validate_gemini_subscription_create(payload)
         elif payload.kind != MODEL_SOURCE_KIND_OPENAI_COMPATIBLE:
             raise ModelSourceValidationError(f"Unsupported model source kind: {payload.kind}")
         model_rows = _model_inputs_to_rows(payload.models, kind=payload.kind)
@@ -112,6 +143,8 @@ class ModelSourcesService:
             capabilities: dict[str, bool] = _grok_subscription_capability_values()
         elif payload.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
             capabilities = _cursor_subscription_capability_values()
+        elif payload.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+            capabilities = _gemini_subscription_capability_values()
         else:
             capabilities = {
                 "supports_chat_completions": payload.supports_chat_completions,
@@ -158,6 +191,8 @@ class ModelSourcesService:
             _validate_grok_subscription_update(payload)
         elif row.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
             _validate_cursor_subscription_update(payload)
+        elif row.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+            _validate_gemini_subscription_update(payload)
         if "name" in fields and payload.name is not None:
             row.name = _normalize_name(payload.name)
         if "base_url" in fields and payload.base_url is not None:
@@ -346,6 +381,86 @@ def _validate_cursor_model_input(model: str, item: ModelSourceModelInput) -> Non
         )
 
 
+def _validate_gemini_subscription_create(payload: ModelSourceCreateRequest) -> None:
+    """Fail-closed create contract for the ``gemini_subscription`` kind.
+
+    The pinned Cloud Code endpoint (the transport owns the host, so the
+    stored ``base_url`` never varies), no source API key (Gemini credentials
+    live in Gemini provider accounts), Responses support is mandatory
+    (streaming and synthesized non-streaming), the unsupported route shapes
+    stay off, and every model row carries its public exact ``gemini/<slug>``
+    id plus the mandatory ``upstream_model`` mapping.
+    """
+    if _normalize_base_url(payload.base_url) != GEMINI_SUBSCRIPTION_SOURCE_BASE_URL:
+        raise ModelSourceValidationError(
+            f"Gemini subscription sources use the pinned endpoint {GEMINI_SUBSCRIPTION_SOURCE_BASE_URL}"
+        )
+    if payload.api_key is not None:
+        raise ModelSourceValidationError(
+            "Gemini subscription sources do not store a source API key: credentials live in provider accounts"
+        )
+    fields = payload.model_fields_set
+    if "supports_responses" in fields and payload.supports_responses is not True:
+        raise ModelSourceValidationError(
+            "Gemini subscription sources serve Responses only: supports_responses must be true"
+        )
+    unsupported = [
+        name for name in _GEMINI_UNSUPPORTED_CAPABILITY_FIELDS if name in fields and getattr(payload, name) is True
+    ]
+    if unsupported:
+        raise ModelSourceValidationError(f"Gemini subscription sources do not support: {', '.join(unsupported)}")
+
+
+def _validate_gemini_subscription_update(payload: ModelSourceUpdateRequest) -> None:
+    """Same fail-closed contract on update, with the endpoint kept pinned.
+
+    Unlike the Cursor kind the stored ``base_url`` may not be overridden:
+    every explicit update must restate the pinned Cloud Code endpoint, and a
+    source API key is rejected whether or not one is stored.
+    """
+    fields = payload.model_fields_set
+    if "base_url" in fields and payload.base_url is not None:
+        if _normalize_base_url(payload.base_url) != GEMINI_SUBSCRIPTION_SOURCE_BASE_URL:
+            raise ModelSourceValidationError(
+                f"Gemini subscription sources use the pinned endpoint {GEMINI_SUBSCRIPTION_SOURCE_BASE_URL}"
+            )
+    if "api_key" in fields:
+        raise ModelSourceValidationError(
+            "Gemini subscription sources do not store a source API key: credentials live in provider accounts"
+        )
+    if "supports_responses" in fields and payload.supports_responses is not True:
+        raise ModelSourceValidationError(
+            "Gemini subscription sources serve Responses only: supports_responses must be true"
+        )
+    unsupported = [
+        name for name in _GEMINI_UNSUPPORTED_CAPABILITY_FIELDS if name in fields and getattr(payload, name) is True
+    ]
+    if unsupported:
+        raise ModelSourceValidationError(f"Gemini subscription sources do not support: {', '.join(unsupported)}")
+
+
+def _validate_gemini_model_input(model: str, item: ModelSourceModelInput) -> None:
+    """Public exact ``gemini/<slug>`` id and a mandatory upstream mapping.
+
+    ``raw_metadata_json`` must carry ``upstream_model`` -- the upstream Cloud
+    Code model id the public id maps to when a request is dispatched. The
+    catalog helper
+    (:func:`app.modules.model_sources.catalog.gemini_source_upstream_model_id`)
+    reads the same key.
+    """
+    if _GEMINI_MODEL_ID_RE.fullmatch(model) is None:
+        raise ModelSourceValidationError(
+            f"Gemini subscription models use the public exact id {GEMINI_MODEL_ID_PREFIX}<slug>, got: {model!r}"
+        )
+    canonical = _validate_raw_metadata_json(item.raw_metadata_json)
+    raw = json.loads(canonical) if canonical is not None else {}
+    upstream = raw.get(GROK_UPSTREAM_MODEL_METADATA_KEY)
+    if not isinstance(upstream, str) or not upstream.strip():
+        raise ModelSourceValidationError(
+            f"Gemini subscription model {model!r} requires a non-empty upstream_model in raw_metadata_json"
+        )
+
+
 def _validate_grok_model_input(model: str, item: ModelSourceModelInput) -> None:
     """Public exact ``grok/<slug>`` id and a mandatory upstream mapping.
 
@@ -403,6 +518,8 @@ def _model_inputs_to_rows(
             _validate_grok_model_input(model, item)
         elif kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
             _validate_cursor_model_input(model, item)
+        elif kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+            _validate_gemini_model_input(model, item)
         rows.append(
             ModelSourceModel(
                 model=model,

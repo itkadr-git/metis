@@ -165,6 +165,7 @@ from app.core.openai.images import (
 )
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
@@ -246,6 +247,8 @@ from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
     cursor_source_models_to_upstream_models,
     cursor_source_upstream_model_id,
+    gemini_source_models_to_upstream_models,
+    gemini_source_upstream_model_id,
     grok_source_upstream_model_id,
     source_model_audio_cost_usd,
     source_model_cost_usd,
@@ -296,6 +299,12 @@ from app.modules.model_sources.forwarding import (
 from app.modules.model_sources.forwarding import (
     stream_responses as stream_source_responses,
 )
+from app.modules.model_sources.gemini_responses import gemini_source_payload_refusal
+from app.modules.model_sources.gemini_serving import (
+    GEMINI_SOURCE_UPSTREAM_TRANSPORT,
+    open_gemini_source_completion,
+    open_gemini_source_stream,
+)
 from app.modules.model_sources.grok_serving import (
     GROK_SOURCE_UPSTREAM_TRANSPORT,
     open_grok_source_stream,
@@ -307,7 +316,9 @@ from app.modules.model_sources.selection import (
     cursor_owned_model_candidates,
     effective_model_for_api_key,
     find_cursor_subscription_claim,
+    find_gemini_subscription_claim,
     find_grok_subscription_claim,
+    gemini_owned_model_candidates,
     grok_owned_model_candidates,
     select_responses_model_source,
 )
@@ -1349,6 +1360,13 @@ async def responses(
     )
     if cursor_surface_denial is not None:
         return cursor_surface_denial
+    gemini_surface_denial = await _gemini_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if gemini_surface_denial is not None:
+        return gemini_surface_denial
     try:
         # Terminal compaction and file pins are structural subscription-only
         # constraints. Previous-response ownership is resolved from continuity
@@ -1447,6 +1465,15 @@ async def responses(
         )
         if cursor_denial is not None:
             return cursor_denial
+        gemini_denial = await _gemini_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=not backend_non_streaming_requested,
+        )
+        if gemini_denial is not None:
+            return gemini_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -1626,6 +1653,13 @@ async def v1_responses(
     )
     if cursor_surface_denial is not None:
         return cursor_surface_denial
+    gemini_surface_denial = await _gemini_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if gemini_surface_denial is not None:
+        return gemini_surface_denial
     try:
         # Share file-pin exclusions with Codex/WebSocket, but do not treat a
         # terminal compaction_trigger as a source-route exclusion: /v1 has no
@@ -1693,6 +1727,15 @@ async def v1_responses(
         )
         if cursor_denial is not None:
             return cursor_denial
+        gemini_denial = await _gemini_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=responses_payload.stream is True,
+        )
+        if gemini_denial is not None:
+            return gemini_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -4315,11 +4358,13 @@ async def _list_enabled_source_catalog_models(
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     if assigned_source_ids is not None:
         sources = [source for source in sources if source.id in assigned_source_ids]
-    # The Cursor subscription kind joins the operator-visible catalog beside
-    # the OpenAI-compatible kind; the Grok kind stays out by design (its
-    # public ids are requested directly, and adding it here would change the
-    # Grok surface).
-    return source_models_to_upstream_models(sources) + cursor_source_models_to_upstream_models(sources)
+    # Subscription source kinds join the operator-visible catalog beside the
+    # OpenAI-compatible kind; Grok keeps its existing catalog behavior.
+    return (
+        source_models_to_upstream_models(sources)
+        + cursor_source_models_to_upstream_models(sources)
+        + gemini_source_models_to_upstream_models(sources)
+    )
 
 
 def _strip_null_model_metadata_fields(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -5360,6 +5405,8 @@ def _source_kind_label(source: ModelSource) -> str:
         return "a Grok subscription model source"
     if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
         return "a Cursor subscription model source"
+    if source.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+        return "a Gemini subscription model source"
     return "an OpenAI-compatible model source"
 
 
@@ -5637,6 +5684,112 @@ async def _cursor_owned_model_source_denial(
     error = openai_error(
         "model_not_found",
         f"The model '{candidates[0]}' is not served by any configured Cursor subscription model source.",
+        error_type="invalid_request_error",
+    )
+    return _logged_error_json_response(request, 404, error)
+
+
+def _disabled_gemini_source_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "model_source_disabled",
+        f"The model '{model}' is served by a Gemini subscription model source that is disabled. Enable the "
+        "source and its model in codex-lb, or request a different model.",
+        error_type="upstream_error",
+    )
+
+
+def _gemini_continuity_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _GROK_CONTINUITY_UNSAFE_CODE,
+        f"The Gemini subscription model '{model}' is served statelessly: previous responses, uploaded file "
+        "references, remote conversations and subscription continuity anchors are not supported. Send the full "
+        "supported input history in this request.",
+        error_type="invalid_request_error",
+    )
+
+
+async def _gemini_subscription_surface_denial(
+    request: Request,
+    payload: ResponsesRequest,
+    *,
+    raw_model: str | None,
+) -> JSONResponse | None:
+    candidates = gemini_owned_model_candidates(payload.model, raw_model=raw_model)
+    if not candidates:
+        return None
+    named_model = candidates[0]
+    try:
+        compaction_pinned = strip_terminal_compaction_trigger_input(payload, strip_trigger=False) is not None
+    except ClientPayloadError:
+        return None
+    if compaction_pinned:
+        error = openai_error(
+            "compaction_unsupported",
+            f"The '{named_model}' model is served by a Gemini subscription model source, which does not support "
+            "remote compaction. Compact locally or select a subscription model.",
+            error_type="invalid_request_error",
+        )
+        return _logged_error_json_response(request, 400, error)
+    if (
+        payload.previous_response_id is not None
+        or extract_input_file_ids(payload.input)
+        or payload.conversation is not None
+    ):
+        return _logged_error_json_response(request, 400, _gemini_continuity_unsupported_error(named_model))
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None and not proxy_affinity_module._is_synthesized_turn_state(turn_state):
+        return _logged_error_json_response(request, 400, _gemini_continuity_unsupported_error(named_model))
+    refusal = gemini_source_payload_refusal(payload.model_dump_for_forwarding())
+    if refusal is not None:
+        error_payload = refusal.payload.get("error")
+        assert isinstance(error_payload, dict)
+        error = openai_error(
+            str(error_payload.get("code") or "model_source_invalid_request"),
+            str(error_payload.get("message") or "The request is not supported by the Gemini subscription source"),
+            error_type=str(error_payload.get("type") or "invalid_request_error"),
+        )
+        return _logged_error_json_response(request, refusal.status_code, error)
+    return None
+
+
+async def _gemini_owned_model_source_denial(
+    request: Request,
+    model: str,
+    api_key: ApiKeyData | None,
+    *,
+    raw_model: str | None = None,
+    require_streaming: bool = True,
+) -> JSONResponse | None:
+    candidates = gemini_owned_model_candidates(model, raw_model=raw_model)
+    if not candidates:
+        return None
+    assigned_source_ids = allowed_source_ids_for_api_key(api_key)
+    for candidate in candidates:
+        claim = await find_gemini_subscription_claim(candidate)
+        if claim is None:
+            continue
+        if assigned_source_ids is not None and claim.id not in assigned_source_ids:
+            error = openai_error(
+                _GROK_NOT_ASSIGNED_CODE,
+                f"This API key is not assigned to the model source serving '{candidate}'.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 403, error)
+        model_row = next((entry for entry in claim.models if entry.model == candidate), None)
+        if not claim.is_enabled or model_row is None or not model_row.is_enabled:
+            return _logged_error_json_response(request, 503, _disabled_gemini_source_error(candidate))
+        if require_streaming and not model_row.supports_streaming:
+            error = openai_error(
+                _GROK_STREAMING_DISABLED_CODE,
+                f"The model '{candidate}' is served by a Gemini subscription model source that does not allow "
+                "streaming. Enable streaming for the model in codex-lb, or request a different model.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        return _logged_error_json_response(request, 503, _disabled_gemini_source_error(candidate))
+    error = openai_error(
+        "model_not_found",
+        f"The model '{candidates[0]}' is not served by any configured Gemini subscription model source.",
         error_type="invalid_request_error",
     )
     return _logged_error_json_response(request, 404, error)
@@ -6032,6 +6185,8 @@ async def _source_responses_response(
                 if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
                 else CURSOR_SOURCE_UPSTREAM_TRANSPORT
                 if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                else GEMINI_SOURCE_UPSTREAM_TRANSPORT
+                if source.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
                 else "openai_compatible_http"
             ),
         )
@@ -6102,6 +6257,10 @@ async def _source_responses_response(
             result = await open_with_disconnect_watch(
                 request, owner, _open_cursor_owned_source_completion(owner, source_payload)
             )
+        elif source.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+            result = await open_with_disconnect_watch(
+                request, owner, _open_gemini_owned_source_completion(owner, source_payload)
+            )
         else:
             result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
         return await _finish_non_stream_source_dispatch(request, owner, result, rate_limit_headers=rate_limit_headers)
@@ -6141,6 +6300,8 @@ async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[
         stream = await _open_grok_owned_source_stream(owner, source_payload)
     elif owner.source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
         stream = await _open_cursor_owned_source_stream(owner, source_payload)
+    elif owner.source.kind == MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION:
+        stream = await _open_gemini_owned_source_stream(owner, source_payload)
     else:
         stream = await stream_source_responses(
             owner.source,
@@ -6203,6 +6364,52 @@ async def _open_cursor_owned_source_completion(
     """
     wire_payload = _cursor_owned_wire_payload(owner, source_payload)
     return await open_cursor_source_completion(wire_payload, scheduler=owner.scheduler, clock=owner.clock)
+
+
+def _gemini_owned_wire_payload(owner: SourceDispatch, source_payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    upstream_model = gemini_source_upstream_model_id(owner.source, owner.model)
+    if upstream_model is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": (
+                        f"The Gemini subscription model '{owner.model}' lost its upstream model mapping; "
+                        "set upstream_model on the source model in codex-lb"
+                    ),
+                    "type": "upstream_error",
+                    "code": "invalid_upstream_response",
+                }
+            },
+        )
+    wire_payload = dict(source_payload)
+    wire_payload["model"] = upstream_model
+    wire_payload["public_model"] = owner.model
+    # The pinned source stores the host; the transport owns the /v1internal base path.
+    wire_payload.pop("base_url", None)
+    return wire_payload
+
+
+async def _open_gemini_owned_source_stream(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesStream:
+    return await open_gemini_source_stream(
+        _gemini_owned_wire_payload(owner, source_payload),
+        scheduler=owner.scheduler,
+        clock=owner.clock,
+    )
+
+
+async def _open_gemini_owned_source_completion(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesCompletion:
+    return await open_gemini_source_completion(
+        _gemini_owned_wire_payload(owner, source_payload),
+        scheduler=owner.scheduler,
+        clock=owner.clock,
+    )
 
 
 async def _open_grok_owned_source_stream(
@@ -8140,6 +8347,17 @@ async def _compact_responses(
         # A live Cursor source claims the model, but compact is an unsupported
         # surface for the kind for the same reason.
         return _logged_error_json_response(request, 400, _cursor_compaction_unsupported_error(payload.model))
+    gemini_denial = await _gemini_owned_model_source_denial(request, payload.model, api_key, raw_model=raw_source_model)
+    if gemini_denial is not None:
+        return gemini_denial
+    if gemini_owned_model_candidates(payload.model, raw_model=raw_source_model):
+        error = openai_error(
+            "compaction_unsupported",
+            f"The '{payload.model}' model is served by a Gemini subscription model source, which does not support "
+            "remote compaction. Compact locally or select a subscription model.",
+            error_type="invalid_request_error",
+        )
+        return _logged_error_json_response(request, 400, error)
     apply_enforced_service_tier_model_fallback(
         payload,
         service_tier_was_enforced=enforcement.service_tier_was_enforced,

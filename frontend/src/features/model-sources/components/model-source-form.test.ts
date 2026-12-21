@@ -7,23 +7,32 @@ import {
   cursorModelInputsFromForm,
   draftFromSource,
   formatCursorModelMappings,
+  formatGeminiModelMappings,
   formatGrokModelMappings,
+  geminiModelInputsFromForm,
   grokModelInputsFromForm,
   grokUpstreamModelFromMetadata,
   hasNoDuplicateCursorPublicIds,
+  hasNoDuplicateGeminiPublicIds,
   hasNoDuplicateGrokPublicIds,
   initialCursorModelSourceDraft,
+  initialGeminiModelSourceDraft,
   initialGrokModelSourceDraft,
   isValidCursorModelMappings,
+  isValidGeminiModelMappings,
   isValidGrokModelMappings,
   mergeGrokUpstreamMetadata,
   mergeReasoningMetadata,
   parseCursorModelMappings,
+  parseGeminiModelMappings,
   parseGrokModelMappings,
   parseReasoningEffortsInput,
   withGrokUpstreamMetadata,
 } from "./model-source-form";
-import { CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL } from "@/features/model-sources/schemas";
+import {
+  CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GEMINI_SUBSCRIPTION_BASE_URL,
+} from "@/features/model-sources/schemas";
 
 function createGrokSource(overrides: Partial<ModelSource> = {}): ModelSource {
   return {
@@ -290,6 +299,40 @@ describe("cursor model mappings and inputs", () => {
     const grokInputs = grokModelInputsFromForm({ models: "grok/a=up-1" }, initialGrokModelSourceDraft);
     const grokOverlaid = withGrokUpstreamMetadata(grokInputs, [{ publicId: "grok/a", upstreamModel: "up-9" }]);
     expect(grokOverlaid[0].supportsStreaming).toBe(true);
+  });
+});
+
+describe("gemini model mappings and inputs", () => {
+  it("validates gemini mappings and rejects foreign prefixes and duplicates", () => {
+    expect(parseGeminiModelMappings("gemini/flash-latest=gemini-2.5-flash")).toEqual([
+      { publicId: "gemini/flash-latest", upstreamModel: "gemini-2.5-flash" },
+    ]);
+    expect(parseGeminiModelMappings("cursor/a=upstream")).toEqual([]);
+    expect(isValidGeminiModelMappings("gemini/a=one\ngemini/b=two")).toBe(true);
+    expect(isValidGeminiModelMappings("gemini/a=one\nbroken")).toBe(false);
+    expect(hasNoDuplicateGeminiPublicIds("gemini/a=one\ngemini/a=two")).toBe(false);
+  });
+
+  it("builds and round-trips rows while keeping streaming editable", () => {
+    const draft = { ...initialGeminiModelSourceDraft, supportsStreaming: false };
+    const inputs = geminiModelInputsFromForm({ models: "gemini/flash-latest=gemini-2.5-flash" }, draft);
+    expect(inputs[0]).toMatchObject({
+      model: "gemini/flash-latest",
+      supportsStreaming: false,
+      rawMetadataJson: '{"upstream_model":"gemini-2.5-flash"}',
+    });
+    const source = createGrokSource({
+      kind: "gemini_subscription",
+      baseUrl: GEMINI_SUBSCRIPTION_BASE_URL,
+      supportsChatCompletions: true,
+      models: [{ ...createGrokSource().models[0], ...inputs[0], id: 1 }],
+    });
+    expect(formatGeminiModelMappings(source)).toBe("gemini/flash-latest=gemini-2.5-flash");
+    expect(draftFromSource(source)).toMatchObject({
+      supportsChatCompletions: false,
+      supportsResponses: true,
+      supportsStreaming: false,
+    });
   });
 });
 

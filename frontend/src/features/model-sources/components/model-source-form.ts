@@ -3,10 +3,13 @@ import type { TFunction } from "i18next";
 
 import {
   CURSOR_MODEL_ID_PREFIX,
+  GEMINI_MODEL_ID_PREFIX,
+  GEMINI_SUBSCRIPTION_BASE_URL,
   GROK_MODEL_ID_PREFIX,
   GROK_SUBSCRIPTION_BASE_URL,
   GROK_UPSTREAM_MODEL_METADATA_KEY,
   MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   ModelSourceKindSchema,
@@ -26,8 +29,23 @@ export function createModelSourceFormSchema(
 ) {
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
   const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
-  const isSubscription = isGrok || isCursor;
-  const mappingPrefix = isCursor ? CURSOR_MODEL_ID_PREFIX : GROK_MODEL_ID_PREFIX;
+  const isGemini = kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION;
+  const isSubscription = isGrok || isCursor || isGemini;
+  const mappingPrefix = isCursor
+    ? CURSOR_MODEL_ID_PREFIX
+    : isGemini
+      ? GEMINI_MODEL_ID_PREFIX
+      : GROK_MODEL_ID_PREFIX;
+  const mappingInvalidMessage = isCursor
+    ? t("modelSources.validation.cursorMappingInvalid")
+    : isGemini
+      ? t("modelSources.validation.geminiMappingInvalid")
+      : t("modelSources.validation.grokMappingInvalid");
+  const duplicateMessage = isCursor
+    ? t("modelSources.validation.cursorDuplicate")
+    : isGemini
+      ? t("modelSources.validation.geminiDuplicate")
+      : t("modelSources.validation.grokDuplicate");
   return z.object({
     kind: ModelSourceKindSchema,
     name: z.string().min(1, t("modelSources.validation.nameRequired")),
@@ -36,24 +54,19 @@ export function createModelSourceFormSchema(
           (value) => value === GROK_SUBSCRIPTION_BASE_URL,
           t("modelSources.validation.grokBaseUrlFixed"),
         )
-      : z.string().min(1, t("modelSources.validation.baseUrlRequired")),
+      : isGemini
+        ? z.string().refine(
+            (value) => value === GEMINI_SUBSCRIPTION_BASE_URL,
+            t("modelSources.validation.geminiBaseUrlFixed"),
+          )
+        : z.string().min(1, t("modelSources.validation.baseUrlRequired")),
     apiKey: z.string(),
     models: isSubscription
       ? z
           .string()
           .min(1, t("modelSources.validation.modelsRequired"))
-          .refine(
-            (value) => isValidSubscriptionModelMappings(value, mappingPrefix),
-            isCursor
-              ? t("modelSources.validation.cursorMappingInvalid")
-              : t("modelSources.validation.grokMappingInvalid"),
-          )
-          .refine(
-            (value) => hasNoDuplicateSubscriptionPublicIds(value, mappingPrefix),
-            isCursor
-              ? t("modelSources.validation.cursorDuplicate")
-              : t("modelSources.validation.grokDuplicate"),
-          )
+          .refine((value) => isValidSubscriptionModelMappings(value, mappingPrefix), mappingInvalidMessage)
+          .refine((value) => hasNoDuplicateSubscriptionPublicIds(value, mappingPrefix), duplicateMessage)
       : z.string().min(1, t("modelSources.validation.modelsRequired")),
   });
 }
@@ -127,6 +140,10 @@ export const initialCursorModelSourceDraft: ModelSourceDraft = {
   supportsEmbeddings: false,
   supportsDecisions: false,
   supportsSystemone: false,
+};
+
+export const initialGeminiModelSourceDraft: ModelSourceDraft = {
+  ...initialCursorModelSourceDraft,
 };
 
 export function modelSourceDraftReducer(
@@ -296,6 +313,18 @@ export function isValidCursorModelMappings(value: string): boolean {
 
 export function hasNoDuplicateCursorPublicIds(value: string): boolean {
   return hasNoDuplicateSubscriptionPublicIds(value, CURSOR_MODEL_ID_PREFIX);
+}
+
+export function parseGeminiModelMappings(value: string): GrokModelMapping[] {
+  return parseSubscriptionModelMappings(value, GEMINI_MODEL_ID_PREFIX);
+}
+
+export function isValidGeminiModelMappings(value: string): boolean {
+  return isValidSubscriptionModelMappings(value, GEMINI_MODEL_ID_PREFIX);
+}
+
+export function hasNoDuplicateGeminiPublicIds(value: string): boolean {
+  return hasNoDuplicateSubscriptionPublicIds(value, GEMINI_MODEL_ID_PREFIX);
 }
 
 export function grokUpstreamModelFromMetadata(
@@ -469,6 +498,22 @@ export function cursorModelInputsFromForm(
   );
 }
 
+export function geminiModelInputsFromForm(
+  values: Pick<ModelSourceFormValues, "models">,
+  draft: ModelSourceDraft,
+  existingRawMetadata: Record<string, string | null> = {},
+  existingEnabledByModel: Record<string, boolean> = {},
+): ModelSourceModelInput[] {
+  return subscriptionModelInputsFromForm(
+    values,
+    draft,
+    GEMINI_MODEL_ID_PREFIX,
+    draft.supportsStreaming,
+    existingRawMetadata,
+    existingEnabledByModel,
+  );
+}
+
 function numberToInput(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value);
 }
@@ -563,15 +608,22 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
       supportsStreaming: initialGrokModelSourceDraft.supportsStreaming,
     };
   }
-  if (source.kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION) {
+  if (
+    source.kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION ||
+    source.kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
+  ) {
+    const initialDraft =
+      source.kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
+        ? initialGeminiModelSourceDraft
+        : initialCursorModelSourceDraft;
     return {
       ...draft,
-      supportsChatCompletions: initialCursorModelSourceDraft.supportsChatCompletions,
-      supportsResponses: initialCursorModelSourceDraft.supportsResponses,
-      supportsAudioTranscriptions: initialCursorModelSourceDraft.supportsAudioTranscriptions,
-      supportsEmbeddings: initialCursorModelSourceDraft.supportsEmbeddings,
-      supportsDecisions: initialCursorModelSourceDraft.supportsDecisions,
-      supportsSystemone: initialCursorModelSourceDraft.supportsSystemone,
+      supportsChatCompletions: initialDraft.supportsChatCompletions,
+      supportsResponses: initialDraft.supportsResponses,
+      supportsAudioTranscriptions: initialDraft.supportsAudioTranscriptions,
+      supportsEmbeddings: initialDraft.supportsEmbeddings,
+      supportsDecisions: initialDraft.supportsDecisions,
+      supportsSystemone: initialDraft.supportsSystemone,
     };
   }
   return draft;
@@ -596,6 +648,10 @@ export function formatGrokModelMappings(source: ModelSource): string {
 
 export function formatCursorModelMappings(source: ModelSource): string {
   return formatSubscriptionModelMappings(source, CURSOR_MODEL_ID_PREFIX);
+}
+
+export function formatGeminiModelMappings(source: ModelSource): string {
+  return formatSubscriptionModelMappings(source, GEMINI_MODEL_ID_PREFIX);
 }
 
 export function rawMetadataByModel(source: ModelSource): Record<string, string | null> {

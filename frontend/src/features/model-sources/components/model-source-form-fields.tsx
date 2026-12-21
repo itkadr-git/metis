@@ -7,7 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL,
+  GEMINI_SUBSCRIPTION_BASE_URL,
   MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   type ModelSourceKind,
@@ -67,6 +69,7 @@ const CURSOR_LOCKED_CAPABILITIES: Partial<Record<keyof ModelSourceDraft, boolean
   supportsDecisions: false,
   supportsSystemone: false,
 };
+const GEMINI_LOCKED_CAPABILITIES = CURSOR_LOCKED_CAPABILITIES;
 
 const DEFAULT_REASONING_EFFORTS = ["low", "medium", "high"];
 
@@ -122,7 +125,8 @@ export function ModelSourceFormFields({
   const { t } = useTranslation();
   const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
   const isCursor = kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION;
-  const isSubscription = isGrok || isCursor;
+  const isGemini = kind === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION;
+  const isSubscription = isGrok || isCursor || isGemini;
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -137,7 +141,8 @@ export function ModelSourceFormFields({
                 if (
                   value === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE ||
                   value === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ||
-                  value === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                  value === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION ||
+                  value === MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION
                 ) {
                   onKindChange(value);
                 }
@@ -155,6 +160,9 @@ export function ModelSourceFormFields({
                 </SelectItem>
                 <SelectItem value={MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION}>
                   {t("modelSources.kinds.cursorSubscription")}
+                </SelectItem>
+                <SelectItem value={MODEL_SOURCE_KIND_GEMINI_SUBSCRIPTION}>
+                  {t("modelSources.kinds.geminiSubscription")}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -195,18 +203,34 @@ export function ModelSourceFormFields({
             <FormControl>
               <Input
                 {...field}
-                placeholder={isCursor ? CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL : "https://api.example.com/v1"}
+                placeholder={
+                  isCursor
+                    ? CURSOR_SUBSCRIPTION_DEFAULT_BASE_URL
+                    : isGemini
+                      ? GEMINI_SUBSCRIPTION_BASE_URL
+                      : "https://api.example.com/v1"
+                }
                 autoComplete="off"
-                readOnly={isGrok}
-                {...(isGrok ? { "aria-readonly": true } : {})}
-                className={isGrok ? "text-muted-foreground" : undefined}
-                data-testid={isGrok ? "grok-base-url-input" : isCursor ? "cursor-base-url-input" : undefined}
+                readOnly={isGrok || isGemini}
+                {...(isGrok || isGemini ? { "aria-readonly": true } : {})}
+                className={isGrok || isGemini ? "text-muted-foreground" : undefined}
+                data-testid={
+                  isGrok
+                    ? "grok-base-url-input"
+                    : isCursor
+                      ? "cursor-base-url-input"
+                      : isGemini
+                        ? "gemini-base-url-input"
+                        : undefined
+                }
               />
             </FormControl>
             {isGrok ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokBaseUrlHint")}</p>
             ) : isCursor ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.cursorBaseUrlHint")}</p>
+            ) : isGemini ? (
+              <p className="text-xs text-muted-foreground">{t("modelSources.fields.geminiBaseUrlHint")}</p>
             ) : null}
             <FormMessage />
           </FormItem>
@@ -216,9 +240,17 @@ export function ModelSourceFormFields({
       {isSubscription ? (
         <p
           className="text-xs text-muted-foreground"
-          data-testid={isCursor ? "cursor-no-api-key-note" : "grok-no-api-key-note"}
+          data-testid={
+            isCursor ? "cursor-no-api-key-note" : isGemini ? "gemini-no-api-key-note" : "grok-no-api-key-note"
+          }
         >
-          {t(isCursor ? "modelSources.fields.cursorNoApiKey" : "modelSources.fields.grokNoApiKey")}
+          {t(
+            isCursor
+              ? "modelSources.fields.cursorNoApiKey"
+              : isGemini
+                ? "modelSources.fields.geminiNoApiKey"
+                : "modelSources.fields.grokNoApiKey",
+          )}
         </p>
       ) : (
         <FormField
@@ -250,9 +282,19 @@ export function ModelSourceFormFields({
                   onChange={field.onChange}
                   onBlur={field.onBlur}
                   placeholder={
-                    isCursor ? "cursor/composer-fast-1=composer-fast-1" : "grok/beta-coder=grok-code-fast-1"
+                    isCursor
+                      ? "cursor/composer-fast-1=composer-fast-1"
+                      : isGemini
+                        ? "gemini/flash-latest=gemini-2.5-flash"
+                        : "grok/beta-coder=grok-code-fast-1"
                   }
-                  testId={isCursor ? "cursor-model-mappings-input" : "grok-model-mappings-input"}
+                  testId={
+                    isCursor
+                      ? "cursor-model-mappings-input"
+                      : isGemini
+                        ? "gemini-model-mappings-input"
+                        : "grok-model-mappings-input"
+                  }
                 />
               ) : (
                 <Input {...field} placeholder="deepseek-v4-flash, local-coder" autoComplete="off" />
@@ -262,6 +304,8 @@ export function ModelSourceFormFields({
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokModelsDescription")}</p>
             ) : isCursor ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.cursorModelsDescription")}</p>
+            ) : isGemini ? (
+              <p className="text-xs text-muted-foreground">{t("modelSources.fields.geminiModelsDescription")}</p>
             ) : null}
             <FormMessage />
           </FormItem>
@@ -349,7 +393,9 @@ export function ModelSourceFormFields({
             ? GROK_LOCKED_CAPABILITIES[key]
             : isCursor
               ? CURSOR_LOCKED_CAPABILITIES[key]
-              : undefined;
+              : isGemini
+                ? GEMINI_LOCKED_CAPABILITIES[key]
+                : undefined;
           return (
             <label key={key} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox

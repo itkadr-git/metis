@@ -17,7 +17,7 @@ from app.core.openai.model_registry import get_model_registry
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.catalog import CURSOR_MODEL_ID_PREFIX, GROK_MODEL_ID_PREFIX
+from app.modules.model_sources.catalog import CURSOR_MODEL_ID_PREFIX, GEMINI_MODEL_ID_PREFIX, GROK_MODEL_ID_PREFIX
 from app.modules.model_sources.repository import ModelSourcesRepository
 
 logger = logging.getLogger(__name__)
@@ -95,6 +95,40 @@ async def find_grok_subscription_claim(model: str) -> ModelSource | None:
 async def grok_model_is_claimed(model: str) -> bool:
     """True when any ``grok_subscription`` source (enabled or not) declares ``model``."""
     return await find_grok_subscription_claim(model) is not None
+
+
+def gemini_owned_model_candidates(model: str | None, *, raw_model: str | None = None) -> list[str]:
+    """Request candidates that carry the reserved public ``gemini/<slug>`` id space.
+
+    The Gemini counterpart of :func:`cursor_owned_model_candidates`:
+    ``gemini_subscription`` model rows store the public exact id
+    ``gemini/<slug>``, so a candidate carrying that prefix is Gemini-owned by
+    construction -- it can only ever be served by a Gemini subscription
+    source, never by a subscription account or another provider's pool. Both
+    the HTTP handlers and the WebSocket ownership lookup call this before
+    spending any database query.
+    """
+    candidates = [candidate for candidate in (raw_model, model) if candidate]
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(GEMINI_MODEL_ID_PREFIX)))
+
+
+async def find_gemini_subscription_claim(model: str) -> ModelSource | None:
+    """The Gemini subscription source claiming ``model``, whatever its state.
+
+    Thin async wrapper over the repository's ownership probe, matching the
+    Cursor and Grok helpers so callers do not each open a session; the
+    returned row carries its models, and the session boundary detaches it so
+    the caller can read attributes afterwards.
+    """
+    async with get_background_session() as session:
+        claim = await ModelSourcesRepository(session).find_gemini_subscription_claim_for_model(model)
+        detach_session_objects(session)
+        return claim
+
+
+async def gemini_model_is_claimed(model: str) -> bool:
+    """True when any ``gemini_subscription`` source (enabled or not) declares ``model``."""
+    return await find_gemini_subscription_claim(model) is not None
 
 
 async def select_responses_model_source(
@@ -183,12 +217,13 @@ async def resolve_responses_model_source_ownership(
     enforced model that resolves to a source must not slip through to
     subscription-account selection.
 
-    A candidate in the reserved ``grok/<slug>`` id space is Grok-owned even
-    when no selection rule matches it: the third probe asks whether any
-    ``grok_subscription`` source declares the model, ignoring enablement and
-    API-key assignment, so an unknown, disabled or unassigned Grok-owned model
-    bounces to the HTTP transport (which owns the specific refusal) instead of
-    being dispatched to a subscription account that rejects the id outright.
+    A candidate in the reserved ``grok/<slug>``, ``cursor/<slug>`` or
+    ``gemini/<slug>`` id spaces is owned by that subscription kind even when
+    no selection rule matches it: the third probe asks whether any source of
+    the owning kind declares the model, ignoring enablement and API-key
+    assignment, so an unknown, disabled or unassigned owned model bounces to
+    the HTTP transport (which owns the specific refusal) instead of being
+    dispatched to a subscription account that rejects the id outright.
 
     ``raw_model`` is the client's requested model captured before request
     preparation normalized aliases (``gpt-5-high`` -> ``gpt-5``), mirroring the
@@ -230,14 +265,17 @@ async def resolve_responses_model_source_ownership(
                 is not None
             )
         if not is_source_owned:
-            # A Grok- or Cursor-owned model -- any candidate in the reserved
-            # ``grok/<slug>`` or ``cursor/<slug>`` id spaces, whether or not a
-            # source currently declares it -- is never subscription-servable:
-            # the WebSocket transport cannot forward it and a subscription
-            # account rejects the id outright. It bounces to the HTTP
-            # transport, where the specific denial answers.
+            # A Grok-, Cursor- or Gemini-owned model -- any candidate in the
+            # reserved ``grok/<slug>``, ``cursor/<slug>`` or ``gemini/<slug>``
+            # id spaces, whether or not a source currently declares it -- is
+            # never subscription-servable: the WebSocket transport cannot
+            # forward it and a subscription account rejects the id outright.
+            # It bounces to the HTTP transport, where the specific denial
+            # answers.
             is_source_owned = bool(
-                grok_owned_model_candidates(model, raw_model=raw) or cursor_owned_model_candidates(model, raw_model=raw)
+                grok_owned_model_candidates(model, raw_model=raw)
+                or cursor_owned_model_candidates(model, raw_model=raw)
+                or gemini_owned_model_candidates(model, raw_model=raw)
             )
     except Exception:
         logger.warning(
