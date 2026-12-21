@@ -48,6 +48,13 @@ view.
 - **WHEN** the attempt state is read during the sign-in
 - **THEN** it carries the GitHub device verification URL and the user code
 
+#### Scenario: Browser chrome does not capture credential typing
+
+- **GIVEN** Chromium's address bar has operating-system focus
+- **WHEN** the driver fills a GitHub form field
+- **THEN** the browser agent scrolls the field into view and clicks it through
+  CDP before sending keyboard input
+
 ### Requirement: Wrong GitHub credentials stop the attempt without lockout retries
 
 A rendered wrong-password (or rejected identifier) error SHALL fail the

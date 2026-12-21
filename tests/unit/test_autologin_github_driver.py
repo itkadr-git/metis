@@ -211,10 +211,15 @@ async def test_driver_signs_in_enters_the_device_code_and_stops_for_the_owned_fl
     assert PASSWORD not in state_json and SECRET not in state_json
 
 
-async def test_wrong_password_is_terminal_without_repeated_lockout_attempts(tmp_path) -> None:
+@pytest.mark.parametrize("password_filled", [True, False])
+async def test_wrong_password_is_terminal_without_repeated_lockout_attempts(tmp_path, password_filled: bool) -> None:
     store, n, attempt_id = _store(tmp_path)
     clock, sleep = _clock()
-    browser = FakeBrowser(store, n, [BLANK, CREDENTIALS_EMPTY, CREDENTIALS_EMAIL_FILLED, CREDENTIALS_BAD_PASSWORD])
+    error_page = replace(
+        CREDENTIALS_BAD_PASSWORD,
+        inputs=(replace(IDENTIFIER_INPUT, filled=True), replace(PASSWORD_INPUT, filled=password_filled)),
+    )
+    browser = FakeBrowser(store, n, [BLANK, CREDENTIALS_EMPTY, CREDENTIALS_EMAIL_FILLED, error_page])
     driver = GitHubSignInDriver(
         store, n, attempt_id, browser, USER_CODE, clock=clock, wall_clock=lambda: 1000.0, sleep=sleep
     )

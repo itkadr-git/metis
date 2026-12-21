@@ -268,6 +268,8 @@ class GitHubFlow:
                 return wait(1.5)
             return {"do": "help", "why": "page_stuck"}
         self.loading_since = None
+        if kind in ("credentials", "password") and "bad_password" in errs:
+            return fail("bad_password", FAIL_MSG["bad_password"])
         if kind == "unknown":
             if self.unknown_since is None:
                 self.unknown_since = now

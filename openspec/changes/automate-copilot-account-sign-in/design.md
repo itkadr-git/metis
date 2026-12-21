@@ -61,6 +61,10 @@ with a provider-local adapter and adds a GitHub-specific browser driver.
   default. The launcher also passes the same set as ``RB_ALLOWED_HOSTS`` to
   the login-browser container, so a Copilot attempt can open
   ``https://github.com/login/device`` without loosening the ChatGPT allowlist.
+- **Field focus includes a real pointer click.** The login-browser agent
+  scrolls the selected input into view, measures it, and clicks its center
+  through CDP before xdotool typing. DOM focus alone is insufficient when
+  Chromium's address bar owns operating-system focus.
 - **Existing import surface selects the provider.** The batch-import request
   and UI default to ``openai`` and also accept ``github_copilot``. Before any
   record is mutated, the importer rejects an email already owned by another
