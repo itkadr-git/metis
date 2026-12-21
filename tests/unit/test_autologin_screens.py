@@ -122,6 +122,24 @@ def test_non_success_device_callback_does_not_complete() -> None:
     assert s.classify(page) != "device_done"
 
 
+def test_deleted_or_deactivated_account_is_terminal() -> None:
+    page = PageSnapshot(
+        url=f"{AUTH}/mfa-challenge/fixture",
+        title="Authentication Error - OpenAI",
+        text="You do not have an account because it has been deleted or deactivated.",
+        ready="complete",
+        inputs=(InputSnapshot(type="textarea", filled=True),),
+    )
+    flow = Flow()
+    flow.gotos = 1
+
+    action = flow.decide(page, 0)
+
+    assert action["do"] == "fail"
+    assert action["code"] == "account_blocked"
+    assert "account_blocked" in s.PERMANENT
+
+
 def test_wrong_password_is_not_retried() -> None:
     flow = Flow()
     flow.decide(PASSWORD, 0)

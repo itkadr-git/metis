@@ -228,6 +228,7 @@ FATAL_TEXT = {
         "has been deactivated",
         "account is suspended",
         "account has been disabled",
+        "deleted or deactivated",
         "аккаунт заблокирован",
         "аккаунт деактивирован",
     ),
