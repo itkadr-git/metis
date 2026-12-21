@@ -116,6 +116,11 @@ CURSOR_AGENT_CAPABILITY_ERROR_CODE: Final[str] = "capability_unavailable"
 CURSOR_AGENT_UNSUPPORTED_EXEC_CODE: Final[str] = "unsupported_exec"
 CURSOR_AGENT_IDLE_TIMEOUT_CODE: Final[str] = "idle_timeout"
 CURSOR_AGENT_STREAM_LIMIT_CODE: Final[str] = "stream_limit_exceeded"
+# The HTTP body ended without a Connect end-stream trailer: distinct from
+# ``transport_error`` so consumers can tell a truncated stream from a
+# connection that never produced one (the serving adapter mirrors the Grok
+# relay's clean-end-after-start truncation behavior on this code).
+CURSOR_AGENT_STREAM_TRUNCATED_CODE: Final[str] = "stream_truncated"
 
 CURSOR_AGENT_TRANSPORT_ERROR_MESSAGE: Final[str] = (
     "Could not reach the Cursor Agent v1 stream; check network/proxy egress"
@@ -692,9 +697,9 @@ async def stream_agent_run(
             try:
                 chunk = await asyncio.wait_for(chunks.__anext__(), timeout=idle_timeout_seconds)
             except StopAsyncIteration:
-                _log_failure(CURSOR_AGENT_TRANSPORT_ERROR_CODE)
+                _log_failure(CURSOR_AGENT_STREAM_TRUNCATED_CODE)
                 raise CursorAgentError(
-                    CURSOR_AGENT_TRANSPORT_ERROR_CODE, CURSOR_AGENT_TRUNCATED_STREAM_MESSAGE
+                    CURSOR_AGENT_STREAM_TRUNCATED_CODE, CURSOR_AGENT_TRUNCATED_STREAM_MESSAGE
                 ) from None
             except TimeoutError as exc:
                 _log_failure(CURSOR_AGENT_IDLE_TIMEOUT_CODE)

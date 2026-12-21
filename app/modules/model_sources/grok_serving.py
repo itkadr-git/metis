@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack
 from typing import Final
 
@@ -199,6 +199,7 @@ async def _health_body(
     state: dict[str, bool],
     *,
     scheduler: Scheduler,
+    verdict_from_error_code: Callable[[str | None], str | ServingFailureKind] | None = None,
 ) -> AsyncIterator[bytes]:
     """Relay the adapted stream's frames, settling the lease exactly once.
 
@@ -207,8 +208,11 @@ async def _health_body(
     client departure (cancellation or the ``GeneratorExit`` an early
     ``aclose()`` delivers) is release-equivalent. Settlement happens in
     ``finally`` so it cannot be skipped by any teardown order above this
-    layer.
+    layer. ``verdict_from_error_code`` lets a sibling provider kind reuse the
+    settlement machinery with its own error->health table (the Cursor
+    subscription source); ``None`` keeps this module's Grok table.
     """
+    verdicts = verdict_from_error_code if verdict_from_error_code is not None else _verdict_from_error_code
     verdict: str | ServingFailureKind = _HEALTH_RELEASE
     try:
         state["started"] = True
@@ -216,7 +220,7 @@ async def _health_body(
             yield chunk
         verdict = _verdict_from_terminal(holder.terminal_kind)
     except ModelSourceForwardingError as exc:
-        verdict = _verdict_from_error_code(_error_code(exc.payload))
+        verdict = verdicts(_error_code(exc.payload))
         raise
     except (asyncio.CancelledError, GeneratorExit):
         verdict = _HEALTH_RELEASE
@@ -268,6 +272,7 @@ def _with_health_settlement(
     settler: _LeaseHealthSettler,
     *,
     scheduler: Scheduler,
+    verdict_from_error_code: Callable[[str | None], str | ServingFailureKind] | None = None,
 ) -> SourceResponsesStream:
     """Rebuild the adapted stream with the lease settlement attached.
 
@@ -275,10 +280,20 @@ def _with_health_settlement(
     mapped error, client departure); the transport latch covers the body that
     never started. The result is a plain ``SourceResponsesStream``, so the
     dispatch owner consumes it exactly like an OpenAI-compatible stream.
+    ``verdict_from_error_code`` lets a sibling provider kind reuse the
+    settlement machinery with its own error->health table; ``None`` keeps
+    this module's Grok table.
     """
     state: dict[str, bool] = {"started": False}
     return SourceResponsesStream(
-        body=_health_body(stream.body, stream.usage_holder, settler, state, scheduler=scheduler),
+        body=_health_body(
+            stream.body,
+            stream.usage_holder,
+            settler,
+            state,
+            scheduler=scheduler,
+            verdict_from_error_code=verdict_from_error_code,
+        ),
         usage_holder=stream.usage_holder,
         upstream_status_code=stream.upstream_status_code,
         transport=_HealthSettlingTransport(stream.transport, settler, state, scheduler=scheduler)

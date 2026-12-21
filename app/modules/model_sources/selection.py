@@ -17,7 +17,7 @@ from app.core.openai.model_registry import get_model_registry
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX
+from app.modules.model_sources.catalog import CURSOR_MODEL_ID_PREFIX, GROK_MODEL_ID_PREFIX
 from app.modules.model_sources.repository import ModelSourcesRepository
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,33 @@ def grok_owned_model_candidates(model: str | None, *, raw_model: str | None = No
     """
     candidates = [candidate for candidate in (raw_model, model) if candidate]
     return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(GROK_MODEL_ID_PREFIX)))
+
+
+def cursor_owned_model_candidates(model: str | None, *, raw_model: str | None = None) -> list[str]:
+    """Request candidates that carry the reserved public ``cursor/<slug>`` id space.
+
+    The Cursor counterpart of :func:`grok_owned_model_candidates`:
+    ``cursor_subscription`` model rows store the public exact id
+    ``cursor/<slug>``, so a candidate carrying that prefix is Cursor-owned by
+    construction -- it can only ever be served by a Cursor subscription
+    source, never by a subscription account. Both the HTTP handlers and the
+    WebSocket ownership lookup call this before spending any database query.
+    """
+    candidates = [candidate for candidate in (raw_model, model) if candidate]
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(CURSOR_MODEL_ID_PREFIX)))
+
+
+async def find_cursor_subscription_claim(model: str) -> ModelSource | None:
+    """The Cursor subscription source claiming ``model``, whatever its state."""
+    async with get_background_session() as session:
+        claim = await ModelSourcesRepository(session).find_cursor_subscription_claim_for_model(model)
+        detach_session_objects(session)
+        return claim
+
+
+async def cursor_model_is_claimed(model: str) -> bool:
+    """True when any ``cursor_subscription`` source (enabled or not) declares ``model``."""
+    return await find_cursor_subscription_claim(model) is not None
 
 
 async def find_grok_subscription_claim(model: str) -> ModelSource | None:
@@ -203,13 +230,15 @@ async def resolve_responses_model_source_ownership(
                 is not None
             )
         if not is_source_owned:
-            # A Grok-owned model -- any candidate in the reserved
-            # ``grok/<slug>`` id space, whether or not a source currently
-            # declares it -- is never subscription-servable: the WebSocket
-            # transport cannot forward it and a subscription account rejects
-            # the id outright. It bounces to the HTTP transport, where the
-            # specific denial answers.
-            is_source_owned = bool(grok_owned_model_candidates(model, raw_model=raw))
+            # A Grok- or Cursor-owned model -- any candidate in the reserved
+            # ``grok/<slug>`` or ``cursor/<slug>`` id spaces, whether or not a
+            # source currently declares it -- is never subscription-servable:
+            # the WebSocket transport cannot forward it and a subscription
+            # account rejects the id outright. It bounces to the HTTP
+            # transport, where the specific denial answers.
+            is_source_owned = bool(
+                grok_owned_model_candidates(model, raw_model=raw) or cursor_owned_model_candidates(model, raw_model=raw)
+            )
     except Exception:
         logger.warning(
             "model_source_resolution_unavailable model=%s raw_model=%s",

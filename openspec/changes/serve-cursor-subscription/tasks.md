@@ -6,9 +6,9 @@
 
 ## 2. Metis integration
 
-- [ ] Map Cursor provider leases to the transport and the existing model-source dispatch.
-- [ ] Add source catalog/configuration, account health settlement and public route regression tests.
-- [ ] Preserve other providers' serving isolation.
+- [x] Map Cursor provider leases to the transport and the existing model-source dispatch.
+- [x] Add source catalog/configuration, account health settlement and public route regression tests.
+- [x] Preserve other providers' serving isolation.
 
 ## 3. Acceptance
 

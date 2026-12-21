@@ -4,6 +4,7 @@ import json
 from typing import Final
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     ReasoningLevel,
@@ -20,6 +21,7 @@ DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
 # id it maps to lives under ``upstream_model`` in ``raw_metadata_json``
 # (mandatory, enforced by the model-source create/update validation).
 GROK_MODEL_ID_PREFIX: Final[str] = "grok/"
+CURSOR_MODEL_ID_PREFIX: Final[str] = "cursor/"
 GROK_UPSTREAM_MODEL_METADATA_KEY: Final[str] = "upstream_model"
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
@@ -354,6 +356,46 @@ def grok_source_models_to_upstream_models(sources: list[ModelSource]) -> list[Up
                 continue
             models.append(_to_upstream_model(source, source_model))
     return models
+
+
+def cursor_source_models_to_upstream_models(sources: list[ModelSource]) -> list[UpstreamModel]:
+    """Codex-parseable catalog entries for enabled ``cursor_subscription`` source models.
+
+    The Cursor counterpart of :func:`grok_source_models_to_upstream_models`,
+    built through the same ``_to_upstream_model`` invariants. Model rows of
+    this kind store the public exact id ``cursor/<slug>`` (the entry
+    ``slug``) and the upstream mapping under ``upstream_model``. Like the
+    Grok projection, this is catalog material only: request selection reads
+    the stored rows directly.
+    """
+    models: list[UpstreamModel] = []
+    for source in sources:
+        if not source.is_enabled:
+            continue
+        if source.kind != MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            continue
+        for source_model in source.models:
+            if not source_model.is_enabled:
+                continue
+            models.append(_to_upstream_model(source, source_model))
+    return models
+
+
+def cursor_source_upstream_model_id(source: ModelSource, model: str) -> str | None:
+    """The upstream Cursor model id a public ``cursor/<slug>`` source model maps to.
+
+    Reads ``upstream_model`` from the enabled model row's raw metadata -- the
+    same key the Grok kind uses and the create/update validation makes
+    mandatory. A row without a usable string value maps to ``None`` so
+    callers fail closed.
+    """
+    entry = _enabled_source_model(source, model)
+    if entry is None:
+        return None
+    value = _raw_metadata(entry).get(GROK_UPSTREAM_MODEL_METADATA_KEY)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value
 
 
 def grok_source_upstream_model_id(source: ModelSource, model: str) -> str | None:

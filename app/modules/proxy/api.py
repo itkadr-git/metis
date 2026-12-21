@@ -164,6 +164,7 @@ from app.core.openai.images import (
     V1ImageUsage,
 )
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
@@ -243,6 +244,7 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    cursor_source_upstream_model_id,
     grok_source_upstream_model_id,
     source_model_audio_cost_usd,
     source_model_cost_usd,
@@ -251,6 +253,12 @@ from app.modules.model_sources.catalog import (
     source_model_supports_compaction,
     source_model_supports_reasoning,
     source_models_to_upstream_models,
+)
+from app.modules.model_sources.cursor import cursor_source_payload_refusal
+from app.modules.model_sources.cursor_serving import (
+    CURSOR_SOURCE_UPSTREAM_TRANSPORT,
+    open_cursor_source_completion,
+    open_cursor_source_stream,
 )
 from app.modules.model_sources.forwarding import (
     ModelSourceForwardingError,
@@ -295,7 +303,9 @@ from app.modules.model_sources.projection import strip_source_telemetry
 from app.modules.model_sources.repository import ModelSourcesRepository, SourceEndpointCapability
 from app.modules.model_sources.selection import (
     allowed_source_ids_for_api_key,
+    cursor_owned_model_candidates,
     effective_model_for_api_key,
+    find_cursor_subscription_claim,
     find_grok_subscription_claim,
     grok_owned_model_candidates,
     select_responses_model_source,
@@ -1331,6 +1341,13 @@ async def responses(
     )
     if grok_surface_denial is not None:
         return grok_surface_denial
+    cursor_surface_denial = await _cursor_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if cursor_surface_denial is not None:
+        return cursor_surface_denial
     try:
         # Terminal compaction and file pins are structural subscription-only
         # constraints. Previous-response ownership is resolved from continuity
@@ -1420,6 +1437,15 @@ async def responses(
         )
         if grok_denial is not None:
             return grok_denial
+        cursor_denial = await _cursor_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=not backend_non_streaming_requested,
+        )
+        if cursor_denial is not None:
+            return cursor_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -1592,6 +1618,13 @@ async def v1_responses(
     )
     if grok_surface_denial is not None:
         return grok_surface_denial
+    cursor_surface_denial = await _cursor_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if cursor_surface_denial is not None:
+        return cursor_surface_denial
     try:
         # Share file-pin exclusions with Codex/WebSocket, but do not treat a
         # terminal compaction_trigger as a source-route exclusion: /v1 has no
@@ -1650,6 +1683,15 @@ async def v1_responses(
         )
         if grok_denial is not None:
             return grok_denial
+        cursor_denial = await _cursor_owned_model_source_denial(
+            request,
+            responses_payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=responses_payload.stream is True,
+        )
+        if cursor_denial is not None:
+            return cursor_denial
     if source is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
@@ -4991,6 +5033,20 @@ async def _select_responses_model_source_with_continuity(
             ),
             False,
         )
+    if cursor_owned_model_candidates(payload.model, raw_model=raw_model):
+        # A Cursor-owned model is served statelessly for the same reason: the
+        # surface guard has already refused every continuity-bearing shape
+        # (and the one-turn transport's capability boundary), so the plain
+        # selection alone decides.
+        return (
+            await _select_responses_model_source(
+                payload.model,
+                api_key,
+                raw_model=raw_model,
+                require_streaming=require_streaming,
+            ),
+            False,
+        )
     turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
     source_selection = await _select_responses_model_source(
         payload.model,
@@ -5077,6 +5133,10 @@ async def _select_compact_model_source_with_continuity(
     if grok_owned_model_candidates(payload.model, raw_model=raw_model):
         # Compact is an unsupported surface for the Grok kind; the compact
         # route answers with the specific refusal after the disabled probe.
+        return None, False
+    if cursor_owned_model_candidates(payload.model, raw_model=raw_model):
+        # Compact is an unsupported surface for the Cursor kind for the same
+        # reason; the compact route answers with the specific refusal below.
         return None, False
     if _source_probe_is_guaranteed_miss(api_key, payload.model, raw_model=raw_model):
         return None, False
@@ -5293,6 +5353,8 @@ def _source_kind_label(source: ModelSource) -> str:
 
     if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
         return "a Grok subscription model source"
+    if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+        return "a Cursor subscription model source"
     return "an OpenAI-compatible model source"
 
 
@@ -5431,6 +5493,145 @@ async def _grok_owned_model_source_denial(
     error = openai_error(
         "model_not_found",
         f"The model '{candidates[0]}' is not served by any configured Grok subscription model source.",
+        error_type="invalid_request_error",
+    )
+    return _logged_error_json_response(request, 404, error)
+
+
+def _cursor_compaction_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "compaction_unsupported",
+        f"The '{model}' model is served by a Cursor subscription model source, which does not support remote "
+        "compaction. Compact locally or select a subscription model.",
+        error_type="invalid_request_error",
+    )
+
+
+def _cursor_continuity_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _GROK_CONTINUITY_UNSAFE_CODE,
+        f"The Cursor subscription model '{model}' is served statelessly in one text turn: previous responses, "
+        "uploaded file references, remote conversations and subscription continuity anchors are not supported. "
+        "Send the full plain-text input as a single string.",
+        error_type="invalid_request_error",
+    )
+
+
+def _disabled_cursor_source_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "model_source_disabled",
+        f"The model '{model}' is served by a Cursor subscription model source that is disabled. Enable the "
+        "source and its model in codex-lb, or request a different model.",
+        error_type="upstream_error",
+    )
+
+
+async def _cursor_subscription_surface_denial(
+    request: Request,
+    payload: ResponsesRequest,
+    *,
+    raw_model: str | None,
+) -> JSONResponse | None:
+    """Refuse shapes the Cursor slice cannot serve, before any account selection.
+
+    A Cursor-owned model -- a candidate carrying the reserved ``cursor/<slug>``
+    public id space -- is never subscription-servable, so every shape that
+    would pin the turn to a subscription account (``previous_response_id``,
+    uploaded file references, a remote ``conversation``, a terminal compaction
+    trigger, an opaque continuity turn-state) is answered here with a fixed
+    envelope. The one-turn text transport's capability boundary -- tools, tool
+    choices, system prompts and structured history input -- is enforced here
+    too, before any account selection can pick the model up. Unlike the Grok
+    kind, non-streaming Responses requests are served. A request without a
+    ``cursor/``-prefixed candidate returns ``None`` without touching the
+    database, leaving every other model's path unchanged.
+    """
+    candidates = cursor_owned_model_candidates(payload.model, raw_model=raw_model)
+    if not candidates:
+        return None
+    named_model = candidates[0]
+    try:
+        compaction_pinned = strip_terminal_compaction_trigger_input(payload, strip_trigger=False) is not None
+    except ClientPayloadError:
+        return None
+    if compaction_pinned:
+        return _logged_error_json_response(request, 400, _cursor_compaction_unsupported_error(named_model))
+    if payload.previous_response_id is not None:
+        return _logged_error_json_response(request, 400, _cursor_continuity_unsupported_error(named_model))
+    if extract_input_file_ids(payload.input):
+        return _logged_error_json_response(request, 400, _cursor_continuity_unsupported_error(named_model))
+    if payload.conversation is not None:
+        return _logged_error_json_response(request, 400, _cursor_continuity_unsupported_error(named_model))
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None and not proxy_affinity_module._is_synthesized_turn_state(turn_state):
+        # An opaque client turn-state token may pin the turn to a recorded
+        # subscription account; a Cursor-owned model has none, so the honest
+        # answer is the refusal rather than an opaque upstream rejection.
+        return _logged_error_json_response(request, 400, _cursor_continuity_unsupported_error(named_model))
+    refusal = cursor_source_payload_refusal(payload.model_dump_for_forwarding())
+    if refusal is not None:
+        error_payload = refusal.payload.get("error")
+        assert isinstance(error_payload, dict)
+        error = openai_error(
+            str(error_payload.get("code") or "model_source_invalid_request"),
+            str(error_payload.get("message") or "The request is not supported by the Cursor subscription source"),
+            error_type=str(error_payload.get("type") or "invalid_request_error"),
+        )
+        return _logged_error_json_response(request, refusal.status_code, error)
+    return None
+
+
+async def _cursor_owned_model_source_denial(
+    request: Request,
+    model: str,
+    api_key: ApiKeyData | None,
+    *,
+    raw_model: str | None = None,
+    require_streaming: bool = True,
+) -> JSONResponse | None:
+    """Refuse a Cursor-owned model that no eligible Cursor source may serve.
+
+    The Cursor twin of :func:`_grok_owned_model_source_denial`, reusing its
+    whole verdict structure (404 unclaimed / 403 unassigned / 503 disabled or
+    streaming-disabled / 503 lost race) with the Cursor source kind, so the
+    request never reaches the subscription accounts, which reject the
+    ``cursor/<slug>`` id outright.
+    """
+    candidates = cursor_owned_model_candidates(model, raw_model=raw_model)
+    if not candidates:
+        return None
+    assigned_source_ids = allowed_source_ids_for_api_key(api_key)
+    for candidate in candidates:
+        claim = await find_cursor_subscription_claim(candidate)
+        if claim is None:
+            continue
+        if assigned_source_ids is not None and claim.id not in assigned_source_ids:
+            error = openai_error(
+                _GROK_NOT_ASSIGNED_CODE,
+                f"This API key is not assigned to the model source serving '{candidate}'.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 403, error)
+        model_row = next((entry for entry in claim.models if entry.model == candidate), None)
+        if not claim.is_enabled or model_row is None or not model_row.is_enabled:
+            # The disabled-source denial normally answers first; kept
+            # fail-closed so a concurrent disable can never reach the
+            # subscription accounts.
+            return _logged_error_json_response(request, 503, _disabled_cursor_source_error(candidate))
+        if require_streaming and not model_row.supports_streaming:
+            error = openai_error(
+                _GROK_STREAMING_DISABLED_CODE,
+                f"The model '{candidate}' is served by a Cursor subscription model source that does not allow "
+                "streaming. Enable streaming for the model in codex-lb, or request a different model.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        # Enabled, assigned and streaming-capable yet unselected: the
+        # selection query lost a race. Fail closed on the source.
+        return _logged_error_json_response(request, 503, _disabled_cursor_source_error(candidate))
+    error = openai_error(
+        "model_not_found",
+        f"The model '{candidates[0]}' is not served by any configured Cursor subscription model source.",
         error_type="invalid_request_error",
     )
     return _logged_error_json_response(request, 404, error)
@@ -5824,6 +6025,8 @@ async def _source_responses_response(
             upstream_transport=(
                 GROK_SOURCE_UPSTREAM_TRANSPORT
                 if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                else CURSOR_SOURCE_UPSTREAM_TRANSPORT
+                if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
                 else "openai_compatible_http"
             ),
         )
@@ -5890,7 +6093,12 @@ async def _source_responses_response(
                     **rate_limit_headers,
                 },
             )
-        result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
+        if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            result = await open_with_disconnect_watch(
+                request, owner, _open_cursor_owned_source_completion(owner, source_payload)
+            )
+        else:
+            result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
         return await _finish_non_stream_source_dispatch(request, owner, result, rate_limit_headers=rate_limit_headers)
     except ModelSourceForwardingError as exc:
         await owner.finish_with_forwarding_error(exc)
@@ -5926,6 +6134,8 @@ async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[
 
     if owner.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
         stream = await _open_grok_owned_source_stream(owner, source_payload)
+    elif owner.source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+        stream = await _open_cursor_owned_source_stream(owner, source_payload)
     else:
         stream = await stream_source_responses(
             owner.source,
@@ -5934,6 +6144,60 @@ async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[
             clock=owner.clock,
         )
     owner.stream = stream
+
+
+def _cursor_owned_wire_payload(owner: SourceDispatch, source_payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """The wire copy with the upstream Cursor model substituted, or a fail-closed error.
+
+    The public model governs policy, settlement and the request-log row; the
+    upstream Cursor model id from the source's ``upstream_model`` mapping is
+    substituted into this wire copy only, after the route's source payload
+    shaping, so nothing upstream of the relay sees the public id replaced. A
+    source that lost its mapping fails closed before any account is acquired.
+    """
+    upstream_model = cursor_source_upstream_model_id(owner.source, owner.model)
+    if upstream_model is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": (
+                        f"The Cursor subscription model '{owner.model}' lost its upstream model mapping; "
+                        "set upstream_model on the source model in codex-lb"
+                    ),
+                    "type": "upstream_error",
+                    "code": "invalid_upstream_response",
+                }
+            },
+        )
+    wire_payload = dict(source_payload)
+    wire_payload["model"] = upstream_model
+    wire_payload["base_url"] = owner.source.base_url
+    return wire_payload
+
+
+async def _open_cursor_owned_source_stream(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesStream:
+    """Open the Cursor relay stream for a Cursor-owned dispatch."""
+    wire_payload = _cursor_owned_wire_payload(owner, source_payload)
+    return await open_cursor_source_stream(wire_payload, scheduler=owner.scheduler, clock=owner.clock)
+
+
+async def _open_cursor_owned_source_completion(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesCompletion:
+    """Aggregate one Cursor-owned run into a non-streaming Responses completion.
+
+    The same mapping discipline and the same serving pipeline as the
+    streaming opener -- account, egress, the one bounded credential refresh
+    and health settlement -- with the projected stream aggregated into the
+    one Responses object its ``response.completed`` terminal carries.
+    """
+    wire_payload = _cursor_owned_wire_payload(owner, source_payload)
+    return await open_cursor_source_completion(wire_payload, scheduler=owner.scheduler, clock=owner.clock)
 
 
 async def _open_grok_owned_source_stream(
@@ -7867,6 +8131,10 @@ async def _compact_responses(
         # surface for the kind: refuse instead of spending the subscription
         # compact flow on it.
         return _logged_error_json_response(request, 400, _grok_compaction_unsupported_error(payload.model))
+    if cursor_owned_model_candidates(payload.model, raw_model=raw_source_model):
+        # A live Cursor source claims the model, but compact is an unsupported
+        # surface for the kind for the same reason.
+        return _logged_error_json_response(request, 400, _cursor_compaction_unsupported_error(payload.model))
     apply_enforced_service_tier_model_fallback(
         payload,
         service_tier_was_enforced=enforcement.service_tier_was_enforced,

@@ -528,7 +528,7 @@ async def test_stream_agent_run_rejects_end_stream_before_turn_ended() -> None:
 async def test_stream_agent_run_rejects_truncated_stream_without_trailer() -> None:
     client = ScriptedNativeClient(frames=(_text_delta_frame("hi"),))
     error = await _collect_error(client)
-    assert error.code == "transport_error"
+    assert error.code == "stream_truncated"
     assert error.message == CURSOR_AGENT_TRUNCATED_STREAM_MESSAGE
 
 

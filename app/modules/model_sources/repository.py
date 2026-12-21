@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, selectinload
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 )
@@ -28,7 +29,11 @@ _ENDPOINT_CAPABILITY_COLUMNS: dict[SourceEndpointCapability, InstrumentedAttribu
 # Responses support only, so the capability column keeps every other route
 # shape (chat, audio, embeddings, decisions, system one) gated to
 # ``openai_compatible`` sources alone.
-_RESPONSES_SOURCE_KINDS = (MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION)
+_RESPONSES_SOURCE_KINDS = (
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+)
 
 
 def _enablement_filter(only_disabled: bool) -> ColumnElement[bool]:
@@ -124,6 +129,28 @@ class ModelSourcesRepository:
             if not allowed_source_ids:
                 return None
             stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def find_cursor_subscription_claim_for_model(self, model: str) -> ModelSource | None:
+        """Any ``cursor_subscription`` source declaring ``model``, whatever its state.
+
+        The Cursor counterpart of the Grok ownership probe: it ignores
+        enablement, per-model enablement, streaming and API-key assignment,
+        so routing can tell "no Cursor source declares this model" apart
+        from "a Cursor source declares it but this request may not use it".
+        Both answers keep the request off the subscription accounts, which
+        reject ``cursor/<slug>`` ids outright.
+        """
+        stmt = (
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
+            .where(ModelSource.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION)
+            .where(ModelSourceModel.model == model)
+            .order_by(ModelSource.name, ModelSource.id)
+            .limit(1)
+        )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 

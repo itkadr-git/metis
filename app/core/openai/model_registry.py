@@ -20,6 +20,9 @@ MODEL_SOURCE_KIND_OPENAI_COMPATIBLE = "openai_compatible"
 # only. Request selection and the repository stay gated on
 # ``openai_compatible`` until a later change activates Grok routing.
 MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription"
+# Subscription-backed Cursor serving: public ``cursor/<slug>`` model ids map to
+# upstream Cursor model ids through the mandatory ``upstream_model`` metadata.
+MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription"
 
 
 @dataclass(frozen=True)
