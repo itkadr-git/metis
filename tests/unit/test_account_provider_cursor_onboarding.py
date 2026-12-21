@@ -2,7 +2,7 @@
 
 Focus: the exchange-prove-persist contract over real repository plumbing --
 one exchange and one usage proof per call, persistence only after both
-succeed, the profile-optional refresh contract (`refresh_token=None`), the
+succeed, preservation of the user API key as the durable exchange credential, the
 operator-supplied account key with no invented identity subject, the safe
 numeric-only usage projection, and safe behavior on every failure path.
 The client functions are replaced at the module seam; no network runs.
@@ -195,11 +195,12 @@ async def test_onboards_once_with_usage_proof_and_no_refresh(
     row = rows[0]
     assert row.account_key == ACCOUNT_KEY
     assert row.identity_subject is None
-    assert row.refresh_token_encrypted is None
+    assert row.refresh_token_encrypted is not None
     assert row.id_token_encrypted is None
     assert encryptor.decrypt(row.access_token_encrypted) == SECRET_ACCESS_TOKEN
+    assert encryptor.decrypt(row.refresh_token_encrypted) == SECRET_API_KEY
     credentials = repository.decrypt_credentials(rows[0])
-    assert credentials.refresh_token is None
+    assert credentials.refresh_token == SECRET_API_KEY
     assert credentials.access_token == SECRET_ACCESS_TOKEN
 
     rendered = repr(result) + str(result)
@@ -334,7 +335,8 @@ async def test_reimport_updates_one_record_and_reports_previous_state(
     rows = await _stored_cursor_rows(session)
     assert len(rows) == 1
     assert encryptor.decrypt(rows[0].access_token_encrypted) == rotated_token
-    assert rows[0].refresh_token_encrypted is None
+    assert rows[0].refresh_token_encrypted is not None
+    assert encryptor.decrypt(rows[0].refresh_token_encrypted) == SECRET_API_KEY
 
 
 @pytest.mark.asyncio

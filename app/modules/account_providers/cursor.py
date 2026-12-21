@@ -10,9 +10,8 @@ stable, operator-chosen opaque account key, and one call
 2. proves the exchanged access token works by fetching the current-period
    usage (`fetch_current_period_usage`), and
 3. only then persists the credentials through the encrypted onboarding
-   path, storing the exchanged short-lived access token and -- per the
-   Cursor credential profile -- no refresh token (`refresh_token=None`:
-   the exchange mints none, the descriptor declares the optional profile).
+   path, storing both the exchanged short-lived access token and the original
+   user API key as the durable refresh credential for a later exchange.
 
 Identity discipline: the account key is exactly the opaque identifier the
 operator supplied -- it is never derived from the API key, the access token
@@ -30,9 +29,8 @@ Credential discipline: the API key and the access token exist only as
 in-flight arguments -- never logged, never audited, never echoed; failures
 surface through the client's fixed credential-safe messages.
 
-This surface stays out of request routing, account selection and serving:
-Cursor request serving is deliberately unimplemented (upstream account
-limits are a documented risk), and no route here serves a model request.
+The onboarding route itself serves no model request; serving transports use
+the stored durable exchange credential through their separate integration.
 """
 
 from __future__ import annotations
@@ -184,11 +182,10 @@ class CursorAccountOnboardingService:
             ProviderAccountImport(
                 provider_key=_CURSOR_PROVIDER_KEY,
                 account_key=account_key,
-                # The exchange mints a short-lived access token and no refresh
-                # token; the Cursor descriptor declares the optional profile,
-                # so the import legitimately carries none.
+                # The exchange mints no refresh token. Preserve the original
+                # user API key as the durable credential for a later exchange.
                 access_token=exchanged.access_token,
-                refresh_token=None,
+                refresh_token=api_key,
                 id_token=None,
                 # The exchange yields no verifiable upstream subject; the
                 # operator-supplied account key is the whole identity.

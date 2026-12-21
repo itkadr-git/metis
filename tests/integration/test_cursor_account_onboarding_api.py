@@ -194,8 +194,9 @@ async def test_onboard_success_stores_account_and_reports_safe_usage(
     assert len(rows) == 1
     encryptor = TokenEncryptor()
     assert rows[0].identity_subject is None
-    assert rows[0].refresh_token_encrypted is None
+    assert rows[0].refresh_token_encrypted is not None
     assert encryptor.decrypt(rows[0].access_token_encrypted) == SECRET_ACCESS_TOKEN
+    assert encryptor.decrypt(rows[0].refresh_token_encrypted) == SECRET_API_KEY
     assert SECRET_ACCESS_TOKEN.encode() not in rows[0].access_token_encrypted
 
     audit_rows = await _audit_rows()
@@ -281,7 +282,8 @@ async def test_reimport_updates_one_record_and_audits_both_outcomes(
     assert len(rows) == 1
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(rows[0].access_token_encrypted) == ROTATED_ACCESS_TOKEN
-    assert rows[0].refresh_token_encrypted is None
+    assert rows[0].refresh_token_encrypted is not None
+    assert encryptor.decrypt(rows[0].refresh_token_encrypted) == SECRET_API_KEY
 
     audit_rows = await _audit_rows()
     assert [details["created"] for details in map(_details, audit_rows)] == [True, False]
