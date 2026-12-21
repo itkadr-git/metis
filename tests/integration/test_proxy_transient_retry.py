@@ -2877,9 +2877,7 @@ async def test_stream_http_model_rejection_exhaustion_preserves_sse(
         expected_timeline.extend(
             [("select", replacement_id), (replacement_post, replacement_id), ("close", replacement_id)]
         )
-        if first_failure != "both_404":
-            expected_eligibility.append((frozenset({first, replacement_id}), None))
-    if first_failure != "both_404":
+    if not has_sibling:
         expected_timeline.append(("select", None))
     assert timeline == expected_timeline
     assert eligibility == expected_eligibility

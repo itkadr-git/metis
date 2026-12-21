@@ -2425,7 +2425,11 @@ class _StreamingRetryMixin:
                     if last_transient_exc is last_pre_dispatch_transport_error:
                         last_transient_exc = None
                     last_pre_dispatch_transport_error = None
-                if last_account_model_rejection is not None and account.id != last_account_model_rejection_account_id:
+                if (
+                    account_model_replacement_account_id is None
+                    and (last_account_model_rejection is not None or _retained_model_rejection() is not None)
+                    and account.id != last_account_model_rejection_account_id
+                ):
                     # The original 400 is only the fallback when account
                     # selection cannot produce a replacement. Once this
                     # replacement attempt starts, its own failure is the one
@@ -3587,6 +3591,8 @@ class _StreamingRetryMixin:
                         await _release_tracked_stream_lease(current_account_lease)
                         current_account_lease = None
                         excluded_account_ids.add(account.id)
+                    if account.id == account_model_replacement_account_id:
+                        break
                     failure_class = classify_upstream_failure(
                         error_code=exc.code,
                         error=exc.error,
@@ -3976,7 +3982,10 @@ class _StreamingRetryMixin:
                             await _release_tracked_stream_lease(current_account_lease)
                             current_account_lease = None
                             excluded_account_ids.add(account.id)
-                            if proxy._remaining_budget_seconds(deadline) <= 0:
+                            if (
+                                account.id == account_model_replacement_account_id
+                                or proxy._remaining_budget_seconds(deadline) <= 0
+                            ):
                                 break
                             continue
                         except ProxyResponseError as retry_exc:
