@@ -86,3 +86,5 @@ service and proof-gated persistence) and the local autologin console stack.
   GitHub/Copilot clients and a fake browser, plus API request coverage.
 - OpenSpec: this change folder; canonical `copilot-autologin` capability
   created at archive time.
+- Documentation: `docs/copilot-autologin.md`, linked from `docs/index.md` and
+  back to the owning capability.

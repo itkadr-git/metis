@@ -46,6 +46,8 @@
   ``github.com`` only for Copilot, and forward the same allowlist to the
   login-browser container through ``RB_ALLOWED_HOSTS`` with
   ``RB_ALLOW_ANY=0`` unchanged.
+- [x] 4.3 Document the operator flow, credentials, failure handling, durable
+  token persistence, and browser network boundary in `docs/`.
 
 ## 5. Tests
 
