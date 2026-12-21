@@ -25,6 +25,7 @@ from app.db.models import Base, ProviderAccount
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import (
     ANTIGRAVITY_PROVIDER,
+    CURSOR_PROVIDER,
     GEMINI_PROVIDER,
     GITHUB_COPILOT_PROVIDER,
     GROK_PROVIDER,
@@ -675,3 +676,18 @@ async def test_copilot_reimport_invalidates_stale_health_without_refresh_token(s
     assert current.credentials.access_token == "replacement-fixture"
     assert current.credentials.refresh_token is None
     assert await pool.report_auth_rejected(current) is True
+
+
+@pytest.mark.asyncio
+async def test_cursor_lease_health_does_not_affect_grok_with_same_account_key(session_factory, encryptor, clock):
+    account_key = "shared-key-fixture"
+    await _seed(session_factory, encryptor, CURSOR_PROVIDER, account_key)
+    await _seed(session_factory, encryptor, GROK_PROVIDER, account_key)
+    pool = _pool(session_factory, encryptor, clock)
+    cursor = await pool.acquire(CURSOR_PROVIDER)
+    assert cursor is not None
+    assert await pool.report_auth_rejected(cursor)
+    assert await pool.acquire(CURSOR_PROVIDER) is None
+    grok = await pool.acquire(GROK_PROVIDER)
+    assert grok is not None
+    assert grok.identity == (GROK_PROVIDER.key.value, account_key)

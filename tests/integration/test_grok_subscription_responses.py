@@ -42,6 +42,7 @@ from app.db.session import SessionLocal
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import (
     ANTIGRAVITY_PROVIDER,
+    CURSOR_PROVIDER,
     GITHUB_COPILOT_PROVIDER,
     GROK_PROVIDER,
     ProviderDescriptor,
@@ -373,9 +374,21 @@ async def test_grok_model_streams_over_real_responses_route(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [ANTIGRAVITY_PROVIDER, GITHUB_COPILOT_PROVIDER], ids=["antigravity", "copilot"])
+@pytest.mark.parametrize(
+    ("provider", "refresh_token"),
+    [
+        pytest.param(ANTIGRAVITY_PROVIDER, "antigravity-refresh-fixture", id="antigravity"),
+        pytest.param(GITHUB_COPILOT_PROVIDER, None, id="copilot"),
+        pytest.param(CURSOR_PROVIDER, None, id="cursor-key-exchange"),
+        pytest.param(CURSOR_PROVIDER, "cursor-refresh-fixture", id="cursor-ide-sign-in"),
+    ],
+)
 async def test_grok_model_cannot_use_an_active_foreign_provider_account(
-    async_client, fake_relay: _FakeRelay, grok_pool: ProviderServingPool, provider: ProviderDescriptor
+    async_client,
+    fake_relay: _FakeRelay,
+    grok_pool: ProviderServingPool,
+    provider: ProviderDescriptor,
+    refresh_token: str | None,
 ) -> None:
     async with SessionLocal() as session:
         await ProviderAccountRepository(session, TokenEncryptor()).upsert(
@@ -383,7 +396,7 @@ async def test_grok_model_cannot_use_an_active_foreign_provider_account(
                 provider=provider, account_key="foreign-fixture", state=ProviderAccountState.ACTIVE
             ),
             access_token="foreign-access-fixture",
-            refresh_token="antigravity-refresh-fixture" if provider.refresh_required else None,
+            refresh_token=refresh_token,
             provider_project_id="antigravity-project-fixture" if provider == ANTIGRAVITY_PROVIDER else None,
         )
     await _enable_api_key_auth(async_client)
