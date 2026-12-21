@@ -120,6 +120,7 @@ type Screen = (
 )
 
 DEVICE_PATH = "/codex/device"
+DEVICE_CALLBACK_PATH = "/deviceauth/callback"
 DEVICE_URL = "https://auth.openai.com/codex/device"
 SUBMIT_MIN = 2.5
 SUBMIT_WAIT = 12
@@ -364,7 +365,7 @@ def classify(p: PageSnapshot) -> Screen:
             return "choose_account"
     if any(i.type == "password" for i in inputs):
         return "password"
-    if path.startswith(DEVICE_PATH) or "device" in path and "codex" in path:
+    if path.startswith(DEVICE_PATH) or path.startswith(DEVICE_CALLBACK_PATH) or "device" in path and "codex" in path:
         if inputs:
             return "device_code"
         if _has(text, SUCCESS_TEXT):

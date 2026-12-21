@@ -24,6 +24,9 @@ SMS = replace(LOGIN, text="We sent a text message", inputs=(InputSnapshot(name="
 DEVICE = PageSnapshot(url=s.DEVICE_URL, inputs=tuple(InputSnapshot(name=f"character_{n}") for n in range(1, 10)))
 CONSENT = PageSnapshot(url=s.DEVICE_URL, text="Continue to Codex", buttons=("Continue",))
 DONE = PageSnapshot(url=f"{s.DEVICE_URL}/success", text="You can close this window")
+CALLBACK_DONE = PageSnapshot(
+    url=f"{AUTH}{s.DEVICE_CALLBACK_PATH}", text="Signed in to Codex\nYou may now close this page"
+)
 OFF = replace(CONSENT, text="Enable device code sign-in for Codex in ChatGPT Security Settings")
 SWITCH = SwitchSnapshot("Enable device code sign-in for Codex, Excel, PowerPoint, and Word")
 SETTINGS = PageSnapshot(
@@ -55,6 +58,7 @@ CF_FRAME = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/tur
         (replace(DEVICE, url=f"{AUTH}/deviceauth/callback"), "device_code"),
         (CONSENT, "device_consent"),
         (DONE, "device_done"),
+        (CALLBACK_DONE, "device_done"),
         (OFF, "device_switch_off"),
         (LANDING, "landing"),
         (SETTINGS_ON, "logged_in"),
@@ -109,6 +113,13 @@ def test_sign_in_through_settings_to_consent_and_token() -> None:
     assert flow.decide(DEVICE, 32)["secret"] == "device_code"
     assert flow.decide(CONSENT, 35) == {"do": "click", "texts": list(s.CONSENT_BUTTONS)}
     assert flow.decide(DONE, 37) == {"do": "await_token"}
+    assert flow.decide(CALLBACK_DONE, 38) == {"do": "await_token"}
+
+
+def test_non_success_device_callback_does_not_complete() -> None:
+    page = PageSnapshot(url=f"{AUTH}{s.DEVICE_CALLBACK_PATH}", text="Authorization is pending", ready="complete")
+
+    assert s.classify(page) != "device_done"
 
 
 def test_wrong_password_is_not_retried() -> None:
