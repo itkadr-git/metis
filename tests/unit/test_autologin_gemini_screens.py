@@ -251,7 +251,7 @@ def test_chooser_clicks_only_a_confirmed_tile_or_use_another() -> None:
     no_match = _page(text="Choose an account", buttons=("someone@example.org", "Use another account"))
     assert flow.decide(no_match, 10.0) == {
         "do": "click",
-        "texts": ["use another account", "использовать другой аккаунт"],
+        "texts": ["use another account", "использовать другой аккаунт", "gunakan akun lain"],
     }
     flow.sub = None
     stuck = _page(text="Choose an account", buttons=("someone@example.org", "someone2@example.org"))
@@ -301,6 +301,20 @@ def test_firstparty_oauth_warning_accepts_login_despite_loading_flag() -> None:
     action = flow.decide(warning, 1.0)
     assert action["do"] == "click"
     assert "login" in action["texts"]
+
+
+def test_indonesian_chooser_keeps_own_email_selection() -> None:
+    page = _page(
+        url="https://accounts.google.com/v3/signin/accountchooser",
+        text="Pilih akun. Lanjutkan ke Gemini Code Assist and Gemini CLI",
+        buttons=("Owner <owner@example.org>", "Gunakan akun lain"),
+        busy=True,
+    )
+    flow = GeminiFlow(AUTH_URL, email="owner@example.org")
+    flow.gotos = 1
+
+    assert classify(page) == "chooser"
+    assert flow.decide(page, 1.0) == {"do": "click", "texts": ["Owner <owner@example.org>"]}
 
 
 def test_unknown_screens_wait_then_ask_the_owner() -> None:

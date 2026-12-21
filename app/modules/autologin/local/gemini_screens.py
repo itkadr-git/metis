@@ -101,10 +101,12 @@ VERIFICATION_TEXT = (
 CHOOSER_TEXT = (
     "choose an account",
     "выберите аккаунт",
+    "pilih akun",
 )
 USE_ANOTHER_TEXT = (
     "use another account",
     "использовать другой аккаунт",
+    "gunakan akun lain",
 )
 CONSENT_TEXT = (
     "wants to access your google account",
