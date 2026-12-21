@@ -9,4 +9,4 @@
 
 ## 3. Production acceptance
 
-- [ ] Verify the production account at the former scan boundary is enqueued by the scheduler after deployment.
+- [x] Verify the production account at the former scan boundary is enqueued by the scheduler after deployment.
