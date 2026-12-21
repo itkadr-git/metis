@@ -87,6 +87,7 @@ TOTP_TEXT = (
 # Email verification wording: a code Google sent to the account's mailbox.
 # Unlike an authenticator-app code it can never be computed from a stored
 # secret, so the verification screen always asks the owner.
+AUTHENTICATOR_CHOICE = ("get a verification code from the google authenticator app",)
 VERIFICATION_TEXT = (
     "verify it's you",
     "verify your email",
@@ -118,6 +119,11 @@ CONSENT_BUTTONS = (
     "allow",
     "разрешить",
 )
+FIRSTPARTY_CONSENT_TEXT = (
+    "make sure you downloaded this app from google",
+    "pastikan anda mendownload aplikasi ini dari google",
+)
+FIRSTPARTY_CONSENT_BUTTONS = (*CONSENT_BUTTONS, "login")
 EMAIL_BUTTONS = ("next", "далее")
 
 type GeminiScreen = Literal[
@@ -126,6 +132,7 @@ type GeminiScreen = Literal[
     "email",
     "password",
     "totp",
+    "totp_choice",
     "verification",
     "code_unknown",
     "chooser",
@@ -284,6 +291,8 @@ def classify(p: PageSnapshot, *, code_page: Callable[[str], bool] | None = None)
         return "unknown"
     if _has(text, CAPTCHA_TEXT):
         return "captcha"
+    if _has_button(p, AUTHENTICATOR_CHOICE):
+        return "totp_choice"
     if any(i.type == "password" for i in inputs):
         if any(_is_identifier(i) for i in inputs):
             return "credentials"
@@ -300,12 +309,12 @@ def classify(p: PageSnapshot, *, code_page: Callable[[str], bool] | None = None)
             return "email"
         if _has(text, CHOOSER_TEXT) or _has(text, USE_ANOTHER_TEXT):
             return "chooser"
-        if _has(text, CONSENT_TEXT) and _has_button(p, CONSENT_BUTTONS):
+        if _has(text, CONSENT_TEXT + FIRSTPARTY_CONSENT_TEXT) and _has_button(p, FIRSTPARTY_CONSENT_BUTTONS):
             return "consent"
         return "unknown"
     if _has(text, CHOOSER_TEXT) or _has_button(p, USE_ANOTHER_TEXT):
         return "chooser"
-    if _has(text, CONSENT_TEXT) and _has_button(p, CONSENT_BUTTONS):
+    if _has(text, CONSENT_TEXT + FIRSTPARTY_CONSENT_TEXT) and _has_button(p, FIRSTPARTY_CONSENT_BUTTONS):
         return "consent"
     return "unknown"
 
@@ -431,6 +440,9 @@ class GeminiFlow:
             return self._auth("email", errs, now)
         if kind == "password":
             return self._auth("password", errs, now)
+        if kind == "totp_choice":
+            self.sub = None
+            return {"do": "click", "texts": list(AUTHENTICATOR_CHOICE)}
         if kind == "totp":
             return self._totp(errs, now)
         if kind == "verification":
@@ -439,7 +451,8 @@ class GeminiFlow:
             return self._chooser(p, now)
         if kind == "consent":
             self.sub = None
-            return {"do": "click", "texts": list(CONSENT_BUTTONS)}
+            firstparty = _has(p.text.lower(), FIRSTPARTY_CONSENT_TEXT)
+            return {"do": "click", "texts": list(FIRSTPARTY_CONSENT_BUTTONS if firstparty else CONSENT_BUTTONS)}
         return wait(2)
 
     def _credentials(self, p: PageSnapshot, errs: set[str], now: float) -> GeminiAction:
