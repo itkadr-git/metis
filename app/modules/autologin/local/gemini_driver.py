@@ -86,7 +86,7 @@ class GeminiSignInDriver:
         attempt_id: str,
         browser: BrowserAutomation,
         *,
-        submit_code: Callable[[str], bool],
+        submit_code: Callable[..., bool],
         authorization_url: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -104,11 +104,7 @@ class GeminiSignInDriver:
         self._authorization_url = authorization_url or ""
         # One flow per attempt over the stable onboarding link; created here so
         # every helper sees the same state machine.
-        self._flow = gemini_screens.GeminiFlow(
-            self._authorization_page_url(),
-            totp_available=bool(self._credentials.get("totp_secret")),
-            email=str(self._credentials.get("email") or ""),
-        )
+        self._flow = self._make_flow(self._authorization_page_url())
 
     def _heartbeat(self, **fields: Any) -> None:
         if not self._store.heartbeat_attempt(self._n, self._attempt_id, **fields):
@@ -123,6 +119,19 @@ class GeminiSignInDriver:
         """
 
         return self._authorization_url or str(self._store.load_state(self._n).get("verification_url") or "")
+
+    def _make_flow(self, authorization_url: str) -> gemini_screens.GeminiFlow:
+        """The per-attempt screen state machine.
+
+        Providers whose authorization completes on a different page override
+        this to supply their own completion predicate.
+        """
+
+        return gemini_screens.GeminiFlow(
+            authorization_url,
+            totp_available=bool(self._credentials.get("totp_secret")),
+            email=str(self._credentials.get("email") or ""),
+        )
 
     async def run(self) -> None:
         flow = self._flow
@@ -278,6 +287,7 @@ class GeminiSignInDriver:
         validates the strict shape and never logs), confirmed to be on the
         manual redirect page, and handed over exactly once; the screen keeps
         retrying until the flow's own grace period turns it into owner help.
+        Providers with another completion page override this whole step.
         """
 
         if not gemini_screens.is_authcode_url(page.url):

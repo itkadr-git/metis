@@ -190,3 +190,24 @@ def test_import_conflicts_between_gemini_and_cursor(tmp_path) -> None:
     with pytest.raises(LocalAutologinConflictError, match="cursor.*gemini"):
         importer.import_batch("a@x.org;pw1", provider="gemini")
     assert store.account_provider(n) == "cursor"
+
+
+def test_import_creates_antigravity_records_with_the_provider(tmp_path) -> None:
+    from app.modules.autologin.local.importer import LocalAutologinImporter
+    from app.modules.autologin.local.store import LocalAutologinStore
+
+    store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    importer = LocalAutologinImporter(store)
+    result = importer.import_batch("a@x.org;pw1\nb@x.org;pw2", provider="antigravity")
+    assert result["created"] == 2
+    assert store.account_provider(result["items"][0]["n"]) == "antigravity"
+    for n in (result["items"][0]["n"], result["items"][1]["n"]):
+        assert store.credentials_complete(n) is True
+        credentials = store.load_credentials(n)
+        assert "totp_secret" not in credentials
+    # The conflict rule keeps protecting existing records of other providers.
+    openai_n = store.create_account("c@x.org")
+    store.save_credentials(openai_n, email="c@x.org", password="pw3", totp_secret=SECRET)
+    with pytest.raises(LocalAutologinConflictError, match="openai.*antigravity"):
+        importer.import_batch("c@x.org;pw3", provider="antigravity")
+    assert store.account_provider(openai_n) == "openai"

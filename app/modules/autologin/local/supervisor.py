@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from app.core.config.settings import get_settings
+from app.modules.autologin.local.antigravity_worker import (
+    ANTIGRAVITY_AUTOLOGIN_PROVIDER,
+    ANTIGRAVITY_BROWSER_HOSTS,
+    build_local_antigravity_attempt_worker,
+)
 from app.modules.autologin.local.copilot_worker import build_local_copilot_attempt_worker
 from app.modules.autologin.local.cursor_worker import (
     CURSOR_AUTOLOGIN_PROVIDER,
@@ -92,6 +97,7 @@ _PROVIDER_BROWSER_HOSTS: dict[str, tuple[str, ...] | None] = {
     GROK_AUTOLOGIN_PROVIDER: GROK_BROWSER_HOSTS,
     CURSOR_AUTOLOGIN_PROVIDER: CURSOR_BROWSER_HOSTS,
     GEMINI_AUTOLOGIN_PROVIDER: GEMINI_BROWSER_HOSTS,
+    ANTIGRAVITY_AUTOLOGIN_PROVIDER: ANTIGRAVITY_BROWSER_HOSTS,
 }
 
 
@@ -439,6 +445,7 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
                     GROK_AUTOLOGIN_PROVIDER: build_local_grok_attempt_worker,
                     CURSOR_AUTOLOGIN_PROVIDER: build_local_cursor_attempt_worker,
                     GEMINI_AUTOLOGIN_PROVIDER: build_local_gemini_attempt_worker,
+                    ANTIGRAVITY_AUTOLOGIN_PROVIDER: build_local_antigravity_attempt_worker,
                 }.get(store.account_provider(n), build_local_attempt_worker)
                 return builder(
                     store,

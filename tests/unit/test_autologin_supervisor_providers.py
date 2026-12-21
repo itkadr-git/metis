@@ -138,3 +138,27 @@ def test_provider_browser_hosts_mapping_includes_gemini() -> None:
     from app.modules.autologin.local.gemini_worker import GEMINI_BROWSER_HOSTS
 
     assert _provider_browser_hosts("gemini") == GEMINI_BROWSER_HOSTS
+
+
+@pytest.mark.asyncio
+async def test_antigravity_attempt_launches_the_browser_with_google_hosts(tmp_path) -> None:
+    from app.modules.autologin.local.antigravity_worker import ANTIGRAVITY_BROWSER_HOSTS
+
+    store = _store(tmp_path)
+    n = _add_record(store, provider="antigravity")
+    factory = RecordingFactory()
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=lambda n, a, b: DoneWorker(store, n, a))
+
+    await supervisor.start(n)
+    task = supervisor._attempts[n].task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=5)
+
+    assert factory.hosts_by_record[n] == ANTIGRAVITY_BROWSER_HOSTS == ("accounts.google.com",)
+    assert store.load_state(n)["state"] == "done"
+
+
+def test_provider_browser_hosts_mapping_includes_antigravity() -> None:
+    from app.modules.autologin.local.antigravity_worker import ANTIGRAVITY_BROWSER_HOSTS
+
+    assert _provider_browser_hosts("antigravity") == ANTIGRAVITY_BROWSER_HOSTS

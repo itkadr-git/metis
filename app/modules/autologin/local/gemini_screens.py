@@ -23,6 +23,7 @@ any decision or message.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
 
@@ -257,9 +258,19 @@ def _has_button(p: PageSnapshot, phrases: tuple[str, ...]) -> bool:
     return any(_has(button.lower(), phrases) for button in p.buttons)
 
 
-def classify(p: PageSnapshot) -> GeminiScreen:
-    """Classify a Google sign-in snapshot without mutating it or performing browser I/O."""
+def classify(p: PageSnapshot, *, code_page: Callable[[str], bool] | None = None) -> GeminiScreen:
+    """Classify a Google sign-in snapshot without mutating it or performing browser I/O.
 
+    ``code_page`` is the provider's completion-page predicate. The default is
+    the manual ``codeassist.google.com/authcode`` page; a provider whose
+    authorization completes on a non-Google page (the Antigravity loopback
+    callback) supplies its own predicate, which is checked before the Google
+    host gate because that completion page is not a Google host.
+    """
+
+    page_code = is_authcode_url if code_page is None else code_page
+    if code_page is not None and code_page(p.url):
+        return "code"
     text = p.text.lower()
     inputs = _visible_inputs(p)
     host, _path = _host_path(p.url)
@@ -267,10 +278,10 @@ def classify(p: PageSnapshot) -> GeminiScreen:
         p.ready not in (None, "complete")
     ):
         return "loading"
+    if page_code(p.url):
+        return "code"
     if not _is_google(host):
         return "unknown"
-    if is_authcode_url(p.url):
-        return "code"
     if _has(text, CAPTCHA_TEXT):
         return "captcha"
     if any(i.type == "password" for i in inputs):
@@ -339,10 +350,20 @@ class GeminiFlow:
     owner help. Help leaves the browser open for operator input.
     """
 
-    def __init__(self, authorization_url: str, *, totp_available: bool = True, email: str = "") -> None:
+    def __init__(
+        self,
+        authorization_url: str,
+        *,
+        totp_available: bool = True,
+        email: str = "",
+        code_page: Callable[[str], bool] | None = None,
+    ) -> None:
         self.authorization_url = authorization_url
         self.totp_available = totp_available
         self.email = email.strip().lower()
+        # The provider's completion-page predicate; ``None`` keeps the manual
+        # authcode page (see ``classify``).
+        self.code_page = code_page
         self.sub: tuple[str, float] | None = None  # (kind, time) of the last submit
         self.same = 0
         self.totp_retries = 0
@@ -370,7 +391,7 @@ class GeminiFlow:
         return {"do": "goto", "url": url}
 
     def decide(self, p: PageSnapshot, now: float) -> GeminiAction:
-        kind = classify(p)
+        kind = classify(p, code_page=self.code_page)
         errs = detect_errors(p)
         if "too_many" in errs:
             return fail("too_many", FAIL_MSG["too_many"])

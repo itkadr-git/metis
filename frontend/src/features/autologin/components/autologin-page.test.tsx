@@ -225,6 +225,34 @@ describe("AutologinPage", () => {
     }));
   });
 
+  it("imports Antigravity credentials through the automatic sign-in queue", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({
+          created: 1,
+          queuedLogin: 1,
+          items: [{ line: 1, n: 11, result: "created" }],
+          queue: { length: 1 },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sign-in provider" }), "antigravity");
+    await user.type(screen.getByLabelText("Account batch"), "antigravity@example.com:password");
+    await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
+
+    await waitFor(() => expect(received).toEqual({
+      text: "antigravity@example.com:password",
+      provider: "antigravity",
+      keepProfiles: false,
+    }));
+  });
+
   it("adds number links without importing an account batch", async () => {
     let received: unknown;
     let accountImports = 0;

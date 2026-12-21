@@ -25,10 +25,10 @@ _RETRY_GAP_SECONDS = 30 * 60
 _QUEUE_START_GAP_SECONDS = 90
 _MAX_FAILURES = 3
 _INBOX_KINDS = frozenset({"phone", "phone_replace", "sms_code", "country"})
-_PROVIDERS = frozenset({"openai", "github_copilot", "grok", "cursor", "gemini"})
+_PROVIDERS = frozenset({"openai", "github_copilot", "grok", "cursor", "gemini", "antigravity"})
 # Required credential fields per record provider. The OpenAI/ChatGPT record
 # keeps its original completeness rule (email, password and a TOTP secret);
-# Copilot, Grok, Cursor and Gemini records need only email and password -- two-factor
+# Copilot, Grok, Cursor, Gemini and Antigravity records need only email and password -- two-factor
 # codes are taken from the stored secret when present, or asked from the
 # owner through the SMS-code inbox when not.
 _PROVIDER_REQUIRED_CREDENTIALS = {
@@ -37,6 +37,7 @@ _PROVIDER_REQUIRED_CREDENTIALS = {
     "grok": ("email", "password"),
     "cursor": ("email", "password"),
     "gemini": ("email", "password"),
+    "antigravity": ("email", "password"),
 }
 
 

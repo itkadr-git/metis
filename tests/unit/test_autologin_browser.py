@@ -553,3 +553,100 @@ async def test_find_auth_code_refuses_malformed_or_overbroad_matches(payload: ob
     session = _Session(_json(payload))
     with pytest.raises(BrowserControlError, match="find result"):
         await _client(session).find_auth_code()
+
+
+_CALLBACK_STATE = "a" * 64
+_CALLBACK_CODE = "4/0AbCdEfGhIjKlMnOpQrStUvWxYz-12345"
+_CALLBACK_URL = f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}"
+
+
+@pytest.mark.asyncio
+async def test_find_oauth_callback_maps_found_not_found_and_request_shape() -> None:
+    session = _Session(
+        _json({"found": True, "match": _CALLBACK_URL}),
+        _json({"found": False}),
+    )
+    client = _client(session)
+    assert await client.find_oauth_callback() == (_CALLBACK_CODE, _CALLBACK_STATE)
+    assert await client.find_oauth_callback() is None
+    assert [(method, path, call["json"]) for method, path, call in session.calls] == [
+        ("POST", "/find_history", {"pattern": browser.ANTIGRAVITY_CALLBACK_PATTERN}),
+        ("POST", "/find_history", {"pattern": browser.ANTIGRAVITY_CALLBACK_PATTERN}),
+    ]
+    # The pattern is pinned to the Antigravity client's own callback constants.
+    assert browser.ANTIGRAVITY_CALLBACK_PATTERN.startswith("http://localhost:51121/oauth\\-callback")
+
+
+@pytest.mark.asyncio
+async def test_find_oauth_callback_falls_back_to_page_find_for_older_agents() -> None:
+    session = _Session(
+        _json({"error": "not found"}, status=404),
+        _json({"found": True, "match": _CALLBACK_URL}),
+    )
+    assert await _client(session).find_oauth_callback() == (_CALLBACK_CODE, _CALLBACK_STATE)
+    assert [path for _method, path, _call in session.calls] == ["/find_history", "/find"]
+
+
+@pytest.mark.asyncio
+async def test_find_oauth_callback_decodes_percent_encoded_codes() -> None:
+    session = _Session(
+        _json(
+            {
+                "found": True,
+                "match": f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code=4%2F0AbCdEfGhIjKlMnOpQrStUvWxYz-12345&scope=email",
+            }
+        )
+    )
+    assert await _client(session).find_oauth_callback() == (_CALLBACK_CODE, _CALLBACK_STATE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "match",
+    [
+        "",
+        "not-a-url",
+        "http://localhost:51121/oauth-callback",  # no query at all
+        f"https://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}",  # wrong scheme
+        f"http://127.0.0.1:51121/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}",  # wrong host
+        f"http://localhost:51122/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}",  # wrong port
+        f"http://localhost:51121/oauth2callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}",  # wrong path
+        f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code=4/short",  # short code
+        f"http://localhost:51121/oauth-callback?state=xyz&code={_CALLBACK_CODE}",  # foreign state shape
+        # uppercase state
+        f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE.upper()}&code={_CALLBACK_CODE}",
+        f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}",  # missing code
+        f"http://localhost:51121/oauth-callback?code={_CALLBACK_CODE}",  # missing state
+        # duplicate code
+        f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}"
+        f"&code=4/0AbCdEfGhIjKlMnOpQrStUvWxYz-98765",
+        # foreign callback
+        f"http://evil.example/oauth-callback?state={_CALLBACK_STATE}&code={_CALLBACK_CODE}",
+        # over-long code
+        f"http://localhost:51121/oauth-callback?state={_CALLBACK_STATE}&code={'4/' + 'x' * 513}",
+    ],
+)
+async def test_find_oauth_callback_refuses_malformed_or_foreign_matches(match: str) -> None:
+    session = _Session(_json({"found": True, "match": match}))
+    with pytest.raises(BrowserControlError, match="find result"):
+        await _client(session).find_oauth_callback()
+
+
+@pytest.mark.asyncio
+async def test_find_oauth_callback_refuses_invalid_find_payloads() -> None:
+    for payload in ({"found": 1}, {}, {"found": True}, {"found": True, "match": 42}):
+        session = _Session(_json(payload))
+        with pytest.raises(BrowserControlError, match="find result"):
+            await _client(session).find_oauth_callback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parameter", ["access_token", "refresh_token", "device_code", "id_token"])
+async def test_oauth_callback_never_matches_token_parameters(parameter: str) -> None:
+    import re
+
+    url = f"{_CALLBACK_URL}&{parameter}=fixture-value"
+    assert re.search(browser.ANTIGRAVITY_CALLBACK_PATTERN, url) is None
+    session = _Session(_json({"found": True, "match": url}))
+    with pytest.raises(BrowserControlError, match="find result"):
+        await _client(session).find_oauth_callback()

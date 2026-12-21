@@ -38,6 +38,14 @@ token-refresh scheduling: wiring the stored Google refresh token into serving
 remains a separate change renewing through the existing `refresh_google_tokens`
 grant. There is no dashboard REST surface here; the local autologin console is
 the operator-facing increment.
+
+Provider seams: the service resolves the provider key, the authorization-URL
+builder, the code shape, the exchange entry point, the exchange-error mapping
+and the fixed message table through overridable methods, plus an optional
+callback-state gate (off here -- the manual code page carries no OAuth
+state). `app.modules.account_providers.antigravity_auth` is the thin subclass
+that supplies the Antigravity client identity and its loopback callback;
+every default keeps the Gemini behavior byte-for-byte.
 """
 
 from __future__ import annotations
@@ -49,7 +57,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import time
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from app.core.clients.google_oauth import (
     GoogleOAuthError,
@@ -102,6 +110,7 @@ _INTERNAL_ERROR_MESSAGE: Final[str] = "Google sign-in onboarding failed; start a
 _UNKNOWN_FLOW_MESSAGE: Final[str] = "Unknown Google sign-in flow"
 _CAPACITY_MESSAGE: Final[str] = "Too many pending Google sign-in flows; retry after one finishes"
 _CODE_SHAPE_MESSAGE: Final[str] = "The found authorization code does not fit the expected shape; start a new sign-in"
+_STATE_MISMATCH_MESSAGE: Final[str] = "The authorization callback did not match this sign-in flow; start a new sign-in"
 
 
 class GeminiSignInFlowError(Exception):
@@ -279,6 +288,22 @@ _EXPIRED_MESSAGE: Final[str] = "The Google authorization flow expired before it 
 
 _GEMINI_SIGN_IN_FLOW_STORE = GeminiSignInFlowStore()
 
+# The bounded flow store is provider-neutral machinery (an authorization URL,
+# a state value, a PKCE verifier and bounded retention); the Antigravity
+# sign-in service keeps its own instance of the same class under this alias.
+GoogleSignInFlowStore = GeminiSignInFlowStore
+
+
+@dataclass(frozen=True, slots=True)
+class _SignInMessages:
+    """The fixed credential-safe messages one provider's sign-in service answers with."""
+
+    missing_identity: str
+    missing_refresh: str
+    internal: str
+    code_shape: str
+    state_mismatch: str
+
 
 class GeminiSignInOnboardingService:
     """Sign-in onboarding of Gemini accounts into the provider account store.
@@ -310,7 +335,7 @@ class GeminiSignInOnboardingService:
 
         code_verifier, code_challenge = generate_pkce_pair()
         state_value = generate_state()
-        authorization_url = build_authorization_url(state=state_value, code_challenge=code_challenge)
+        authorization_url = self._build_authorization_url(state=state_value, code_challenge=code_challenge)
         async with self._store.lock:
             flow = self._store.create_locked(authorization_url, state_value, code_verifier)
         return GeminiSignInFlowStart(
@@ -319,8 +344,14 @@ class GeminiSignInOnboardingService:
             expires_in_seconds=self._store.seconds_remaining_locked(flow),
         )
 
-    async def complete_flow(self, flow_id: str, code: str) -> GeminiSignInFlowOutcome:
+    async def complete_flow(self, flow_id: str, code: str, state: str | None = None) -> GeminiSignInFlowOutcome:
         """Exchange one browser-found authorization code and persist the result.
+
+        ``state`` is the callback's OAuth state value for providers whose
+        completion page carries one (the Gemini manual code page carries
+        none); when the provider's gate is on, the value is compared with the
+        flow's own state under the flow lock before anything is spent on an
+        exchange.
 
         A per-flow lock serializes concurrent callers without blocking
         unrelated flows. Once a caller completes the flow, the others re-read
@@ -342,8 +373,15 @@ class GeminiSignInOnboardingService:
                     raise GeminiSignInFlowUnknownError()
                 if current is not flow or current.status in _TERMINAL_FLOW_STATUSES:
                     return self._outcome(current)
-                if not isinstance(code, str) or _AUTH_CODE_SHAPE.fullmatch(code) is None:
-                    self._store.finish_error_locked(flow, error_code="code_rejected", message=_CODE_SHAPE_MESSAGE)
+                if not isinstance(code, str) or self._code_shape().fullmatch(code) is None:
+                    self._store.finish_error_locked(
+                        flow, error_code="code_rejected", message=self._messages().code_shape
+                    )
+                    return self._outcome(flow)
+                if not self._callback_state_matches(flow, state):
+                    self._store.finish_error_locked(
+                        flow, error_code="state_mismatch", message=self._messages().state_mismatch
+                    )
                     return self._outcome(flow)
             return await self._complete_flow_locked(flow, code)
 
@@ -355,27 +393,28 @@ class GeminiSignInOnboardingService:
         """
 
         try:
-            tokens = await exchange_google_authorization_code(
-                code=code, code_verifier=flow.code_verifier, allow_direct_egress=True
-            )
-        except GoogleOAuthError as exc:
-            # Safe by contract: the Google client's messages are fixed
-            # repository constants, never server or transport text.
-            error_code = "code_rejected" if exc.code == "invalid_grant" else "google_error"
-            return await self._finish_error(flow, error_code=error_code, message=exc.message)
+            tokens = await self._exchange_authorization_code(code=code, code_verifier=flow.code_verifier)
         except Exception as exc:
-            logger.error(
-                "Google authorization exchange failed request_id=%s exception_type=%s",
-                get_request_id(),
-                type(exc).__name__,
-            )
-            return await self._finish_error(flow, error_code="google_error", message=_INTERNAL_ERROR_MESSAGE)
-        # The GEMINI descriptor declares the required refresh profile; a
-        # response without a durable refresh token never reaches the store.
+            # The mapped errors are safe by contract: the client messages are
+            # fixed repository constants, never server or transport text.
+            mapped = self._map_exchange_error(exc)
+            if mapped is None:
+                logger.error(
+                    "Google authorization exchange failed request_id=%s exception_type=%s",
+                    get_request_id(),
+                    type(exc).__name__,
+                )
+                return await self._finish_error(flow, error_code="google_error", message=self._messages().internal)
+            error_code, message = mapped
+            return await self._finish_error(flow, error_code=error_code, message=message)
+        # The descriptor declares the required refresh profile; a response
+        # without a durable refresh token never reaches the store.
         if not tokens.refresh_token or not tokens.refresh_token.strip():
-            return await self._finish_error(flow, error_code="missing_refresh", message=_MISSING_REFRESH_MESSAGE)
+            return await self._finish_error(
+                flow, error_code="missing_refresh", message=self._messages().missing_refresh
+            )
         try:
-            identity = await fetch_google_user_identity(access_token=tokens.access_token, allow_direct_egress=True)
+            identity = await self._fetch_user_identity(access_token=tokens.access_token)
         except GoogleOAuthError as exc:
             return await self._finish_error(flow, error_code="identity_failed", message=exc.message)
         except Exception as exc:
@@ -384,14 +423,16 @@ class GeminiSignInOnboardingService:
                 get_request_id(),
                 type(exc).__name__,
             )
-            return await self._finish_error(flow, error_code="identity_failed", message=_INTERNAL_ERROR_MESSAGE)
+            return await self._finish_error(flow, error_code="identity_failed", message=self._messages().internal)
         subject = identity.subject or ""
         if not subject.strip() or len(subject) > 512:
-            return await self._finish_error(flow, error_code="identity_failed", message=_MISSING_IDENTITY_MESSAGE)
+            return await self._finish_error(
+                flow, error_code="identity_failed", message=self._messages().missing_identity
+            )
         try:
             onboarded = await self._onboarding.onboard_account(
                 ProviderAccountImport(
-                    provider_key=_GEMINI_PROVIDER_KEY,
+                    provider_key=self._provider_key(),
                     account_key=subject,
                     access_token=tokens.access_token,
                     refresh_token=tokens.refresh_token,
@@ -436,6 +477,70 @@ class GeminiSignInOnboardingService:
                 return self._outcome(current)
             self._store.finish_error_locked(flow, error_code=error_code, message=message)
             return self._outcome(flow)
+
+    # -- provider seams --------------------------------------------------------
+    # Subclasses (the Antigravity sign-in) override these narrow facts only;
+    # the completion pipeline, the bounded store and the atomic failure
+    # behavior stay shared. Every default is the Gemini behavior above.
+
+    def _provider_key(self) -> str:
+        """The provider key every onboarding write is filed under."""
+
+        return _GEMINI_PROVIDER_KEY
+
+    def _build_authorization_url(self, *, state: str, code_challenge: str) -> str:
+        """The authorization URL of this provider's own OAuth client identity."""
+
+        return build_authorization_url(state=state, code_challenge=code_challenge)
+
+    def _code_shape(self) -> re.Pattern[str]:
+        """The strict shape the browser-found authorization code must fit."""
+
+        return _AUTH_CODE_SHAPE
+
+    def _callback_state_matches(self, flow: _GeminiSignInFlow, state: str | None) -> bool:
+        """Whether the handed callback state belongs to this flow.
+
+        The Gemini code page carries no OAuth state, so the gate stays off.
+        """
+
+        return True
+
+    async def _exchange_authorization_code(self, *, code: str, code_verifier: str) -> Any:
+        """Swap the browser-found code for tokens over this provider's client."""
+
+        return await exchange_google_authorization_code(
+            code=code, code_verifier=code_verifier, allow_direct_egress=True
+        )
+
+    def _map_exchange_error(self, exc: Exception) -> tuple[str, str] | None:
+        """Map one exchange failure to its ``(code, message)`` answer.
+
+        ``None`` means an unexpected internal failure: the caller logs the
+        exception type and answers with the fixed internal message.
+        """
+
+        if isinstance(exc, GoogleOAuthError):
+            if exc.code == "invalid_grant":
+                return "code_rejected", exc.message
+            return "google_error", exc.message
+        return None
+
+    async def _fetch_user_identity(self, *, access_token: str) -> Any:
+        """Prove the account identity over the shared Google userinfo endpoint."""
+
+        return await fetch_google_user_identity(access_token=access_token, allow_direct_egress=True)
+
+    def _messages(self) -> _SignInMessages:
+        """The provider's fixed credential-safe message table."""
+
+        return _SignInMessages(
+            missing_identity=_MISSING_IDENTITY_MESSAGE,
+            missing_refresh=_MISSING_REFRESH_MESSAGE,
+            internal=_INTERNAL_ERROR_MESSAGE,
+            code_shape=_CODE_SHAPE_MESSAGE,
+            state_mismatch=_STATE_MISMATCH_MESSAGE,
+        )
 
     def _outcome(self, flow: _GeminiSignInFlow) -> GeminiSignInFlowOutcome:
         if flow.status == "pending":

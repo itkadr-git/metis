@@ -9,10 +9,15 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
+from app.core.clients.antigravity import (
+    ANTIGRAVITY_OAUTH_CALLBACK_PATH,
+    ANTIGRAVITY_OAUTH_CALLBACK_PORT,
+    callback_redirect_uri,
+)
 from app.core.clients.http import lease_http_session
 from app.modules.autologin.local.screens import FrameSnapshot, InputSnapshot, PageSnapshot, SwitchSnapshot
 from app.modules.autologin.local.supervisor import BrowserControlError, BrowserWindowNotFound
@@ -39,6 +44,25 @@ _MAX_JPEG_BYTES = 2 * 1024 * 1024
 # is never logged anywhere.
 GOOGLE_AUTH_CODE_PATTERN = r"4/[0-9A-Za-z_-]{20,}"
 _AUTH_CODE_SHAPE = re.compile(r"4/[0-9A-Za-z_-]{20,512}")
+
+# The loopback OAuth callback the Antigravity authorization redirects to after
+# consent. No local server is bound: the login browser attempts to open the
+# address and the connection is refused, while the attempted address (query
+# included) stays visible to the agent's ``/find``. Like ``find_auth_code``,
+# the seam below is deliberately narrow: the pattern is derived from the
+# Antigravity client's own callback constants (never the Gemini pair), and a
+# returned match is accepted only when it parses back into exactly that
+# scheme/host/port/path with one strictly shaped code and state. The values
+# are never logged anywhere.
+_CALLBACK_QUERY_FIELD = (
+    r"(?:code=4(?:/|%2[Ff])[0-9A-Za-z_-]{20,512}|state=[0-9a-f]{64}|(?:scope|authuser|prompt|hd)=[^&\s#]+)"
+)
+ANTIGRAVITY_CALLBACK_PATTERN = (
+    re.escape(callback_redirect_uri()) + r"\?" + _CALLBACK_QUERY_FIELD + r"(?:&" + _CALLBACK_QUERY_FIELD + r")*(?=\s|$)"
+)
+_CALLBACK_CODE_SHAPE = re.compile(r"4/[0-9A-Za-z_-]{20,512}")
+_CALLBACK_STATE_SHAPE = re.compile(r"[0-9a-f]{64}")
+_CALLBACK_MAX_LENGTH = 2048
 _JPEG_FRAMES = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 
 logger = logging.getLogger(__name__)
@@ -145,7 +169,7 @@ class BrowserAgentClient:
     async def find_auth_code(self) -> str | None:
         """The one-time authorization code shown on the manual redirect page.
 
-        The only ``/find`` exposure on this client: the pattern is fixed and
+        The page-local ``/find`` exposure for Gemini: the pattern is fixed and
         the returned match is accepted only when it full-matches the strict
         authorization-code shape, so an over-broad page match can never reach
         a caller. ``None`` means the page does not show a code yet; any
@@ -163,6 +187,37 @@ class BrowserAgentClient:
         if not isinstance(match, str) or _AUTH_CODE_SHAPE.fullmatch(match) is None:
             raise BrowserControlError("Browser agent returned an unexpected find result")
         return match
+
+    async def find_oauth_callback(self) -> tuple[str, str] | None:
+        """The loopback OAuth callback address of one Antigravity authorization.
+
+        The loopback callback is read through the browser's navigation-history
+        endpoint, so Chromium's error page cannot erase it; older agents fall
+        back to the page-local ``/find``. The pattern is fixed to the
+        Antigravity client's callback address, and the returned match is
+        accepted only when it re-parses into exactly that scheme, host, port
+        and path carrying one strictly shaped ``code`` and ``state`` -- so a
+        foreign callback (another flow, provider, port or path) or a malformed
+        value can never reach a caller. ``None`` means the page does not show
+        the callback address yet; any other answer raises the fixed browser
+        error. The code and state are never logged.
+        """
+
+        try:
+            data = _json_object(
+                await self._request("POST", "/find_history", payload={"pattern": ANTIGRAVITY_CALLBACK_PATTERN})
+            )
+        except _EndpointNotFound:
+            data = _json_object(await self._request("POST", "/find", payload={"pattern": ANTIGRAVITY_CALLBACK_PATTERN}))
+        found = data.get("found")
+        if not isinstance(found, bool):
+            raise BrowserControlError("Browser agent returned an invalid find result")
+        if not found:
+            return None
+        match = data.get("match")
+        if not isinstance(match, str):
+            raise BrowserControlError("Browser agent returned an unexpected find result")
+        return _parse_oauth_callback(match)
 
     async def phone_country(self, info: Mapping[str, str]) -> dict[str, bool] | None:
         iso, dial = info.get("iso"), info.get("dial")
@@ -352,6 +407,47 @@ def _action_result(body: bytes) -> bool:
     if not isinstance(ok, bool):
         raise BrowserControlError("Browser agent returned an invalid action result")
     return ok
+
+
+def _parse_oauth_callback(url: str) -> tuple[str, str]:
+    """Re-parse one ``/find`` match into the strict ``(code, state)`` pair.
+
+    Anything that is not exactly the pinned loopback callback address -- wrong
+    scheme, host, port or path, extra credentials or fragment, a missing or
+    duplicated parameter, or a value outside its strict shape -- is refused as
+    a browser error instead of reaching a caller.
+    """
+
+    invalid = BrowserControlError("Browser agent returned an unexpected find result")
+    if not url or len(url) > _CALLBACK_MAX_LENGTH or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+        raise invalid
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise invalid from None
+    if (
+        parsed.scheme != "http"
+        or (parsed.hostname or "").lower() != "localhost"
+        or port != ANTIGRAVITY_OAUTH_CALLBACK_PORT
+        or parsed.path != ANTIGRAVITY_OAUTH_CALLBACK_PATH
+        or parsed.username is not None
+        or parsed.fragment
+    ):
+        raise invalid
+    pairs = parse_qs(parsed.query, keep_blank_values=True)
+    if set(pairs) - {"code", "state", "scope", "authuser", "prompt", "hd"} or any(
+        len(values) != 1 for values in pairs.values()
+    ):
+        raise invalid
+    codes = pairs.get("code", [])
+    states = pairs.get("state", [])
+    if len(codes) != 1 or len(states) != 1:
+        raise invalid
+    code, state = codes[0], states[0]
+    if _CALLBACK_CODE_SHAPE.fullmatch(code) is None or _CALLBACK_STATE_SHAPE.fullmatch(state) is None:
+        raise invalid
+    return code, state
 
 
 def _valid_text(value: object, limit: int, *, allow_spaces: bool = False) -> bool:
