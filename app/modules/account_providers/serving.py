@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import REAL_CLOCK, Clock
 from app.core.crypto import TokenEncryptor
+from app.core.utils.time import to_utc_naive
 from app.modules.account_providers.descriptors import ProviderDescriptor, ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
@@ -190,6 +191,45 @@ class ProviderServingPool:
                 access_expires_at=row.access_expires_at,
                 provider_project_id=row.provider_project_id,
             )
+
+    async def persist_rotation(
+        self,
+        lease: ServingLease,
+        *,
+        access_token: str,
+        refresh_token: str | None,
+        access_expires_at: datetime,
+    ) -> ServingLease | None:
+        """Commit a successful refresh, without changing selection or health."""
+
+        expires_at = to_utc_naive(access_expires_at)
+        async with self._session_factory() as session:
+            repo = ProviderAccountRepository(session, self._encryptor, registry=self._registry)
+            generation = await repo.rotate_credentials_if_unchanged(
+                lease.provider_key,
+                lease.account_key,
+                expected_access_token_encrypted=lease.expected_access_token_encrypted,
+                expected_last_refresh=lease.expected_last_refresh,
+                access_token=access_token,
+                refresh_token=refresh_token,
+                access_expires_at=expires_at,
+            )
+        if generation is None:
+            return None
+        encrypted_access, refreshed_at = generation
+        return ServingLease(
+            provider_key=lease.provider_key,
+            account_key=lease.account_key,
+            credentials=ProviderAccountCredentials(
+                access_token=access_token,
+                refresh_token=lease.credentials.refresh_token if refresh_token is None else refresh_token,
+                id_token=lease.credentials.id_token,
+            ),
+            expected_access_token_encrypted=encrypted_access,
+            expected_last_refresh=refreshed_at,
+            access_expires_at=expires_at,
+            provider_project_id=lease.provider_project_id,
+        )
 
     def report_success(self, lease: ServingLease) -> None:
         """Clear the lease's account failure health; success never cools down."""

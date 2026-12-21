@@ -590,3 +590,61 @@ async def test_store_rows_are_not_written_by_the_pool(
         assert row is not None
         assert row.state == ProviderAccountState.ACTIVE.value
         assert row.updated_at is not None
+
+
+@pytest.mark.parametrize("rotated_refresh", [None, "rotated-refresh-fixture"])
+async def test_rotation_persists_a_new_serving_generation(session_factory, encryptor, clock, rotated_refresh):
+    await _seed(session_factory, encryptor, GEMINI_PROVIDER, "gemini", provider_project_id="project-fixture")
+    pool = _pool(session_factory, encryptor, clock)
+    original = await pool.acquire(GEMINI_PROVIDER)
+    assert original is not None
+    expiry = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    replacement = await pool.persist_rotation(
+        original, access_token="rotated-access-fixture", refresh_token=rotated_refresh, access_expires_at=expiry
+    )
+    assert replacement is not None
+    assert replacement.identity == original.identity
+    assert replacement.credentials.refresh_token == (rotated_refresh or REFRESH)
+    assert replacement.credentials.id_token == ID_TOKEN
+    assert replacement.provider_project_id == "project-fixture"
+    assert replacement.access_expires_at == expiry.replace(tzinfo=None)
+    stored = await pool.acquire(GEMINI_PROVIDER)
+    assert stored == replacement
+    assert stored is not None and stored.credentials.access_token == "rotated-access-fixture"
+    assert stored.expected_access_token_encrypted != original.expected_access_token_encrypted
+    assert b"rotated-access-fixture" not in stored.expected_access_token_encrypted
+    assert await pool.report_auth_rejected(original) is False
+    assert await pool.report_auth_rejected(replacement) is True
+
+
+@pytest.mark.parametrize("intervening", ["pause", "reimport", "rotation"])
+async def test_rotation_drops_stale_writes(session_factory, encryptor, clock, intervening):
+    await _seed(session_factory, encryptor, GEMINI_PROVIDER, "gemini")
+    pool = _pool(session_factory, encryptor, clock)
+    original = await pool.acquire(GEMINI_PROVIDER)
+    assert original is not None
+    expiry = datetime(2027, 1, 1)
+    if intervening == "rotation":
+        assert (
+            await pool.persist_rotation(
+                original, access_token="winner-fixture", refresh_token=None, access_expires_at=expiry
+            )
+            is not None
+        )
+    elif intervening == "pause":
+        async with session_factory() as session:
+            repo = ProviderAccountRepository(session, encryptor)
+            row = await repo.get(GEMINI_PROVIDER.key, "gemini")
+            assert row is not None
+            row.state = ProviderAccountState.PAUSED.value
+            await session.commit()
+    else:
+        await _seed(session_factory, encryptor, GEMINI_PROVIDER, "gemini", access="reimport-fixture")
+    expected = await _stored_ciphertext(session_factory, encryptor, GEMINI_PROVIDER, "gemini")
+    assert (
+        await pool.persist_rotation(
+            original, access_token="stale-fixture", refresh_token="stale-refresh-fixture", access_expires_at=expiry
+        )
+        is None
+    )
+    assert await _stored_ciphertext(session_factory, encryptor, GEMINI_PROVIDER, "gemini") == expected

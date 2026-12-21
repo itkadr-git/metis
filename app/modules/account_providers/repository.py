@@ -21,7 +21,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import TokenEncryptor
-from app.core.utils.time import utcnow
+from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import ProviderAccount
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import ProviderKey
@@ -233,6 +233,48 @@ class ProviderAccountRepository:
             return False
         await self._session.commit()
         return True
+
+    async def rotate_credentials_if_unchanged(
+        self,
+        provider_key: ProviderKey | str,
+        account_key: str,
+        *,
+        expected_access_token_encrypted: bytes,
+        expected_last_refresh: datetime,
+        access_token: str,
+        refresh_token: str | None,
+        access_expires_at: datetime,
+    ) -> tuple[bytes, datetime] | None:
+        """Commit a refreshed grant only against the same ACTIVE generation."""
+
+        provider_value = self._resolve_provider_key(provider_key)
+        if not access_token.strip() or (refresh_token is not None and not refresh_token.strip()):
+            raise AccountProviderError("Provider credential rotation requires non-empty tokens")
+        encrypted_access = self._encryptor.encrypt(access_token)
+        refreshed_at = utcnow()
+        stmt = (
+            update(ProviderAccount)
+            .where(ProviderAccount.provider_key == provider_value)
+            .where(ProviderAccount.account_key == account_key)
+            .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
+            .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
+            .where(ProviderAccount.last_refresh == expected_last_refresh)
+            .values(
+                access_token_encrypted=encrypted_access,
+                last_refresh=refreshed_at,
+                access_expires_at=to_utc_naive(access_expires_at),
+            )
+        )
+        if refresh_token is not None:
+            stmt = stmt.values(refresh_token_encrypted=self._encryptor.encrypt(refresh_token))
+        result = await self._session.execute(
+            stmt.returning(ProviderAccount.account_key).execution_options(synchronize_session="fetch")
+        )
+        if result.scalar_one_or_none() is None:
+            await self._session.rollback()
+            return None
+        await self._session.commit()
+        return encrypted_access, refreshed_at
 
     async def set_provider_project_id_if_unchanged(
         self,
