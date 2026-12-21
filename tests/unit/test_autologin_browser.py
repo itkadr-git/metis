@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -404,6 +405,25 @@ async def test_dispatches_sign_in_controls_and_preserves_false_results() -> None
     ]
     assert session.calls[1][2]["timeout"].total > 15
     assert session.calls[4][2]["timeout"].total == 30 + len("fixture text")
+
+
+@pytest.mark.asyncio
+async def test_navigation_audit_logs_only_hosts_after_acceptance(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger=browser.__name__)
+    session = _Session(_json({"ok": True}), _json({"error": "rejected"}, 400))
+    client = _client(session)
+    url = "https://auth.openai.com/codex/device?user_code=PRIVATE-DEVICE-CODE&private=yes"
+
+    await client.goto(url)
+    with pytest.raises(BrowserControlError):
+        await client.goto("https://auth.openai.com/rejected?private=yes")
+
+    assert "client=browser.invalid" in caplog.text
+    assert "target_host=auth.openai.com" in caplog.text
+    assert caplog.text.count("Autologin browser navigation accepted") == 1
+    assert "/codex" not in caplog.text
+    assert "PRIVATE-DEVICE-CODE" not in caplog.text
+    assert "private=yes" not in caplog.text
 
 
 @pytest.mark.asyncio

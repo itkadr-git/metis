@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ _ALLOWED_KEYS = frozenset({"ctrl+a", "BackSpace", "Return", "alt+Left"})
 type _Payload = dict[str, str | int | bool | list[str]]
 _MAX_JPEG_BYTES = 2 * 1024 * 1024
 _JPEG_FRAMES = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+
+logger = logging.getLogger(__name__)
 
 
 class _EndpointNotFound(BrowserControlError):
@@ -79,6 +82,11 @@ class BrowserAgentClient:
         if not isinstance(url, str) or not _navigation_allowed(url, self._allowed_hosts):
             raise ValueError("Invalid browser navigation URL")
         await self._post("/goto", {"url": url})
+        logger.info(
+            "Autologin browser navigation accepted client=%s target_host=%s",
+            urlsplit(self._base_url).hostname or "unknown",
+            _http_host(url, https_only=True),
+        )
 
     async def wait_ready(self) -> bool:
         raw = await self._request("GET", "/ready", query={"t": 15}, timeout=25)
