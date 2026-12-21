@@ -842,7 +842,7 @@ class _CodexSSEResponse:
         self._response = response
         self.status = _codex_response_status(response)
         self.headers = _codex_response_headers(response)
-        self.content = _CodexSSEContent(response)
+        self.content: SSEContentProtocol = _CodexSSEContent(response)
 
     async def json(self, *, content_type: str | None = None) -> JsonValue:
         return cast(JsonValue, await _codex_response_json(self._response, content_type=content_type))

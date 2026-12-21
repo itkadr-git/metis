@@ -102,6 +102,9 @@ class FakeBrowser:
         self.find_calls += 1
         return self.code
 
+    async def find_oauth_callback(self) -> tuple[str, str] | None:
+        return None
+
     async def click_switch(self, match: str) -> bool:
         return True
 

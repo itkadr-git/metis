@@ -73,7 +73,7 @@ async def test_worker_onboards_real_auth_into_the_current_accounts_db(async_clie
     await worker.run()
 
     marker = store.view_onboarding(n)
-    assert marker["state"] == "done"
+    assert marker is not None and marker["state"] == "done"
     assert store.load_state(n)["state"] == "done"
     async with get_background_session() as session:
         account = await AccountsRepository(session).get_by_id(marker["account_id"])

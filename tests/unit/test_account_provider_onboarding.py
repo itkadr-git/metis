@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 import pytest
 from cryptography.fernet import Fernet
@@ -485,7 +485,7 @@ async def test_scoped_registry_rejects_providers_it_does_not_declare(
     ],
 )
 async def test_invalid_imports_fail_fast_without_plaintext_in_errors(
-    kwargs: dict[str, str], expected_role: str | None
+    kwargs: dict[str, Any], expected_role: str | None
 ) -> None:
     with pytest.raises(AccountProviderError) as error:
         _import(**kwargs)

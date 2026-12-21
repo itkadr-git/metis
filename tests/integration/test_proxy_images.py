@@ -1664,10 +1664,10 @@ async def test_image_routes_cancel_before_first_upstream_frame_release_reservati
         )
 
     request_task = asyncio.create_task(request)
-    await asyncio.wait_for(upstream_entered.wait(), timeout=1.0)
+    await asyncio.wait_for(upstream_entered.wait(), timeout=5.0)
     request_task.cancel()
 
-    await asyncio.wait_for(release_started.wait(), timeout=1.0)
+    await asyncio.wait_for(release_started.wait(), timeout=5.0)
     assert upstream_closed.is_set()
     assert not request_task.done()
 

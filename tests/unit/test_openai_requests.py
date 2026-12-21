@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from copy import deepcopy
-from typing import Mapping, cast
+from typing import Any, Mapping, cast
 
 import pytest
 from hypothesis import given, settings
@@ -131,31 +131,37 @@ def test_known_unsupported_upstream_fields_are_stripped():
 
 
 def test_responses_tool_schema_drops_only_unsupported_lookaround_patterns():
-    request = ResponsesRequest.model_validate({
-        "model": "gpt-5.1",
-        "instructions": "hi",
-        "input": [],
-        "tools": [{
-            "type": "function",
-            "name": "create_host",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "host": {
-                        "anyOf": [{
-                            "type": "string",
-                            "format": "hostname",
-                            "pattern": r"^(?=.{1,253}\.?$)[a-z0-9.-]+$",
-                        }],
+    request = ResponsesRequest.model_validate(
+        {
+            "model": "gpt-5.1",
+            "instructions": "hi",
+            "input": [],
+            "tools": [
+                {
+                    "type": "function",
+                    "name": "create_host",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "host": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "format": "hostname",
+                                        "pattern": r"^(?=.{1,253}\.?$)[a-z0-9.-]+$",
+                                    }
+                                ],
+                            },
+                            "login": {"type": "string", "pattern": r"^[\w.-]+$"},
+                        },
+                        "additionalProperties": False,
                     },
-                    "login": {"type": "string", "pattern": r"^[\w.-]+$"},
-                },
-                "additionalProperties": False,
-            },
-        }],
-    })
+                }
+            ],
+        }
+    )
 
-    schema = request.to_payload()["tools"][0]["parameters"]
+    schema = cast(Any, request.to_payload())["tools"][0]["parameters"]
     assert "pattern" not in schema["properties"]["host"]["anyOf"][0]
     assert schema["properties"]["host"]["anyOf"][0]["format"] == "hostname"
     assert schema["properties"]["login"]["pattern"] == r"^[\w.-]+$"

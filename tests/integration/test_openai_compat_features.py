@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -92,16 +92,36 @@ async def test_public_routes_drop_unsupported_tool_lookaround_patterns(async_cli
         "pattern": r"^(?=.{1,253}\.?$)[a-z0-9.-]+$",
     }
     requests = [
-        ("/v1/responses", {
-            "model": "gpt-5.2",
-            "input": "Create a host",
-            "tools": [{"type": "function", "name": "create_host", "parameters": {"type": "object", "properties": {"host": hostname}}}],
-        }),
-        ("/v1/chat/completions", {
-            "model": "gpt-5.2",
-            "messages": [{"role": "user", "content": "Create a host"}],
-            "tools": [{"type": "function", "function": {"name": "create_host", "parameters": {"type": "object", "properties": {"host": hostname}}}}],
-        }),
+        (
+            "/v1/responses",
+            {
+                "model": "gpt-5.2",
+                "input": "Create a host",
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "create_host",
+                        "parameters": {"type": "object", "properties": {"host": hostname}},
+                    }
+                ],
+            },
+        ),
+        (
+            "/v1/chat/completions",
+            {
+                "model": "gpt-5.2",
+                "messages": [{"role": "user", "content": "Create a host"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "create_host",
+                            "parameters": {"type": "object", "properties": {"host": hostname}},
+                        },
+                    }
+                ],
+            },
+        ),
     ]
     for path, payload in requests:
         response = await async_client.post(path, json=payload)
@@ -109,7 +129,7 @@ async def test_public_routes_drop_unsupported_tool_lookaround_patterns(async_cli
 
     assert len(seen) == 2
     for payload in seen:
-        forwarded = payload.to_payload()["tools"][0]["parameters"]["properties"]["host"]
+        forwarded = cast(Any, payload.to_payload())["tools"][0]["parameters"]["properties"]["host"]
         assert forwarded == {"type": "string", "format": "hostname"}
 
 

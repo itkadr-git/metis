@@ -142,6 +142,12 @@ class FakeBrowser:
     async def phone_country(self, info: dict[str, str]) -> dict[str, bool] | None:
         return None
 
+    async def find_auth_code(self) -> str | None:
+        return None
+
+    async def find_oauth_callback(self) -> tuple[str, str] | None:
+        return None
+
     async def sms_channel(self) -> dict[str, bool]:
         return {"found": False, "checked": False}
 

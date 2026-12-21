@@ -142,6 +142,9 @@ class FakeBrowser:
     async def find_auth_code(self) -> str | None:
         return None
 
+    async def find_oauth_callback(self) -> tuple[str, str] | None:
+        return None
+
     async def sms_channel(self) -> dict[str, bool]:
         return {"found": False, "checked": False}
 

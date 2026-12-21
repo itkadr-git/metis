@@ -48,8 +48,8 @@ def run_gate(repo: Path, event_name: str, event: dict, fail: str = "") -> subpro
         "printf 'VALIDATE'\n"
         "printf ' %s' \"$@\"\n"
         "printf '\\n'\n"
-        "for arg in \"$@\"; do\n"
-        "  if [ \"$arg\" = \"$FAIL_CHANGE\" ]; then exit 1; fi\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "$FAIL_CHANGE" ]; then exit 1; fi\n'
         "done\n"
         "exit 0\n"
     )

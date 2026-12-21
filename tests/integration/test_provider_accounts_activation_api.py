@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -266,7 +267,7 @@ async def _audit_rows() -> list[AuditLog]:
         return list(result.scalars().all())
 
 
-def _details(row: AuditLog) -> dict[str, object]:
+def _details(row: AuditLog) -> dict[str, Any]:
     assert row.details is not None
     return json.loads(row.details)
 

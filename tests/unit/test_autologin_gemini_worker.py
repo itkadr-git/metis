@@ -114,6 +114,9 @@ class FakeBrowser:
     async def find_auth_code(self) -> str | None:
         return "4/0AbCdEfGhIjKlMnOpQrStUvWxYz-12345"
 
+    async def find_oauth_callback(self) -> tuple[str, str] | None:
+        return None
+
     async def phone_country(self, info) -> dict | None:
         return None
 
