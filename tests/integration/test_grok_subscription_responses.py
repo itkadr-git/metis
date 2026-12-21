@@ -40,7 +40,12 @@ from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.db.models import ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
-from app.modules.account_providers.descriptors import ANTIGRAVITY_PROVIDER, GROK_PROVIDER
+from app.modules.account_providers.descriptors import (
+    ANTIGRAVITY_PROVIDER,
+    GITHUB_COPILOT_PROVIDER,
+    GROK_PROVIDER,
+    ProviderDescriptor,
+)
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.serving import ProviderServingPool
 from app.modules.account_providers.states import ProviderAccountState
@@ -368,17 +373,18 @@ async def test_grok_model_streams_over_real_responses_route(
 
 
 @pytest.mark.asyncio
-async def test_grok_model_cannot_use_an_active_antigravity_account(
-    async_client, fake_relay: _FakeRelay, grok_pool: ProviderServingPool
+@pytest.mark.parametrize("provider", [ANTIGRAVITY_PROVIDER, GITHUB_COPILOT_PROVIDER], ids=["antigravity", "copilot"])
+async def test_grok_model_cannot_use_an_active_foreign_provider_account(
+    async_client, fake_relay: _FakeRelay, grok_pool: ProviderServingPool, provider: ProviderDescriptor
 ) -> None:
     async with SessionLocal() as session:
         await ProviderAccountRepository(session, TokenEncryptor()).upsert(
             ProviderAccountSnapshot(
-                provider=ANTIGRAVITY_PROVIDER, account_key="antigravity-fixture", state=ProviderAccountState.ACTIVE
+                provider=provider, account_key="foreign-fixture", state=ProviderAccountState.ACTIVE
             ),
-            access_token="antigravity-access-fixture",
-            refresh_token="antigravity-refresh-fixture",
-            provider_project_id="antigravity-project-fixture",
+            access_token="foreign-access-fixture",
+            refresh_token="antigravity-refresh-fixture" if provider.refresh_required else None,
+            provider_project_id="antigravity-project-fixture" if provider == ANTIGRAVITY_PROVIDER else None,
         )
     await _enable_api_key_auth(async_client)
     source_id = await _create_grok_source(async_client)

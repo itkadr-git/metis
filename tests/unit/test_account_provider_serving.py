@@ -26,6 +26,7 @@ from app.modules.account_providers.accounts import ProviderAccountSnapshot
 from app.modules.account_providers.descriptors import (
     ANTIGRAVITY_PROVIDER,
     GEMINI_PROVIDER,
+    GITHUB_COPILOT_PROVIDER,
     GROK_PROVIDER,
     ProviderDescriptor,
 )
@@ -654,3 +655,23 @@ async def test_rotation_drops_stale_writes(session_factory, encryptor, clock, in
         is None
     )
     assert await _stored_ciphertext(session_factory, encryptor, GEMINI_PROVIDER, "gemini") == expected
+
+
+@pytest.mark.asyncio
+async def test_copilot_reimport_invalidates_stale_health_without_refresh_token(session_factory, encryptor, clock):
+    pool = _pool(session_factory, encryptor, clock)
+    original = None
+    for credential in ("original-fixture", "replacement-fixture"):
+        async with session_factory() as session:
+            repo = ProviderAccountRepository(session, encryptor)
+            await repo.upsert(_snapshot(GITHUB_COPILOT_PROVIDER, "same-account"), access_token=credential)
+        if credential == "original-fixture":
+            original = await pool.acquire(GITHUB_COPILOT_PROVIDER)
+    assert original is not None
+    assert original.credentials.refresh_token is None
+    assert await pool.report_auth_rejected(original) is False
+    current = await pool.acquire(GITHUB_COPILOT_PROVIDER)
+    assert current is not None
+    assert current.credentials.access_token == "replacement-fixture"
+    assert current.credentials.refresh_token is None
+    assert await pool.report_auth_rejected(current) is True
