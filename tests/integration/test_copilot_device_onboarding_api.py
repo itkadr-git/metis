@@ -468,7 +468,9 @@ async def test_proof_failure_is_terminal_and_writes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_unknown_flow_id_and_restart_loss_answer_not_found(async_client: AsyncClient):
+async def test_unknown_flow_id_and_restart_loss_answer_not_found(
+    async_client: AsyncClient, fake_copilot: _FakeCopilotClient
+):
     missing = await async_client.post(POLL_URL, json={"flowId": "does-not-exist"})
     assert missing.status_code == 404, missing.text
     assert missing.json()["error"]["code"] == "copilot_flow_not_found"

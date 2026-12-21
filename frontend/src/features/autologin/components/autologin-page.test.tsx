@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AutologinPage } from "@/features/autologin/components/autologin-page";
 import { decodeSeparator } from "@/features/autologin/utils";
+import i18n from "@/i18n";
 import { server } from "@/test/mocks/server";
 
 function renderPage(embedded = false) {
@@ -69,7 +70,10 @@ describe("AutologinPage", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.type(screen.getByLabelText("Account batch"), "user@example.com::password##JBSWY3DPEHPK3PXP");
+    const batch = screen.getByRole("textbox", { name: "Account batch" });
+    expect(screen.getByRole("combobox", { name: "Sign-in provider" })).toHaveValue("openai");
+    expect(batch).toHaveAttribute("placeholder", "email:password:TOTP secret, one account per line by default");
+    await user.type(batch, "user@example.com::password##JBSWY3DPEHPK3PXP");
     await user.type(screen.getByLabelText("Between records"), "\\n");
     await user.type(screen.getByLabelText("Email → password"), "::");
     await user.type(screen.getByLabelText("Password → TOTP"), "##");
@@ -77,6 +81,7 @@ describe("AutologinPage", () => {
     await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
 
     await waitFor(() => expect(received).toEqual({
+      provider: "openai",
       text: "user@example.com::password##JBSWY3DPEHPK3PXP",
       recordSeparator: "\n",
       emailPasswordSeparator: "::",
@@ -86,6 +91,52 @@ describe("AutologinPage", () => {
     expect(localStorage.getItem("codex-lb-autologin-account")).toBe("7");
     expect(JSON.stringify(localStorage)).not.toContain("JBSWY3DPEHPK3PXP");
     expect(JSON.stringify(localStorage)).not.toContain("password##");
+  });
+
+  it("submits a Copilot batch without a TOTP secret", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({ created: 1, queuedLogin: 1, items: [{ line: 1, n: 7, result: "created" }] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    const provider = screen.getByRole("combobox", { name: "Sign-in provider" });
+    await user.selectOptions(provider, screen.getByRole("option", { name: "GitHub Copilot" }));
+    const batch = screen.getByRole("textbox", { name: "Account batch" });
+    expect(batch).toHaveAccessibleDescription("Use email:password or email:password:TOTP secret, one account per line by default.");
+    await user.type(batch, "copilot@example.com:fixture-password");
+    await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
+
+    await waitFor(() => expect(received).toEqual({
+      provider: "github_copilot",
+      text: "copilot@example.com:fixture-password",
+      keepProfiles: false,
+    }));
+  });
+
+  it("renders the Russian provider label and Copilot format hint", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })));
+    const user = userEvent.setup();
+    await i18n.changeLanguage("ru");
+    const { unmount } = renderPage();
+
+    try {
+      const provider = screen.getByRole("combobox", { name: "Провайдер входа" });
+      expect(screen.getByRole("option", { name: "ChatGPT", selected: true })).toBeInTheDocument();
+      await user.selectOptions(provider, screen.getByRole("option", { name: "GitHub Copilot" }));
+      expect(screen.getByRole("textbox", { name: "Партия учёток" })).toHaveAccessibleDescription(
+        "Формат: почта:пароль или почта:пароль:секрет TOTP. По умолчанию одна учётка на строку.",
+      );
+      expect(screen.getByRole("button", { name: "Добавить в очередь входа" })).toBeInTheDocument();
+    } finally {
+      unmount();
+      await i18n.changeLanguage("en");
+    }
   });
 
   it("adds number links without importing an account batch", async () => {

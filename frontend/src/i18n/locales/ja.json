@@ -2310,5 +2310,9 @@
   "providerAccounts.promo.outcome.confirmation_refused": "確認が拒否されました。このアカウントのチェックボックスを確認して再試行してください。",
   "providerAccounts.promo.outcome.activation_graph_refused": "現在のプロモ状態ではこの遷移は実行できません。",
   "providerAccounts.promo.startFailed": "プロモを開始できませんでした",
-  "providerAccounts.promo.completeFailed": "プロモを完了できませんでした"
+  "providerAccounts.promo.completeFailed": "プロモを完了できませんでした",
+  "autologin.import.provider": "ログインプロバイダー",
+  "autologin.import.providerOpenai": "ChatGPT",
+  "autologin.import.providerCopilot": "GitHub Copilot",
+  "autologin.import.copilotFormat": "メールアドレス:パスワード または メールアドレス:パスワード:TOTP シークレット の形式で入力します。既定では 1 行につき 1 アカウントです。"
 }

@@ -40,7 +40,7 @@ def _validated_secret(raw: str) -> str:
     return secret
 
 
-def parse_line(line: str) -> tuple[str, str, str]:
+def parse_line(line: str, *, require_totp: bool = True) -> tuple[str, str, str]:
     """Return e-mail, password and secret, or raise a value-free error."""
     s = line.strip("\r\n")
     cut = [i for i in (s.find(c) for c in SEPS) if i >= 0]
@@ -48,14 +48,17 @@ def parse_line(line: str) -> tuple[str, str, str]:
         raise ValueError("ожидается «почта;пароль;секрет 2FA»")
     sep = s[min(cut)]
     parts = s.split(sep)
-    if len(parts) < 3:
+    if len(parts) < (3 if require_totp else 2):
         raise ValueError("ожидается три поля: почта, пароль, секрет 2FA")
     email = parts[0].strip()
-    password = sep.join(parts[1:-1]).strip()
+    has_secret = len(parts) >= 3
+    password = sep.join(parts[1:-1] if has_secret else parts[1:]).strip()
     if not EMAIL_RE.fullmatch(email):
         raise ValueError("первое поле не похоже на почту")
     if not password:
         raise ValueError("пустой пароль")
+    if not has_secret and not require_totp:
+        return email, password, ""
     try:
         secret = _validated_secret(parts[-1])
     except ValueError:
@@ -94,6 +97,8 @@ def parse_custom(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    *,
+    require_totp: bool = True,
 ) -> ParseResult | None:
     """Parse one explicitly configured batch format."""
     if record_separator is None and email_password_separator is None and password_totp_separator is None:
@@ -115,16 +120,19 @@ def parse_custom(
             errs.append({"line": ln, "reason": f"принято не больше {MAX_LINES} записей"})
             break
         try:
-            if email_sep not in raw or secret_sep not in raw.split(email_sep, 1)[1]:
+            if email_sep not in raw:
                 raise ValueError("запись не соответствует заданным разделителям")
             email, rest = raw.split(email_sep, 1)
-            password, secret = rest.rsplit(secret_sep, 1)
+            has_secret = secret_sep in rest
+            if require_totp and not has_secret:
+                raise ValueError("запись не соответствует заданным разделителям")
+            password, secret = rest.rsplit(secret_sep, 1) if has_secret else (rest, "")
             email, password = email.strip(), password.strip()
             if not EMAIL_RE.fullmatch(email):
                 raise ValueError("первое поле не похоже на почту")
             if not password:
                 raise ValueError("пустой пароль")
-            secret = _validated_secret(secret)
+            secret = _validated_secret(secret) if has_secret else ""
             _push(recs, errs, seen, ln, email, password, secret)
         except ValueError as ex:
             errs.append({"line": ln, "reason": str(ex)[:150]})
@@ -139,6 +147,7 @@ def parse(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    require_totp: bool = True,
 ) -> ParseResult: ...
 
 
@@ -150,6 +159,7 @@ def parse(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    require_totp: bool = True,
 ) -> ParseResultWithLinks: ...
 
 
@@ -162,6 +172,7 @@ def parse(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    require_totp: bool = True,
 ) -> ParseResultWithLinks: ...
 
 
@@ -173,6 +184,7 @@ def parse(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    require_totp: bool = True,
 ) -> ParseResult | ParseResultWithLinks: ...
 
 
@@ -183,11 +195,20 @@ def parse(
     record_separator: str | None = None,
     email_password_separator: str | None = None,
     password_totp_separator: str | None = None,
+    require_totp: bool = True,
 ) -> ParseResult | ParseResultWithLinks:
     """Return records, errors and optionally the unique SMS link codes."""
     if with_links:
         codes = extract_sms_links(text)[0]
-        recs, errs = parse(text, items, False, record_separator, email_password_separator, password_totp_separator)
+        recs, errs = parse(
+            text,
+            items,
+            False,
+            record_separator,
+            email_password_separator,
+            password_totp_separator,
+            require_totp,
+        )
         return recs, errs, codes
     recs: list[ImportRecord] = []
     errs: list[ImportError] = []
@@ -203,7 +224,8 @@ def parse(
                 p = str(it.get("password") or "")
                 if not p:
                     raise ValueError("пустой пароль")
-                sec = _validated_secret(str(it.get("totp") or it.get("totp_secret") or ""))
+                raw_secret = str(it.get("totp") or it.get("totp_secret") or "")
+                sec = _validated_secret(raw_secret) if raw_secret or require_totp else ""
                 _push(recs, errs, seen, ln, e, p, sec)
             except ValueError as ex:
                 reason = str(ex)[:150] if "base32" not in str(ex) else "секрет 2FA должен быть в формате base32"
@@ -212,7 +234,13 @@ def parse(
             errs.append({"line": MAX_LINES + 1, "reason": f"принято не больше {MAX_LINES} записей"})
         return recs, errs
     text = CDK_RE.sub("", text or "")
-    custom = parse_custom(text, record_separator, email_password_separator, password_totp_separator)
+    custom = parse_custom(
+        text,
+        record_separator,
+        email_password_separator,
+        password_totp_separator,
+        require_totp=require_totp,
+    )
     if custom is not None:
         return custom
     # Keep original line numbers, including service lines that may be an invalid secret.
@@ -253,11 +281,11 @@ def parse(
                     _push(recs, errs, seen, ln, m.group(1), password, sec)
                     continue
                 try:
-                    e, p, sec = parse_line(raw)
+                    e, p, sec = parse_line(raw, require_totp=require_totp)
                 except ValueError:
                     raise ValueError("после строки «почта:пароль» нет строки с секретом 2FA") from None
             else:
-                e, p, sec = parse_line(raw)
+                e, p, sec = parse_line(raw, require_totp=require_totp)
             _push(recs, errs, seen, ln, e, p, sec)
         except ValueError as ex:
             errs.append({"line": ln, "reason": str(ex)})

@@ -65,8 +65,10 @@ class FakeFactory:
         self.browser = FakeBrowser()
         self.error = error
         self.started = asyncio.Event()
+        self.allowed_hosts = None
 
-    async def start(self, n: int, attempt_id: str, profile_dir):
+    async def start(self, n: int, attempt_id: str, profile_dir, *, allowed_hosts=None):
+        self.allowed_hosts = allowed_hosts
         self.started.set()
         if self.error is not None:
             raise self.error
@@ -256,7 +258,24 @@ async def test_supervisor_delegates_ready_browser_to_attempt_worker(tmp_path) ->
         await asyncio.sleep(0.01)
 
     assert calls and store.load_state(n)["state"] == "done"
+    assert factory.allowed_hosts is None
     assert factory.browser.closed is True
+    assert store.current_attempt() is None
+    await supervisor.close()
+
+
+@pytest.mark.asyncio
+async def test_supervisor_restricts_copilot_browser_to_github(tmp_path) -> None:
+    store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    n = store.create_account("copilot@example.org", provider="github_copilot")
+    store.save_credentials(n, email="copilot@example.org", password=_PASSWORD)
+    factory = FakeFactory()
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=_done_worker_factory(store))
+
+    await supervisor.start(n)
+    await _wait_for_state(store, n, "done")
+
+    assert factory.allowed_hosts == ("github.com",)
     assert store.current_attempt() is None
     await supervisor.close()
 

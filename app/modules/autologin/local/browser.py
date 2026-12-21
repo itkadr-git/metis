@@ -51,12 +51,17 @@ class BrowserAgentClient:
         session: aiohttp.ClientSession | None = None,
         stopped: asyncio.Event | None = None,
         stop: Callable[[], Awaitable[None]] | None = None,
+        allowed_hosts: Sequence[str] | None = None,
     ) -> None:
         base_url = base_url.rstrip("/")
         if not _http_host(base_url) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
             raise ValueError("Invalid browser agent configuration")
         if urlsplit(base_url).path or "?" in base_url or "#" in base_url:
             raise ValueError("Invalid browser agent configuration")
+        hosts = tuple(allowed_hosts) if allowed_hosts is not None else ("openai.com", "chatgpt.com")
+        if not hosts or any(not host or host != host.lower() or " " in host or "/" in host for host in hosts):
+            raise ValueError("Invalid browser navigation allowlist")
+        self._allowed_hosts = hosts
         self._base_url = base_url
         self._token = token
         self._session = session
@@ -71,7 +76,7 @@ class BrowserAgentClient:
         return _page_snapshot(data)
 
     async def goto(self, url: str) -> None:
-        if not isinstance(url, str) or not _navigation_allowed(url):
+        if not isinstance(url, str) or not _navigation_allowed(url, self._allowed_hosts):
             raise ValueError("Invalid browser navigation URL")
         await self._post("/goto", {"url": url})
 
@@ -183,7 +188,7 @@ class BrowserAgentClient:
         except _EndpointNotFound:
             pass
         status = await self._status()
-        if status.state == "starting" or not _navigation_allowed(status.url):
+        if status.state == "starting" or not _navigation_allowed(status.url, self._allowed_hosts):
             raise BrowserControlError("Browser agent cannot reload the current page")
         try:
             await self._post("/go", {"url": status.url})
@@ -391,9 +396,16 @@ def _page_snapshot(data: dict[str, Any]) -> PageSnapshot:
     )
 
 
-def _navigation_allowed(url: str) -> bool:
+def _navigation_allowed(url: str, allowed_hosts: Sequence[str]) -> bool:
+    """Whether the https URL targets one of the attempt's allowlisted domains.
+
+    The default allowlist stays the OpenAI sign-in pair; a GitHub Copilot
+    attempt passes its own hosts (``github.com``) so the device-flow page can
+    be opened.
+    """
+
     host = _http_host(url, https_only=True)
-    return any(host == domain or host.endswith(f".{domain}") for domain in ("openai.com", "chatgpt.com"))
+    return any(host == domain or host.endswith(f".{domain}") for domain in allowed_hosts)
 
 
 def _metadata_label(value: object) -> str | None:

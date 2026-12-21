@@ -164,6 +164,48 @@ def test_import_batch_creates_isolated_records_without_leaking_input(store) -> N
     assert "example.org" not in report
 
 
+@pytest.mark.parametrize("totp_suffix", ["", f":{_SECRET}"])
+def test_import_batch_creates_copilot_records_with_optional_totp(store, totp_suffix: str) -> None:
+    importer = LocalAutologinImporter(store)
+
+    result = importer.import_batch(
+        f"copilot@example.org:{_PASSWORD}{totp_suffix}",
+        provider="github_copilot",
+    )
+
+    assert result["created"] == 1
+    assert store.account_provider(1) == "github_copilot"
+    assert store.credentials_complete(1)
+    assert store.queue_position(1) == (1, 1)
+
+
+def test_import_batch_copilot_custom_separator_allows_missing_totp(store) -> None:
+    importer = LocalAutologinImporter(store)
+
+    result = importer.import_batch(
+        f"copilot@example.org@@{_PASSWORD}",
+        email_password_separator="@@",
+        provider="github_copilot",
+    )
+
+    assert result["created"] == 1
+    assert result["errors"] == []
+    assert store.credentials_complete(1)
+
+
+def test_import_batch_rejects_provider_change_before_any_mutation(store) -> None:
+    importer = LocalAutologinImporter(store)
+    importer.import_batch(f"copilot@example.org:{_PASSWORD}", provider="github_copilot")
+    before = store.load_credentials(1)
+
+    with pytest.raises(LocalAutologinConflictError, match="другому провайдеру"):
+        importer.import_batch(f"new@example.org:{_PASSWORD}:{_SECRET}\ncopilot@example.org:{_PASSWORD}:{_SECRET}")
+
+    assert store.account_provider(1) == "github_copilot"
+    assert store.load_credentials(1) == before
+    assert [account["label"] for account in store.list_accounts()] == ["copilot@example.org"]
+
+
 def test_import_batch_updates_matching_credentials_and_rearms_queue(store) -> None:
     importer = LocalAutologinImporter(store)
     importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")

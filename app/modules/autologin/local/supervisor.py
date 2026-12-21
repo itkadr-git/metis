@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 from app.core.config.settings import get_settings
+from app.modules.autologin.local.copilot_worker import build_local_copilot_attempt_worker
 from app.modules.autologin.local.driver import (
     AttemptFailed,
     AttemptParked,
@@ -56,7 +57,14 @@ class BrowserHandle(Protocol):
 
 
 class BrowserFactory(Protocol):
-    async def start(self, n: int, attempt_id: str, profile_dir: Path) -> BrowserHandle: ...
+    async def start(
+        self,
+        n: int,
+        attempt_id: str,
+        profile_dir: Path,
+        *,
+        allowed_hosts: Sequence[str] | None = None,
+    ) -> BrowserHandle: ...
 
 
 class AttemptWorker(Protocol):
@@ -129,10 +137,13 @@ class LocalAutologinSupervisor:
                 return
             if self._browser_factory is None:
                 raise RuntimeError("Browser factory disappeared")
+            provider = self.store.account_provider(attempt.n)
+            browser_kwargs = {"allowed_hosts": ("github.com",)} if provider == "github_copilot" else {}
             browser = await self._browser_factory.start(
                 attempt.n,
                 attempt.attempt_id,
                 self.store.browser_dir(attempt.n) / "profile",
+                **browser_kwargs,
             )
             attempt.browser = browser
             if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser"):
@@ -390,7 +401,12 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
             )
 
             def worker_factory(n: int, attempt_id: str, browser: BrowserHandle) -> AttemptWorker:
-                return build_local_attempt_worker(
+                builder = (
+                    build_local_copilot_attempt_worker
+                    if store.account_provider(n) == "github_copilot"
+                    else build_local_attempt_worker
+                )
+                return builder(
                     store,
                     n,
                     attempt_id,

@@ -120,6 +120,7 @@ async def test_autologin_import_forwards_custom_separators_and_profile_policy(as
         "POST",
         "/accounts/import",
         payload={
+            "provider": "openai",
             "text": "user@example.com::password##JBSWY3DPEHPK3PXP",
             "record_separator": "\\n",
             "email_password_separator": "::",
@@ -130,6 +131,32 @@ async def test_autologin_import_forwards_custom_separators_and_profile_policy(as
     )
     assert "password" not in response.text
     assert "JBSWY3DPEHPK3PXP" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_forwards_copilot_provider(async_client, monkeypatch):
+    request = _request_mock(monkeypatch, {"created": 1, "queued_login": 1})
+
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={"provider": "github_copilot", "text": "user@example.com:password"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert request.await_args.kwargs["payload"]["provider"] == "github_copilot"
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_rejects_unknown_provider_before_connector(async_client, monkeypatch):
+    request = _request_mock(monkeypatch)
+
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={"provider": "unknown", "text": "user@example.com:password"},
+    )
+
+    assert response.status_code == 422
+    request.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import secrets
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.modules.autologin.local.supervisor import BrowserControlError
 logger = logging.getLogger(__name__)
 
 _PORT = 7900
+_DEFAULT_ALLOWED_HOSTS = ("openai.com", "chatgpt.com")
 _OWNER_LABEL = "io.metis.autologin.owner"
 _CONTAINER_ID = re.compile(rb"[0-9a-f]{64}")
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -59,7 +61,14 @@ class ChromiumBrowserFactory:
         self._startup_timeout = startup_timeout
         self._stop_timeout = stop_timeout
 
-    async def start(self, n: int, attempt_id: str, profile_dir: Path) -> BrowserAgentClient:
+    async def start(
+        self,
+        n: int,
+        attempt_id: str,
+        profile_dir: Path,
+        *,
+        allowed_hosts: Sequence[str] | None = None,
+    ) -> BrowserAgentClient:
         if type(n) is not int or n < 1 or not attempt_id:
             raise ValueError("Invalid Chromium attempt")
         try:
@@ -70,8 +79,15 @@ class ChromiumBrowserFactory:
         name = f"metis-login-{n}-{owner}"
         token = secrets.token_urlsafe(32)
         container = _Container(self._docker, owner, self._stop_timeout)
-        browser = BrowserAgentClient(f"http://{name}:{_PORT}", token, stopped=container.stopped, stop=container.stop)
-        args = self._create_args(name, owner, profile)
+        hosts = _DEFAULT_ALLOWED_HOSTS if allowed_hosts is None else tuple(allowed_hosts)
+        browser = BrowserAgentClient(
+            f"http://{name}:{_PORT}",
+            token,
+            stopped=container.stopped,
+            stop=container.stop,
+            allowed_hosts=hosts,
+        )
+        args = self._create_args(name, owner, profile, hosts)
         try:
             async with asyncio.timeout(self._startup_timeout):
                 await container.create(args, token)
@@ -98,7 +114,7 @@ class ChromiumBrowserFactory:
                 raise BrowserControlError("Chromium startup timed out") from None
             raise
 
-    def _create_args(self, name: str, owner: str, profile: Path) -> tuple[str, ...]:
+    def _create_args(self, name: str, owner: str, profile: Path, allowed_hosts: Sequence[str]) -> tuple[str, ...]:
         return (
             "container",
             "create",
@@ -130,6 +146,8 @@ class ChromiumBrowserFactory:
             "LOGIN_START_URL=about:blank",
             "--env",
             "RB_ALLOW_ANY=0",
+            "--env",
+            f"RB_ALLOWED_HOSTS={','.join(allowed_hosts)}",
             "--mount",
             f"type=bind,source={self._host_profile(profile)},target=/profile",
             self._image,

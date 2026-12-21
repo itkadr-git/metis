@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from app.modules.autologin.local.import_parser import ImportRecord, find_account, parse
-from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 
 _WORKING_STATES = frozenset({"active", "rate_limited"})
 _MAX_FAILURES = 3
@@ -22,14 +22,16 @@ class LocalAutologinImporter:
         email_password_separator: str | None = None,
         password_totp_separator: str | None = None,
         keep_profiles: bool = False,
+        provider: str = "openai",
     ) -> dict[str, Any]:
         records, errors = parse(
             text=text,
             record_separator=record_separator,
             email_password_separator=email_password_separator,
             password_totp_separator=password_totp_separator,
+            require_totp=provider == "openai",
         )
-        result = self.import_records(records, keep_profiles=keep_profiles)
+        result = self.import_records(records, keep_profiles=keep_profiles, provider=provider)
         result["errors"] = errors + result["errors"]
         result["queue"] = {"length": len(self._store.queue_items())}
         return result
@@ -39,7 +41,16 @@ class LocalAutologinImporter:
         records: Sequence[ImportRecord],
         *,
         keep_profiles: bool = False,
+        provider: str = "openai",
     ) -> dict[str, Any]:
+        if provider not in {"openai", "github_copilot"}:
+            raise ValueError("Unknown autologin record provider")
+        for record in records:
+            n = self._find_account(record)
+            if n is not None and self._store.account_provider(n) != provider:
+                raise LocalAutologinConflictError(
+                    f"Учётка из строки {record['line']} уже принадлежит другому провайдеру"
+                )
         result: dict[str, Any] = {
             "linked_active": 0,
             "queued_login": 0,
@@ -49,7 +60,7 @@ class LocalAutologinImporter:
             "items": [],
         }
         for record in records:
-            self._import_record(record, result, keep_profiles=keep_profiles)
+            self._import_record(record, result, keep_profiles=keep_profiles, provider=provider)
         return result
 
     def _import_record(
@@ -58,21 +69,17 @@ class LocalAutologinImporter:
         result: dict[str, Any],
         *,
         keep_profiles: bool,
+        provider: str,
     ) -> None:
-        accounts = [(account["n"], account["label"]) for account in self._store.list_accounts()]
-        n = find_account(
-            record["email"],
-            accounts,
-            self._account_email,
-            self._credentials_email,
-        )
+        n = self._find_account(record)
         credentials = {
             "email": record["email"],
             "password": record["password"],
-            "totp_secret": record["totp_secret"],
         }
+        if record["totp_secret"]:
+            credentials["totp_secret"] = record["totp_secret"]
         if n is None:
-            n = self._store.create_account(record["email"])
+            n = self._store.create_account(record["email"], provider=provider)
             self._store.set_account_email(n, record["email"])
             self._save_credentials(n, credentials, rearm=True)
             self._prepare_login(n, keep_profiles=keep_profiles)
@@ -123,6 +130,15 @@ class LocalAutologinImporter:
                 "result": "queued",
                 "saved": changed,
             }
+        )
+
+    def _find_account(self, record: ImportRecord) -> int | None:
+        accounts = [(account["n"], account["label"]) for account in self._store.list_accounts()]
+        return find_account(
+            record["email"],
+            accounts,
+            self._account_email,
+            self._credentials_email,
         )
 
     def _prepare_login(self, n: int, *, keep_profiles: bool) -> None:

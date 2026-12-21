@@ -2310,5 +2310,9 @@
   "providerAccounts.promo.outcome.confirmation_refused": "确认被拒绝。请核对此账号的勾选框后重试。",
   "providerAccounts.promo.outcome.activation_graph_refused": "当前 promo 状态不允许此状态迁移。",
   "providerAccounts.promo.startFailed": "开始 promo 失败",
-  "providerAccounts.promo.completeFailed": "完成 promo 失败"
+  "providerAccounts.promo.completeFailed": "完成 promo 失败",
+  "autologin.import.provider": "登录服务提供商",
+  "autologin.import.providerOpenai": "ChatGPT",
+  "autologin.import.providerCopilot": "GitHub Copilot",
+  "autologin.import.copilotFormat": "请使用 邮箱:密码 或 邮箱:密码:TOTP 密钥 格式，默认每行一个账号。"
 }

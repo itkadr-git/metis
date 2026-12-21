@@ -25,6 +25,16 @@ _RETRY_GAP_SECONDS = 30 * 60
 _QUEUE_START_GAP_SECONDS = 90
 _MAX_FAILURES = 3
 _INBOX_KINDS = frozenset({"phone", "phone_replace", "sms_code", "country"})
+_PROVIDERS = frozenset({"openai", "github_copilot"})
+# Required credential fields per record provider. The OpenAI/ChatGPT record
+# keeps its original completeness rule (email, password and a TOTP secret);
+# a GitHub Copilot record needs only email and password -- GitHub two-factor
+# codes are taken from the stored secret when present, or asked from the
+# owner through the SMS-code inbox when not.
+_PROVIDER_REQUIRED_CREDENTIALS = {
+    "openai": ("email", "password", "totp_secret"),
+    "github_copilot": ("email", "password"),
+}
 
 
 class LocalAutologinConflictError(Exception):
@@ -116,7 +126,9 @@ class LocalAutologinStore:
         account = self._registry()["accounts"].get(str(n))
         return dict(account) if account else None
 
-    def create_account(self, label: str) -> int:
+    def create_account(self, label: str, *, provider: str = "openai") -> int:
+        if provider not in _PROVIDERS:
+            raise ValueError("Unknown autologin record provider")
         cleaned = re.sub(r"[\x00-\x1f\t]", " ", label).strip()[:80]
         if not cleaned:
             raise ValueError("Метка учётной записи не должна быть пустой")
@@ -127,10 +139,17 @@ class LocalAutologinStore:
             registry["accounts"][str(n)] = {
                 "n": n,
                 "label": cleaned,
+                "provider": provider,
                 "created": time.time(),
             }
             self._write_json(self.root / "registry.json", registry)
         return n
+
+    def account_provider(self, n: int) -> str:
+        """The record's provider; records created before providers default to ``openai``."""
+        account = self.get_account(n)
+        provider = str((account or {}).get("provider") or "openai")
+        return provider if provider in _PROVIDERS else "openai"
 
     def set_account_email(self, n: int, email: str) -> None:
         with self._locked():
@@ -198,7 +217,7 @@ class LocalAutologinStore:
 
     def credentials_complete(self, n: int) -> bool:
         credentials = self.load_credentials(n)
-        return all(credentials.get(field) for field in ("email", "password", "totp_secret"))
+        return all(credentials.get(field) for field in _PROVIDER_REQUIRED_CREDENTIALS[self.account_provider(n)])
 
     def load_state(self, n: int) -> dict[str, Any]:
         return self._read_json(self._path("state", n))
@@ -388,7 +407,11 @@ class LocalAutologinStore:
         marker = self._read_json(self._path("onboarding", n))
         if not marker:
             return None
-        return {key: marker[key] for key in ("state", "account_id", "updated", "error") if key in marker}
+        return {
+            key: marker[key]
+            for key in ("state", "account_id", "provider", "provider_account_key", "updated", "error")
+            if key in marker
+        }
 
     def mark_onboarding(
         self,
@@ -397,6 +420,8 @@ class LocalAutologinStore:
         *,
         account_id: str | None = None,
         error: str | None = None,
+        provider: str | None = None,
+        provider_account_key: str | None = None,
     ) -> dict[str, Any]:
         with self._locked():
             marker = self._read_json(self._path("onboarding", n))
@@ -406,6 +431,10 @@ class LocalAutologinStore:
                 error=error,
                 updated=time.time(),
             )
+            if provider:
+                marker["provider"] = provider
+            if provider_account_key:
+                marker["provider_account_key"] = provider_account_key
             self._write_json(self._path("onboarding", n), marker)
         return self.view_onboarding(n) or {}
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type MouseEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Play, RefreshCw, Square, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -25,6 +25,7 @@ import {
   retryAutologin,
   submitAutologinPhone,
   submitAutologinSms,
+  type AutologinImportProvider,
 } from "@/features/autologin/api";
 import type { AutologinImportResponse } from "@/features/autologin/schemas";
 import { SmsSettingsPanel } from "@/features/autologin/components/sms-settings";
@@ -63,6 +64,9 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     const stored = Number(localStorage.getItem(SELECTED_KEY));
     return Number.isInteger(stored) && stored > 0 ? stored : null;
   });
+  const [provider, setProvider] = useState<AutologinImportProvider>("openai");
+  const copilotFormatId = useId();
+  const isCopilot = provider === "github_copilot";
   const [text, setText] = useState("");
   const [smsLinks, setSmsLinks] = useState("");
   const [recordSeparator, setRecordSeparator] = useState(savedSeparators.record ?? "");
@@ -191,6 +195,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     event.preventDefault();
     setImportResult(null);
     importMutation.mutate({
+      provider,
       text,
       recordSeparator: recordSeparator ? decodeSeparator(recordSeparator) : undefined,
       emailPasswordSeparator: emailPasswordSeparator ? decodeSeparator(emailPasswordSeparator) : undefined,
@@ -232,12 +237,28 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
           <h2 className="text-sm font-semibold">{t("autologin.import.title")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">{t("autologin.import.description")}</p>
           <form className="mt-4 space-y-4" onSubmit={submitImport}>
+            <label className="block space-y-1 text-xs">
+              <span>{t("autologin.import.provider")}</span>
+              <select
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={provider}
+                disabled={importMutation.isPending}
+                onChange={(event) => setProvider(event.target.value as AutologinImportProvider)}
+              >
+                <option value="openai">{t("autologin.import.providerOpenai")}</option>
+                <option value="github_copilot">{t("autologin.import.providerCopilot")}</option>
+              </select>
+            </label>
+            {isCopilot ? (
+              <p id={copilotFormatId} className="text-xs text-muted-foreground">{t("autologin.import.copilotFormat")}</p>
+            ) : null}
             <textarea
               className="min-h-36 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={t("autologin.import.placeholder")}
+              placeholder={isCopilot ? undefined : t("autologin.import.placeholder")}
               aria-label={t("autologin.import.batchLabel")}
+              aria-describedby={isCopilot ? copilotFormatId : undefined}
               required
             />
             <label className="block space-y-1 text-xs">

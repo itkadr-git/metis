@@ -135,6 +135,8 @@ async def test_launch_command_and_idempotent_close(
         assert args[args.index("--mount") + 1] == f"type=bind,source={profile},target=/profile"
         assert set(env) == {"PATH", "LOGIN_TOKEN"}
         assert {"--pull=never", "--rm", "no-new-privileges:true", "LOGIN_TOKEN", "--log-driver"} <= set(args)
+        assert "RB_ALLOW_ANY=0" in args
+        assert "RB_ALLOWED_HOSTS=openai.com,chatgpt.com" in args
         assert "--publish" not in args and "--privileged" not in args
         assert readiness[-1] == (f"http://{name}:7900", token)
         assert profile.stat().st_mode & 0o777 == 0o700
@@ -146,6 +148,23 @@ async def test_launch_command_and_idempotent_close(
         docker.entered["wait"].clear()
     assert docker.commands == ["create", "start", "wait", "rm"] * 2
     assert all("LOGIN_TOKEN" not in env for args, env in docker.calls if args[4] != "create")
+
+
+@pytest.mark.asyncio
+async def test_copilot_launch_forwards_only_github_to_container(
+    docker: FakeDocker, readiness: list[tuple[str, str]], tmp_path: Path
+) -> None:
+    factory = ChromiumBrowserFactory(_IMAGE, network=_NETWORK)
+
+    browser = await factory.start(1, "attempt", tmp_path / "profile", allowed_hosts=("github.com",))
+
+    args, _ = docker.calls[-2]
+    assert "RB_ALLOWED_HOSTS=github.com" in args
+    assert "RB_ALLOW_ANY=0" in args
+    assert not any(arg.startswith("RB_ALLOWED_HOSTS=") and "openai" in arg for arg in args)
+    assert browser._allowed_hosts == ("github.com",)
+    await docker.entered["wait"].wait()
+    await browser.close()
 
 
 @pytest.mark.asyncio
@@ -283,6 +302,18 @@ async def test_mapping_rejects_profile_outside_runtime_root(
 @pytest.mark.asyncio
 async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_path: Path) -> None:
     store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    openai_n = store.create_account("openai@example.org")
+    copilot_n = store.create_account("copilot@example.org", provider="github_copilot")
+    openai_worker = object()
+    copilot_worker = object()
+    monkeypatch.setattr(
+        "app.modules.autologin.local.supervisor.build_local_attempt_worker",
+        lambda *args, **kwargs: openai_worker,
+    )
+    monkeypatch.setattr(
+        "app.modules.autologin.local.supervisor.build_local_copilot_attempt_worker",
+        lambda *args, **kwargs: copilot_worker,
+    )
     monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
     monkeypatch.setenv("AUTOLOGIN_BROWSER_IMAGE", _IMAGE)
     monkeypatch.setenv("AUTOLOGIN_BROWSER_NETWORK", _NETWORK)
@@ -293,6 +324,9 @@ async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_p
         assert isinstance(supervisor._browser_factory, ChromiumBrowserFactory)
         assert supervisor._browser_factory._roots == (store.root.parent, Path("/srv/landman-data"))
         assert supervisor._worker_factory is not None
+        browser = BrowserAgentClient("http://localhost:7900", "test-token")
+        assert supervisor._worker_factory(openai_n, "openai-attempt", browser) is openai_worker
+        assert supervisor._worker_factory(copilot_n, "copilot-attempt", browser) is copilot_worker
         assert get_local_autologin_supervisor() is supervisor
     finally:
         await close_local_autologin_supervisor()

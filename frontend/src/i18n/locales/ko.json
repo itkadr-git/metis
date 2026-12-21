@@ -2310,5 +2310,9 @@
   "providerAccounts.promo.outcome.confirmation_refused": "확인이 거부되었습니다. 이 계정의 체크박스를 확인한 후 다시 시도해 주세요.",
   "providerAccounts.promo.outcome.activation_graph_refused": "현재 프로모 상태에서는 이 전환을 수행할 수 없습니다.",
   "providerAccounts.promo.startFailed": "프로모를 시작하지 못했습니다",
-  "providerAccounts.promo.completeFailed": "프로모를 완료하지 못했습니다"
+  "providerAccounts.promo.completeFailed": "프로모를 완료하지 못했습니다",
+  "autologin.import.provider": "로그인 제공업체",
+  "autologin.import.providerOpenai": "ChatGPT",
+  "autologin.import.providerCopilot": "GitHub Copilot",
+  "autologin.import.copilotFormat": "이메일:비밀번호 또는 이메일:비밀번호:TOTP 비밀 키 형식으로 입력하세요. 기본적으로 한 줄에 계정 하나를 입력합니다."
 }

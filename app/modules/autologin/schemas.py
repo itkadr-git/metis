@@ -43,6 +43,7 @@ class AutologinAccountsResponse(DashboardModel):
 
 
 class AutologinImportRequest(DashboardModel):
+    provider: Literal["openai", "github_copilot"] = "openai"
     text: str = Field(min_length=1, max_length=64 * 1024)
     record_separator: str | None = Field(default=None, max_length=32)
     email_password_separator: str | None = Field(default=None, max_length=32)

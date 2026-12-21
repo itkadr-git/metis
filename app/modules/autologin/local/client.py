@@ -58,6 +58,7 @@ class LocalAutologinClient(AutologinClient):
                     email_password_separator=data.get("email_password_separator"),
                     password_totp_separator=data.get("password_totp_separator"),
                     keep_profiles=bool(data.get("keep_profiles")),
+                    provider=str(data.get("provider") or "openai"),
                 )
             input_action = re.fullmatch(r"/accounts/(\d+)/(phone|phone_replace|phone_clear|sms_code)", path)
             if method == "POST" and input_action is not None:
