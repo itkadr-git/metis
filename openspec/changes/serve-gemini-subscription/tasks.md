@@ -20,7 +20,7 @@
 
 ## 4. Verification and release
 
-- [ ] Run focused backend/frontend checks, strict OpenSpec validation and an independent review.
+- [x] Run focused backend/frontend checks, strict OpenSpec validation and an independent review.
 - [ ] Build an isolated candidate and deploy the reviewed commit with backup and rollback.
 - [ ] Perform live Gemini sign-in and verify project/tier discovery.
 - [ ] Verify real streaming and non-streaming answers, image input and function-tool round trips.
