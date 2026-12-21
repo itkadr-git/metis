@@ -75,6 +75,19 @@ def test_classify(page: PageSnapshot, expected: s.Screen) -> None:
     assert s.classify(page) == expected
 
 
+@pytest.mark.parametrize("url", ["about:blank", "chrome://newtab/", "https://start.duckduckgo.com/"])
+def test_fresh_browser_starts_at_chatgpt_login(url: str) -> None:
+    flow = Flow()
+
+    assert flow.decide(PageSnapshot(url=url), 0) == {"do": "goto", "url": s.CHATGPT_LOGIN_URL}
+
+
+def test_known_initial_sign_in_page_does_not_add_navigation() -> None:
+    flow = Flow()
+
+    assert flow.decide(EMAIL, 0) == {"do": "fill", "kind": "email", "secret": "email", "submit": True}
+
+
 def test_sign_in_through_settings_to_consent_and_token() -> None:
     flow = Flow()
     assert flow.decide(LANDING, 0) == {"do": "goto", "url": s.CHATGPT_LOGIN_URL}

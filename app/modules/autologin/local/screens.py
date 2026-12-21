@@ -566,6 +566,8 @@ class Flow:
     def decide(self, p: PageSnapshot, now: float) -> Action:
         kind = classify(p)
         errs = detect_errors(p)
+        if self.gotos == 0 and p.url in {"about:blank", "chrome://newtab/", "https://start.duckduckgo.com/"}:
+            return self._goto(self.start_url, now)
         for k in ("too_many", "account_blocked"):
             if k in errs and kind != "logged_in":
                 return fail(k, FAIL_MSG[k])
