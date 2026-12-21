@@ -10,6 +10,12 @@ The history finder SHALL match only the pinned callback with authorization code,
 - **WHEN** the callback finder searches or parses it
 - **THEN** the URL is refused and no token reaches the onboarding exchange
 
+#### Scenario: Full provider pattern reaches history search
+
+- **GIVEN** the fixed provider callback pattern exceeds the legacy 200-character input limit
+- **WHEN** the login browser searches its navigation history
+- **THEN** it accepts the complete pattern and returns the pinned callback without truncating the search expression
+
 #### Scenario: Google callback contains an issuer field
 
 - **GIVEN** the pinned callback with valid code/state and Google's `iss` metadata
