@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -597,6 +598,18 @@ async def test_find_oauth_callback_decodes_percent_encoded_codes() -> None:
             }
         )
     )
+    assert await _client(session).find_oauth_callback() == (_CALLBACK_CODE, _CALLBACK_STATE)
+
+
+@pytest.mark.asyncio
+async def test_find_oauth_callback_accepts_google_issuer_metadata() -> None:
+    url = (
+        f"http://localhost:51121/oauth-callback?authuser=0&code={_CALLBACK_CODE}"
+        f"&iss=https://accounts.google.com&prompt=none&scope=email&state={_CALLBACK_STATE}"
+    )
+    assert re.search(browser.ANTIGRAVITY_CALLBACK_PATTERN, url) is not None
+    session = _Session(_json({"found": True, "match": url}))
+
     assert await _client(session).find_oauth_callback() == (_CALLBACK_CODE, _CALLBACK_STATE)
 
 

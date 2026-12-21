@@ -55,7 +55,7 @@ _AUTH_CODE_SHAPE = re.compile(r"4/[0-9A-Za-z_-]{20,512}")
 # scheme/host/port/path with one strictly shaped code and state. The values
 # are never logged anywhere.
 _CALLBACK_QUERY_FIELD = (
-    r"(?:code=4(?:/|%2[Ff])[0-9A-Za-z_-]{20,512}|state=[0-9a-f]{64}|(?:scope|authuser|prompt|hd)=[^&\s#]+)"
+    r"(?:code=4(?:/|%2[Ff])[0-9A-Za-z_-]{20,512}|state=[0-9a-f]{64}|(?:scope|authuser|prompt|hd|iss)=[^&\s#]+)"
 )
 ANTIGRAVITY_CALLBACK_PATTERN = (
     re.escape(callback_redirect_uri()) + r"\?" + _CALLBACK_QUERY_FIELD + r"(?:&" + _CALLBACK_QUERY_FIELD + r")*(?=\s|$)"
@@ -436,7 +436,7 @@ def _parse_oauth_callback(url: str) -> tuple[str, str]:
     ):
         raise invalid
     pairs = parse_qs(parsed.query, keep_blank_values=True)
-    if set(pairs) - {"code", "state", "scope", "authuser", "prompt", "hd"} or any(
+    if set(pairs) - {"code", "state", "scope", "authuser", "prompt", "hd", "iss"} or any(
         len(values) != 1 for values in pairs.values()
     ):
         raise invalid
