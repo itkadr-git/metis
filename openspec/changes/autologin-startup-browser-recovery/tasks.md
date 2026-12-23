@@ -7,4 +7,4 @@
 ## 2. Verification and delivery
 
 - [x] 2.1 Run focused autologin tests, lint, type and strict OpenSpec validation.
-- [ ] 2.2 Publish, deploy and verify startup recovery without starting a new sign-in.
+- [x] 2.2 Publish, deploy and verify startup recovery without starting a new sign-in.
