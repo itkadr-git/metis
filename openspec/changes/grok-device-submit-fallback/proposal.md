@@ -9,6 +9,7 @@ Two live automatic attempts reached the xAI device-code form and failed as `subm
 - Insert the device user code through CDP `Input.insertText` after the existing semantic focus, avoiding the unreliable window-keyboard path for xAI.
 - Normalize the device user code to the form's alphanumeric value without hyphens before typing.
 - Extend only the device-code text-submit fallbacks with `next`, `submit`, and their confirmation variants.
+- Allow at most three Turnstile clicks before owner help; never retype the password during the challenge.
 - Preserve the native form submit attempt and the prohibition on raw Return.
 - Record safe form diagnostics on failure: button labels, input types and filled flags only, never values, URL or credentials.
 - Add a regression that completes a signed-in device flow through `next` and another proving unavailable controls still fail without Return.

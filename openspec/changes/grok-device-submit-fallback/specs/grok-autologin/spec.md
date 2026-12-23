@@ -1,5 +1,17 @@
 ## MODIFIED Requirements
 
+### Requirement: CAPTCHA stops automatic credential submission
+
+The confirmed Cloudflare human-verification challenge SHALL allow at most three Turnstile clicks through the existing browser action before moving the attempt to owner help with a fixed message. The driver SHALL NOT retype or resubmit the password while the challenge remains.
+
+#### Scenario: Cloudflare requires the owner
+
+- **GIVEN** the combined sign-in form after a Cloudflare challenge appears
+- **WHEN** the driver recognizes the challenge
+- **THEN** it tries at most three existing captcha clicks and leaves the browser open for the owner
+- **AND** the password submission count does not increase
+
+
 ### Requirement: The xAI driver automates the sign-in screens
 
 The driver SHALL use the captured verification URL, dismiss cookies, choose email sign-in, complete split or combined credentials, enter the device code and consent, and stop at success. Recognition SHALL use stable form facts and confirmed transitions. Device submission SHALL insert the user code through CDP without hyphens and try native and text controls for `continue`, `next`, `submit`, and confirmation variants; raw Return is forbidden without a safe control.

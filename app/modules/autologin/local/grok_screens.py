@@ -106,7 +106,7 @@ type GrokScreen = Literal[
 
 
 class GrokAction(TypedDict):
-    do: Literal["goto", "fill", "click", "wait", "need", "help", "fail", "await_token"]
+    do: Literal["goto", "fill", "click", "captcha", "wait", "need", "help", "fail", "await_token"]
     url: NotRequired[str]
     kind: NotRequired[Literal["email", "password", "code", "first"]]
     what: NotRequired[Literal["sms_code"]]
@@ -279,6 +279,7 @@ class GrokFlow:
         self.totp_retries = 0
         self.unknown_since: float | None = None
         self.loading_since: float | None = None
+        self.captcha_attempts = 0
         self.gotos = 0
         self.last_goto = float("-inf")
 
@@ -310,6 +311,9 @@ class GrokFlow:
             return {"do": "help", "why": "page_stuck"}
         self.loading_since = None
         if kind == "captcha":
+            if self.captcha_attempts < 3:
+                self.captcha_attempts += 1
+                return {"do": "captcha"}
             return {"do": "help", "why": "captcha"}
         if _has_button(p, COOKIE_REJECT_BUTTONS):
             return {"do": "click", "texts": list(COOKIE_REJECT_BUTTONS)}

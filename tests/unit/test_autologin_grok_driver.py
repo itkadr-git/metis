@@ -90,6 +90,7 @@ class FakeBrowser:
         self.clicked: list[list[str]] = []
         self.focused: list[str] = []
         self.keys: list[str] = []
+        self.captcha_clicks = 0
 
     async def snapshot(self) -> PageSnapshot:
         if not self._pages:
@@ -138,6 +139,7 @@ class FakeBrowser:
         return None
 
     async def captcha_click(self, x: int, y: int) -> bool:
+        self.captcha_clicks += 1
         return True
 
     async def back(self) -> None:
@@ -398,6 +400,7 @@ async def test_cloudflare_challenge_parks_without_retyping_the_password(tmp_path
         await _driver(store, n, attempt_id, browser).run()
 
     assert browser.typed.count(PASSWORD) == 1
+    assert browser.captcha_clicks == 3
     state = store.load_state(n)
     assert state["state"] == "waiting_owner"
     assert state["step"] == "captcha"

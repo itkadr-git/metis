@@ -259,6 +259,11 @@ class GrokSignInDriver:
             await self._sleep(3 if clicked else 2)
             if clicked:
                 await self._browser.wait_ready()
+        elif kind == "captcha":
+            self._heartbeat(status="running", step="captcha", clear_error=True)
+            await self._browser.captcha_click(213, 336)
+            await self._sleep(5)
+            await self._browser.wait_ready()
         elif kind == "fill":
             await self._fill(flow, action, page)
         elif kind == "await_token":

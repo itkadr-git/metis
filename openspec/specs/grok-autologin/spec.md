@@ -140,9 +140,7 @@ are operator-facing facts and are the only published flow values.
 
 ### Requirement: CAPTCHA stops automatic credential submission
 
-The confirmed Cloudflare human-verification challenge SHALL move the attempt to
-owner help with a fixed message. The driver SHALL NOT retype or resubmit the
-password while the challenge remains.
+The confirmed Cloudflare human-verification challenge SHALL allow at most three Turnstile clicks through the existing browser action before moving the attempt to owner help with a fixed message. The driver SHALL NOT retype or resubmit the password while the challenge remains.
 
 #### Scenario: Cloudflare requires the owner
 
