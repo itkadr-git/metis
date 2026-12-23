@@ -247,4 +247,146 @@ describe("AutologinPage", () => {
     await waitFor(() => expect(received).toMatchObject({ yescaptchaKey: "new-captcha-secret" }));
     expect(input).toHaveValue("");
   });
+
+  it("names the active sign-in and its queue position in the overview", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({
+      accounts: [
+        {
+          n: 5,
+          label: "acc5",
+          email: "a5@example.com",
+          state: "active",
+          auto: { state: "auto_login", step: "signin", failures: 0, halt: false, window: true, error: null },
+          queue: { pos: 1, total: 3 },
+        },
+        {
+          n: 3,
+          label: "acc3",
+          email: "a3@example.com",
+          state: "active",
+          auto: { state: "idle", step: null, failures: 0, halt: false, window: false, error: null },
+          queue: { pos: 2, total: 3 },
+        },
+      ],
+    })));
+    renderPage();
+
+    const overview = await screen.findByText(/Now signing in: acc5 · a5@example\.com/);
+    expect(overview).toHaveTextContent("Queue position 1 of 3");
+  });
+
+  it("points at the first queued account when nothing is signing in", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({
+      accounts: [
+        {
+          n: 3,
+          label: "acc3",
+          email: "a3@example.com",
+          state: "active",
+          auto: { state: "idle", step: null, failures: 0, halt: false, window: false, error: null },
+          queue: { pos: 2, total: 4 },
+        },
+        {
+          n: 1,
+          label: "acc1",
+          email: "a1@example.com",
+          state: "active",
+          auto: { state: "idle", step: null, failures: 0, halt: false, window: false, error: null },
+          queue: { pos: 1, total: 4 },
+        },
+      ],
+    })));
+    renderPage();
+
+    const overview = await screen.findByText(/Nothing is signing in right now\. First in queue: acc1/);
+    expect(overview).toHaveTextContent("position 1 of 4");
+  });
+
+  it("filters the account list by the overview chips", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({
+      accounts: [
+        {
+          n: 1,
+          label: "acc1",
+          email: "a1@example.com",
+          state: "active",
+          auto: { state: "need_phone", step: "phone", failures: 0, halt: false, window: false, error: null },
+        },
+        {
+          n: 2,
+          label: "acc2",
+          email: "a2@example.com",
+          state: "failed",
+          error: "Wrong password",
+          auto: { state: "failed", step: null, failures: 2, halt: true, window: false, error: "Wrong password" },
+        },
+        {
+          n: 3,
+          label: "acc3",
+          email: "a3@example.com",
+          state: "active",
+          auto: { state: "idle", step: null, failures: 0, halt: false, window: false, error: null },
+          queue: { pos: 2, total: 3 },
+        },
+        {
+          n: 4,
+          label: "acc4",
+          email: "a4@example.com",
+          state: "done",
+          auto: { state: "idle", step: null, failures: 0, halt: false, window: false, error: null },
+        },
+        {
+          n: 5,
+          label: "acc5",
+          email: "a5@example.com",
+          state: "active",
+          auto: { state: "auto_login", step: "signin", failures: 0, halt: false, window: true, error: null },
+          queue: { pos: 1, total: 3 },
+        },
+      ],
+    })));
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByRole("button", { name: /^acc1/ });
+    await user.click(screen.getByRole("button", { name: "Queued · 1" }));
+    expect(screen.getByRole("button", { name: /^acc3/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^acc1/ })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Errors · 1" }));
+    expect(screen.getByRole("button", { name: /^acc2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^acc3/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Wrong password")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry sign-in" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "All · 5" }));
+    expect(screen.getByRole("button", { name: /^acc1/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^acc5/ })).toBeInTheDocument();
+  });
+
+  it("retries a failed account from its row action", async () => {
+    let retried = false;
+    const failedAccount = {
+      n: 9,
+      label: "acc9",
+      email: "a9@example.com",
+      state: "failed",
+      error: "Wrong password",
+      auto: { state: "failed", step: null, failures: 1, halt: true, window: false, error: "Wrong password" },
+    };
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [failedAccount] })),
+      http.get("/api/autologin/9/screen", () => HttpResponse.json({ error: { message: "No window" } }, { status: 404 })),
+      http.post("/api/autologin/9/retry", () => {
+        retried = true;
+        return HttpResponse.json(failedAccount);
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByRole("button", { name: "Retry sign-in" });
+    await user.click(screen.getByRole("button", { name: "Retry sign-in" }));
+    await waitFor(() => expect(retried).toBe(true));
+  });
 });

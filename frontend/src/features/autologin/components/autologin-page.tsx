@@ -34,7 +34,7 @@ import {
   submitAutologinPhone,
   submitAutologinSms,
 } from "@/features/autologin/api";
-import type { AutologinImportResponse } from "@/features/autologin/schemas";
+import type { AutologinAccount, AutologinImportResponse } from "@/features/autologin/schemas";
 import { SmsSettingsPanel } from "@/features/autologin/components/sms-settings";
 import { decodeSeparator } from "@/features/autologin/utils";
 import { readPreference, savePreference } from "@/lib/appearance-storage";
@@ -64,6 +64,44 @@ function loadSeparators() {
   }
 }
 
+export type AutologinFilter = "running" | "queued" | "attention" | "errors" | "done" | "all";
+const AUTOLOGIN_FILTERS: AutologinFilter[] = ["running", "queued", "attention", "errors", "done", "all"];
+const RUNNING_AUTO_STATES = ["auto_login", "running"];
+const ATTENTION_AUTO_STATES = ["need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"];
+
+type Translator = ReturnType<typeof useTranslation>["t"];
+
+function accountCategory(account: AutologinAccount): Exclude<AutologinFilter, "all"> | "idle" {
+  const autoState = account.auto.state;
+  if (account.auto.window || RUNNING_AUTO_STATES.includes(autoState)) return "running";
+  if (ATTENTION_AUTO_STATES.includes(autoState)) return "attention";
+  if (autoState === "failed" || autoState === "rate_limited" || account.auto.halt || Boolean(account.error || account.auto.error)) return "errors";
+  if (account.queue) return "queued";
+  if (account.state === "done" || autoState === "done") return "done";
+  return "idle";
+}
+
+function accountStopReason(account: AutologinAccount, t: Translator): string | null {
+  const error = account.auto.error || account.error;
+  if (error) return error;
+  if (account.auto.halt) return t("autologin.reason.halt");
+  if (account.auto.failures > 0) return t("autologin.reason.failures", { count: account.auto.failures });
+  return null;
+}
+
+type RowAction = { key: string; kind: "select" | "retry" };
+
+function accountRowAction(account: AutologinAccount): RowAction | null {
+  const autoState = account.auto.state;
+  if (accountCategory(account) === "running") return { key: "autologin.row.openScreen", kind: "select" };
+  if (autoState === "need_phone") return { key: "autologin.row.enterPhone", kind: "select" };
+  if (autoState === "need_sms_code") return { key: "autologin.row.enterCode", kind: "select" };
+  if (autoState === "need_help" || autoState === "waiting_owner") return { key: "autologin.row.open", kind: "select" };
+  if (autoState === "parked") return { key: "autologin.row.resume", kind: "retry" };
+  if ((autoState === "failed" || account.auto.halt) && !account.auto.window) return { key: "autologin.row.retry", kind: "retry" };
+  return null;
+}
+
 export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -82,6 +120,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const [importResult, setImportResult] = useState<AutologinImportResponse | null>(null);
   const [phone, setPhone] = useState("");
   const [sms, setSms] = useState("");
+  const [filter, setFilter] = useState<AutologinFilter>("all");
 
   const accountsQuery = useQuery({
     queryKey: ["autologin", "accounts"],
@@ -218,7 +257,22 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   };
 
   const queued = accounts.filter((account) => account.queue).sort((a, b) => (a.queue?.pos ?? 0) - (b.queue?.pos ?? 0));
-  const attention = accounts.filter((account) => ["need_phone", "need_sms_code", "need_help", "waiting_owner", "failed", "parked"].includes(account.auto.state)).length;
+  const categorized = useMemo(
+    () => accounts.map((account) => ({ account, category: accountCategory(account) })),
+    [accounts],
+  );
+  const counts = useMemo(() => {
+    const result = { running: 0, queued: 0, attention: 0, errors: 0, done: 0, idle: 0 };
+    for (const { category } of categorized) {
+      result[category] += 1;
+    }
+    return result;
+  }, [categorized]);
+  const active = categorized.find(({ category }) => category === "running")?.account ?? null;
+  const nextQueued = queued[0] ?? null;
+  const visibleAccounts = filter === "all"
+    ? accounts
+    : accounts.filter((account) => accountCategory(account) === filter);
   const busy = actionMutation.isPending;
 
   return (
@@ -232,11 +286,38 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
 
       {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage> : null}
 
-      <div className="flex flex-wrap gap-2 text-xs">
-        <Badge variant="secondary">{t("autologin.summary.total", { count: accounts.length })}</Badge>
-        <Badge variant="secondary">{t("autologin.summary.queue", { count: queued.length })}</Badge>
-        <Badge variant={attention ? "destructive" : "secondary"}>{t("autologin.summary.attention", { count: attention })}</Badge>
-      </div>
+      <section className="rounded-xl border border-border/60 bg-card p-4 sm:p-5">
+        <h2 className="text-sm font-semibold">{t("autologin.summary.title")}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {active
+            ? t("autologin.summary.active", { n: active.n, name: active.email || active.label || t("autologin.current.noEmail") })
+            : t("autologin.summary.idle")}
+          {active?.queue ? ` · ${t("autologin.current.queuePosition", active.queue)}` : ""}
+          {!active && nextQueued?.queue ? ` ${t("autologin.summary.nextInQueue", { n: nextQueued.n, pos: nextQueued.queue.pos, total: nextQueued.queue.total })}` : ""}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs" role="group" aria-label={t("autologin.filter.label")}>
+          {AUTOLOGIN_FILTERS.map((key) => {
+            const count = key === "all" ? accounts.length : counts[key];
+            const pressed = filter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={pressed}
+                onClick={() => setFilter(key)}
+                className={cn(
+                  "rounded-full border px-3 py-1 font-medium transition-colors",
+                  pressed
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-transparent text-muted-foreground hover:bg-muted/50",
+                )}
+              >
+                {t(`autologin.filter.${key}`)} · {count}
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       <div className="grid gap-5 xl:grid-cols-2">
         <section className="rounded-xl border border-border/60 bg-card p-4 sm:p-5">
@@ -395,22 +476,63 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
         </div>
         {accountsQuery.isLoading ? <SpinnerBlock /> : (
           <div className="divide-y divide-border/60">
-            {accounts.map((account) => (
-              <button
-                type="button"
-                key={account.n}
-                onClick={() => setSelectedN(account.n)}
-                className={cn("grid w-full grid-cols-[auto_minmax(0,1fr)] gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50 sm:grid-cols-[4rem_minmax(0,1fr)_auto]", selectedN === account.n && "bg-muted/60")}
-              >
-                <span className="font-mono text-xs">acc{account.n}</span>
-                <span className="min-w-0">
-                  <span className="block truncate text-sm">{account.email || account.label || t("autologin.current.noEmail")}</span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">{t(`autologin.states.${account.auto.state === "idle" ? account.state : account.auto.state}`, { defaultValue: account.stateRu || account.state })}{account.queue ? ` · ${t("autologin.current.queuePosition", account.queue)}` : ""}</span>
-                </span>
-                <Badge className="col-span-2 w-fit sm:col-span-1" variant={account.auto.state === "failed" ? "destructive" : "outline"}>{t(`autologin.states.${account.auto.state}`, { defaultValue: account.auto.state })}</Badge>
-              </button>
-            ))}
+            {visibleAccounts.map((account) => {
+              const category = accountCategory(account);
+              const reason = accountStopReason(account, t);
+              const action = accountRowAction(account);
+              const stateLabel = t(
+                `autologin.states.${account.auto.state === "idle" ? account.state : account.auto.state}`,
+                { defaultValue: account.stateRu || account.state },
+              );
+              return (
+                <div
+                  key={account.n}
+                  className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3", selectedN === account.n && "bg-muted/60")}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedN(account.n)}
+                    className="grid w-full grid-cols-[auto_minmax(0,1fr)] gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50"
+                  >
+                    <span className="font-mono text-xs">acc{account.n}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm">{account.email || account.label || t("autologin.current.noEmail")}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {stateLabel}
+                        {account.queue ? ` · ${t("autologin.current.queuePosition", account.queue)}` : ""}
+                      </span>
+                      {reason ? <span className="mt-0.5 block truncate text-xs text-destructive">{reason}</span> : null}
+                    </span>
+                  </button>
+                  <div className="flex flex-wrap items-center justify-end gap-2 py-3 pr-4">
+                    {action ? (
+                      <Button
+                        size="sm"
+                        variant={action.kind === "retry" ? "outline" : "secondary"}
+                        disabled={busy}
+                        onClick={() => {
+                          if (action.kind === "select") {
+                            setSelectedN(account.n);
+                          } else {
+                            actionMutation.mutate({ kind: "retry", n: account.n });
+                          }
+                        }}
+                      >
+                        {t(action.key)}
+                      </Button>
+                    ) : null}
+                    <Badge
+                      className="w-fit"
+                      variant={category === "errors" ? "destructive" : category === "running" ? "default" : "outline"}
+                    >
+                      {stateLabel}
+                    </Badge>
+                  </div>
+                </div>
+              );
+            })}
             {accounts.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">{t("autologin.accounts.empty")}</p> : null}
+            {accounts.length > 0 && visibleAccounts.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">{t("autologin.accounts.emptyFiltered")}</p> : null}
           </div>
         )}
       </section>
