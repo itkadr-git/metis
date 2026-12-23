@@ -11,10 +11,12 @@ from typing import Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clients import grok
+from app.core.crypto import TokenEncryptor
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, UpstreamModel
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_upstream_route
 from app.core.utils.time import utcnow
 from app.db.models import ModelSource, ProviderAccount, ProviderAccountModelSync, ProviderModelSourceBinding
+from app.db.session import get_background_session
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import ProviderAccountRepository, confirmed_provider_models
 from app.modules.account_providers.schemas import (
@@ -344,3 +346,24 @@ async def ensure_grok_subscription_source(
         logger.warning("Grok catalog setup failed exception_type=%s", type(exc).__name__)
         await _recover_attempt(session, repository, attempt)
         return GrokSourceSetup(status="setup_failed")
+
+
+async def reconcile_stored_grok_accounts() -> dict[str, int]:
+    async with get_background_session() as session:
+        accounts = ProviderAccountRepository(session, TokenEncryptor())
+        stored = await accounts.list(ProviderKey.GROK)
+        attempts, _ = await GrokCatalogRepository(session).observations([row.account_key for row in stored])
+        pending = [row.account_key for row in stored if row.account_key not in attempts and _account_block(row) is None]
+
+    outcomes: dict[str, int] = defaultdict(int)
+    for account_key in pending:
+        async with get_background_session() as session:
+            setup = await ensure_grok_subscription_source(
+                session,
+                ProviderAccountRepository(session, TokenEncryptor()),
+                account_key,
+            )
+            outcomes[setup.status if setup is not None else "not_found"] += 1
+    if pending:
+        logger.info("Grok startup catalog reconciliation accounts=%d outcomes=%s", len(pending), dict(outcomes))
+    return dict(outcomes)

@@ -25,6 +25,13 @@ from app.db.models import Account, AccountStatus
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _grok_reconcile(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    reconcile = AsyncMock(return_value={})
+    monkeypatch.setattr(scheduler_module, "reconcile_stored_grok_accounts", reconcile)
+    return reconcile
+
+
 def _account(account_id: str = "account-1") -> Account:
     return Account(
         id=account_id,
@@ -501,6 +508,7 @@ async def test_refresh_once_closes_account_read_session_before_fetch_models(
 @pytest.mark.asyncio
 async def test_refresh_once_clears_registry_when_no_active_accounts(
     monkeypatch: pytest.MonkeyPatch,
+    _grok_reconcile: AsyncMock,
 ) -> None:
     class _Leader:
         async def run_if_leader(self, fn: Callable[[], Awaitable[object]]) -> object:
@@ -536,6 +544,7 @@ async def test_refresh_once_clears_registry_when_no_active_accounts(
     scheduler = scheduler_module.ModelRefreshScheduler(interval_seconds=60, enabled=True)
     await scheduler._refresh_once()
 
+    _grok_reconcile.assert_awaited_once_with()
     clear.assert_awaited_once_with()
     invalidate.assert_called_once_with()
 
