@@ -112,6 +112,11 @@ class BrowserAgentClient:
             raise ValueError("Invalid browser input text")
         await self._post("/type", {"text": text, "human": True}, timeout=30 + len(text))
 
+    async def type_cdp(self, text: str) -> None:
+        if not _valid_text(text, _MAX_TYPED_LENGTH, allow_spaces=True):
+            raise ValueError("Invalid browser input text")
+        await self._post("/type_cdp", {"text": text}, timeout=30 + len(text))
+
     async def submit(self) -> bool:
         return await self._post_result("/submit", {})
 

@@ -6,6 +6,7 @@ Two live automatic attempts reached the xAI device-code form and failed as `subm
 
 ## What Changes
 
+- Insert the device user code through CDP `Input.insertText` after the existing semantic focus, avoiding the unreliable window-keyboard path for xAI.
 - Normalize the device user code to the form's alphanumeric value without hyphens before typing.
 - Extend only the device-code text-submit fallbacks with `next`, `submit`, and their confirmation variants.
 - Preserve the native form submit attempt and the prohibition on raw Return.

@@ -119,6 +119,9 @@ class FakeBrowser:
     async def type_text(self, text: str) -> None:
         self.typed.append(text)
 
+    async def type_cdp(self, text: str) -> None:
+        self.typed.append(text)
+
     async def submit(self) -> bool:
         return True
 
@@ -251,6 +254,9 @@ class InboxFlowBrowser(FakeBrowser):
         await super().type_text(text)
         if text == self._trigger:
             self._pages = list(self._after)
+
+    async def type_cdp(self, text: str) -> None:
+        await self.type_text(text)
 
 
 @pytest.mark.asyncio

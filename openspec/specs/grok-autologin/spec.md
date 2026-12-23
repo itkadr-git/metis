@@ -47,7 +47,7 @@ transfer.
 
 ### Requirement: The xAI driver automates the sign-in screens
 
-The driver SHALL use the captured verification URL, dismiss cookies, choose email sign-in, complete split or combined credentials, enter the device code and consent, and stop at success. Recognition SHALL use stable form facts and confirmed transitions. Device submission SHALL type the user code without hyphens and try native and text controls for `continue`, `next`, `submit`, and confirmation variants; raw Return is forbidden without a safe control.
+The driver SHALL use the captured verification URL, dismiss cookies, choose email sign-in, complete split or combined credentials, enter the device code and consent, and stop at success. Recognition SHALL use stable form facts and confirmed transitions. Device submission SHALL insert the user code through CDP without hyphens and try native and text controls for `continue`, `next`, `submit`, and confirmation variants; raw Return is forbidden without a safe control.
 
 #### Scenario: An already-signed-in profile skips the login form
 

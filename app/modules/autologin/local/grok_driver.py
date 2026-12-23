@@ -236,7 +236,11 @@ class GrokSignInDriver:
             raise AttemptFailed("focus_lost", grok_screens.FAIL_MSG["focus_lost"])
         await self._browser.key("ctrl+a")
         await self._browser.key("BackSpace")
-        await self._browser.type_text(value)
+        cdp_type = getattr(self._browser, "type_cdp", None)
+        if cdp_type is None:
+            await self._browser.type_text(value)
+        else:
+            await cdp_type(value)
         return True
 
     async def _perform(self, flow: grok_screens.GrokFlow, action: grok_screens.GrokAction, page: PageSnapshot) -> None:
