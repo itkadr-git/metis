@@ -1,0 +1,11 @@
+# Account backup and restore
+
+## Interpreting a failed import
+
+The [rollback outcome contract](spec.md#requirement-dashboard-distinguishes-rollback-failure-from-completed-rollback) separates two conflicts. A restore writes account and configuration changes before verifying them. If verification fails, the service uses local pre-restore values to undo those writes. A second failure during that step can leave some of the imported values in the database.
+
+For example, importing an older export can clear a pending deletion when it replaces an account's credentials. The local rollback snapshot keeps the deletion timestamp and history choice so a completed rollback can reinstate the original request. These markers are local work and are excluded from the portable export.
+
+The API uses fixed messages to avoid disclosing backup contents. Cached routing and settings can become stale when an import commits only partly, so the dashboard attempts each cache invalidation even if an earlier one failed. A failed import produces no success audit event.
+
+An account export covers account data, provider identities, activations and dashboard settings. A full instance recovery also needs a consistent database snapshot, the matching encryption key, deployment configuration and any separately stored queue state. See the [database guide](../../../docs/database.md#restore-failures).

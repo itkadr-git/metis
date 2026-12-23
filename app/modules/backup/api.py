@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -43,6 +44,7 @@ from app.modules.backup.errors import (
     BackupError,
     BackupKeyMismatchError,
     BackupRestoreError,
+    BackupRollbackError,
     BackupValidationError,
 )
 from app.modules.backup.schemas import BackupRestoreResponse
@@ -65,6 +67,7 @@ RESTORE_AUDIT_ACTION = "account_backup_restored"
 _INVALID_PAYLOAD_MESSAGE = "Backup payload is invalid; nothing was applied"
 _KEY_MISMATCH_MESSAGE = "Backup was produced with a different encryption key; nothing was applied"
 _RESTORE_FAILED_MESSAGE = "Restore failed and every applied change was rolled back"
+_ROLLBACK_FAILED_MESSAGE = "Restore and rollback failed. Inspect the database for partial changes before retrying."
 _BACKUP_FAILED_MESSAGE = "Backup operation failed"
 _PAYLOAD_TOO_LARGE_MESSAGE = "Backup payload exceeds the restore size bound"
 _EXPORT_FILENAME_PREFIX = "metis-account-backup"
@@ -118,6 +121,8 @@ def _dashboard_backup_error(exc: BackupError) -> AppError:
         return DashboardConflictError(_KEY_MISMATCH_MESSAGE, code="backup_key_mismatch")
     if isinstance(exc, BackupValidationError):
         return DashboardBadRequestError(_INVALID_PAYLOAD_MESSAGE, code="backup_payload_invalid")
+    if isinstance(exc, BackupRollbackError):
+        return DashboardConflictError(_ROLLBACK_FAILED_MESSAGE, code="backup_rollback_failed")
     if isinstance(exc, BackupRestoreError):
         return DashboardConflictError(_RESTORE_FAILED_MESSAGE, code="backup_restore_failed")
     return DashboardBadRequestError(_BACKUP_FAILED_MESSAGE, code="backup_failed")
@@ -152,9 +157,11 @@ async def _invalidate_restore_caches() -> None:
     surface invalidates the upstream route cache for. Each drop fires its
     cross-replica invalidation bus bump before the response leaves.
     """
-    await get_settings_cache().invalidate()
-    get_account_selection_cache().invalidate()
-    await get_upstream_route_cache().invalidate()
+    # Attempt all three invalidations even when a backend is unavailable.
+    async with AsyncExitStack() as invalidations:
+        invalidations.push_async_callback(get_upstream_route_cache().invalidate)
+        invalidations.callback(get_account_selection_cache().invalidate)
+        invalidations.push_async_callback(get_settings_cache().invalidate)
 
 
 def _restore_counts(result: BackupRestoreResult) -> dict[str, int]:
@@ -223,6 +230,11 @@ async def restore_backup(
     try:
         result = await BackupService().restore_backup(raw)
     except BackupError as exc:
+        if isinstance(exc, BackupRollbackError):
+            try:
+                await _invalidate_restore_caches()
+            except Exception:
+                logger.error("Failed to invalidate restore caches after incomplete rollback")
         raise _dashboard_backup_error(exc) from exc
     await _invalidate_restore_caches()
     counts = _restore_counts(result)

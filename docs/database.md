@@ -11,6 +11,16 @@ SQLite is the default database backend and needs no configuration. PostgreSQL is
 
 Backup this directory to preserve your data (database, encryption key, archives).
 
+## Restore failures
+
+When `POST /api/backup/restore` returns HTTP 409, check the error code:
+
+- `backup_key_mismatch`: use the encryption key that belongs to the backup. The import stopped before writing.
+- `backup_restore_failed`: the import failed and the service rolled back its changes.
+- `backup_rollback_failed`: the rollback also failed. Pause writes, inspect account states and dashboard settings, and compare them with a consistent pre-restore snapshot before retrying. If needed, recover the database together with its original encryption key, deployment configuration and separate queue state.
+
+See the [account backup and restore contract](../openspec/specs/account-backup-restore/context.md#interpreting-a-failed-import) for the scope of the export.
+
 ## Reclaiming SQLite file space
 
 Retention deletes make SQLite pages reusable but do not necessarily shrink the

@@ -30,9 +30,11 @@ from app.core.auth.dependencies import (
 from app.core.config.settings_cache import get_settings_cache
 from app.core.exceptions import DashboardPermissionError
 from app.core.ingress_limits import MAX_DECOMPRESSED_BODY_BYTES
+from app.core.upstream_proxy.cache import get_upstream_route_cache
 from app.db.models import Account, AccountStatus, AuditLog, DashboardSettings, ProviderAccount
 from app.db.session import SessionLocal
 from app.modules.accounts.api import require_preset_admin
+from app.modules.backup import service as backup_service
 from app.modules.proxy.account_cache import get_account_selection_cache
 
 pytestmark = pytest.mark.integration
@@ -298,6 +300,104 @@ async def test_restore_round_trip_restores_rows_and_invalidates_caches(async_cli
     }
     for token in PLAINTEXT_TOKENS:
         assert token not in restored.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["compensated", "rollback_failed", "cache_failure"])
+async def test_restore_reports_actual_rollback_outcome(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, outcome: str
+) -> None:
+    account_id = await _import_account(async_client)
+    document = await _export_document(async_client)
+    document["accounts"][0]["alias"] = "restored-alias"
+    settings_cache = get_settings_cache()
+    original_badges = (await settings_cache.get()).show_reset_credit_badges
+    document["settings"]["show_reset_credit_badges"] = not original_badges
+    before = await _account_snapshot(account_id)
+    selection = get_account_selection_cache()
+    route = get_upstream_route_cache()
+    generations = selection.generation, route.generation
+    observed_aliases: list[str | None] = []
+
+    async def fail_verification(*args: Any, **kwargs: Any) -> None:
+        observed_aliases.append((await _account_snapshot(account_id))[0])
+        raise RuntimeError("verification-internal-detail")
+
+    def fail_compensation(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("compensation-internal-detail")
+
+    async def fail_cache_invalidation() -> None:
+        raise RuntimeError("cache-internal-detail")
+
+    monkeypatch.setattr(backup_service.BackupService, "_verify_restore", fail_verification)
+    if outcome != "compensated":
+        monkeypatch.setattr(backup_service, "_apply_account_snapshot", fail_compensation)
+    if outcome == "cache_failure":
+        monkeypatch.setattr(settings_cache, "invalidate", fail_cache_invalidation)
+    result = await async_client.post(RESTORE_URL, json=document)
+    assert observed_aliases == ["restored-alias"]
+    assert result.status_code == 409
+    assert await _audit_rows(RESTORE_AUDIT_ACTIONS) == []
+    error = result.json()["error"]
+    after = await _account_snapshot(account_id)
+    if outcome == "compensated":
+        assert after == before
+        assert error["code"] == "backup_restore_failed"
+        assert error["message"] == "Restore failed and every applied change was rolled back"
+    else:
+        assert after[0] == "restored-alias"
+        assert error["code"] == "backup_rollback_failed"
+        assert (
+            error["message"] == "Restore and rollback failed. Inspect the database for partial changes before retrying."
+        )
+        assert selection.generation > generations[0] and route.generation > generations[1]
+        if outcome == "cache_failure":
+            assert "Failed to invalidate restore caches" in caplog.text
+    async with SessionLocal() as db:
+        persisted_badges = await db.scalar(select(DashboardSettings.show_reset_credit_badges))
+    assert persisted_badges == (original_badges if outcome == "compensated" else not original_badges)
+    if outcome != "cache_failure":
+        assert (await settings_cache.get()).show_reset_credit_badges == persisted_badges
+    for marker in (
+        *PLAINTEXT_TOKENS,
+        "internal-detail",
+        "restored-alias",
+        document["accounts"][0]["access_token_encrypted"]["data"],
+    ):
+        assert marker not in result.text and marker not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_history", [False, True])
+async def test_failed_restore_preserves_pending_deletion(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, delete_history: bool
+) -> None:
+    account_id = await _import_account(async_client)
+    document = await _export_document(async_client)
+    deleted = await async_client.delete(f"/api/accounts/{account_id}", params={"delete_history": delete_history})
+    assert deleted.status_code == 200
+
+    async def markers():
+        async with SessionLocal() as db:
+            row = await db.get(Account, account_id)
+            assert row is not None
+            return row.status, row.delete_requested_at, row.delete_history_requested
+
+    before = await markers()
+    assert before[0] == AccountStatus.DEACTIVATED and before[1] is not None and before[2] is delete_history
+    applied = []
+
+    async def fail_verification(*args: Any, **kwargs: Any) -> None:
+        applied.append(await markers())
+        raise RuntimeError("verification failed")
+
+    monkeypatch.setattr(backup_service.BackupService, "_verify_restore", fail_verification)
+    result = await async_client.post(RESTORE_URL, json=document)
+    assert applied == [(AccountStatus.ACTIVE, None, False)]
+    assert result.status_code == 409 and result.json()["error"]["code"] == "backup_restore_failed"
+    assert await markers() == before
+    assert (await _export_document(async_client))["accounts"] == []
+    assert await _audit_rows(RESTORE_AUDIT_ACTIONS) == []
 
 
 @pytest.mark.asyncio

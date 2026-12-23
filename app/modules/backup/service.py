@@ -13,8 +13,8 @@ Scope (see the ``account-backup-restore`` OpenSpec capability):
   ``AccountsRepository`` slot upsert, provider accounts through direct identity
   upserts, activation rows through direct identity upserts after their parent
   account rows, and settings through ``SettingsRepository``. Any failure
-  triggers a compensating rollback built from pre-apply column snapshots, so a
-  failed restore leaves the database as it was. Restores upsert only the
+  triggers a compensating rollback built from pre-apply column snapshots.
+  Failed compensation raises ``BackupRollbackError``. Restores upsert only the
   listed identities: rows absent from the payload -- accounts, provider
   accounts or activations -- are left untouched.
 
@@ -51,7 +51,7 @@ from app.modules.backup.codec import (
     encode_backup_document,
     serialize_backup_document,
 )
-from app.modules.backup.errors import BackupError, BackupKeyMismatchError, BackupRestoreError
+from app.modules.backup.errors import BackupError, BackupKeyMismatchError, BackupRestoreError, BackupRollbackError
 from app.modules.settings.repository import SettingsRepository
 
 _SETTINGS_ROW_ID = 1
@@ -420,14 +420,19 @@ class BackupService:
                         await session.delete(settings_row)
                 await session.commit()
         except Exception as exc:
-            raise BackupRestoreError(
+            raise BackupRollbackError(
                 "restore failed and the compensating rollback also failed; "
                 "the database may hold partial restore state and needs manual inspection",
             ) from exc
 
 
 def _snapshot_account(row: Account) -> dict[str, Any]:
-    return {key: getattr(row, key) for key in _ACCOUNT_BACKUP_COLUMNS}
+    snapshot = {key: getattr(row, key) for key in _ACCOUNT_BACKUP_COLUMNS}
+    # Local rollback must reinstate pending work that credential replacement clears.
+    if row.delete_requested_at is not None:
+        snapshot["delete_requested_at"] = row.delete_requested_at
+        snapshot["delete_history_requested"] = row.delete_history_requested
+    return snapshot
 
 
 def _snapshot_provider_account(row: ProviderAccount) -> dict[str, Any]:

@@ -31,6 +31,9 @@ class BackupKeyMismatchError(BackupValidationError):
 class BackupRestoreError(BackupError):
     """A restore failed after (or while) applying changes.
 
-    The service has attempted a compensating rollback; when the rollback
-    itself fails the message says so explicitly.
+    A failed compensating rollback raises the more specific BackupRollbackError.
     """
+
+
+class BackupRollbackError(BackupRestoreError):
+    """Compensation failed and committed restore changes may still be present."""

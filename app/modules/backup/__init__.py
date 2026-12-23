@@ -20,6 +20,7 @@ from app.modules.backup.errors import (
     BackupError,
     BackupKeyMismatchError,
     BackupRestoreError,
+    BackupRollbackError,
     BackupValidationError,
 )
 from app.modules.backup.service import BackupRestoreResult, BackupService
@@ -33,6 +34,7 @@ __all__ = [
     "BackupManifest",
     "BackupRestoreError",
     "BackupRestoreResult",
+    "BackupRollbackError",
     "BackupService",
     "BackupValidationError",
     "decode_backup_document",
