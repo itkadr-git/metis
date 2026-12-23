@@ -79,6 +79,14 @@ class AutologinRecordSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class AutoReloginCoverage:
+    ready: int
+    pending: int
+    stopped: int
+    missing_credentials: int
+
+
+@dataclass(frozen=True, slots=True)
 class ReloginTickReport:
     """Tick outcome. Carries record numbers and counts only — never emails,
     credentials, or token material."""
@@ -181,6 +189,24 @@ def plan_auto_relogin(
             continue
         plan.append((account.account_id, n))
     return plan, dict(skipped)
+
+
+def auto_relogin_coverage(
+    accounts: Sequence[MetisAccountView],
+    *,
+    store: LocalAutologinStore | None = None,
+    now: float | None = None,
+) -> AutoReloginCoverage:
+    now = time.time() if now is None else now
+    scheduler = AutoReloginScheduler(store or LocalAutologinStore.from_settings())
+    records = scheduler._record_snapshots(now=now)
+    plan, skipped = plan_auto_relogin(accounts, records, now=now)
+    return AutoReloginCoverage(
+        ready=len(plan),
+        pending=sum(skipped.get(reason, 0) for reason in (_ALREADY_QUEUED, _ACTIVE_ATTEMPT, _COOLDOWN)),
+        stopped=sum(skipped.get(reason, 0) for reason in (_HALTED, _AMBIGUOUS_IDENTITY)),
+        missing_credentials=sum(skipped.get(reason, 0) for reason in (_NO_AUTOLOGIN_RECORD, _CREDENTIALS_INCOMPLETE)),
+    )
 
 
 class AutoReloginScheduler:

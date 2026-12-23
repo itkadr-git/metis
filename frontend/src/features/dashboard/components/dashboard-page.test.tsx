@@ -340,6 +340,8 @@ describe("DashboardPage", () => {
     const overview = mockReadyDashboard();
     overview.summary.pool = {
       totalAccounts: 6, activeAccounts: 4, routableAccounts: 4, reauthRequiredAccounts: 1,
+      autologinReadyAccounts: 1, autologinPendingAccounts: 0, autologinStoppedAccounts: 0,
+      missingSigninCredentialsAccounts: 0, grokReauthRequiredAccounts: 0,
       expiredSubscriptionAccounts: 1, capacityCreditsPrimary: 900, capacityCreditsSecondary: 30_240,
       capacityCreditsMonthly: 0,
     };

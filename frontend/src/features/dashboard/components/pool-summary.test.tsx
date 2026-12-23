@@ -10,6 +10,11 @@ const pool = {
   activeAccounts: 4,
   routableAccounts: 5,
   reauthRequiredAccounts: 2,
+  autologinReadyAccounts: 1,
+  autologinPendingAccounts: 0,
+  autologinStoppedAccounts: 0,
+  missingSigninCredentialsAccounts: 1,
+  grokReauthRequiredAccounts: 1,
   expiredSubscriptionAccounts: 1,
   capacityCreditsPrimary: 450,
   capacityCreditsSecondary: 15_120,
@@ -29,8 +34,13 @@ describe("PoolSummary", () => {
     expect(screen.getByText("5")).toBeInTheDocument();
     expect(screen.getByText("Reauthentication required")).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("Ready for automatic sign-in")).toBeInTheDocument();
+    expect(screen.getByText("Sign-in credentials missing")).toBeInTheDocument();
+    expect(screen.getByText("Grok reauthentication required")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open accounts" })).toHaveAttribute("href", "/accounts");
+    expect(screen.getByRole("link", { name: "Open automatic sign-in" })).toHaveAttribute("href", "/accounts?autologin=1");
     expect(screen.getByText("Subscription expired")).toBeInTheDocument();
-    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.getByText("Subscription expired").nextElementSibling).toHaveTextContent("1");
     expect(screen.getByText("5h credits")).toBeInTheDocument();
     expect(screen.getByText("450")).toBeInTheDocument();
     expect(screen.getByText("7d credits")).toBeInTheDocument();

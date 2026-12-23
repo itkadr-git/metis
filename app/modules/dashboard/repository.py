@@ -14,6 +14,8 @@ from app.db.models import (
     AccountLimitWarmup,
     ApiKey,
     DashboardSettings,
+    ProviderAccount,
+    ProviderAccountModelSync,
     RequestLog,
     UsageHistory,
 )
@@ -86,6 +88,22 @@ class DashboardRepository:
 
     async def list_accounts(self) -> list[Account]:
         return await self._accounts_repo.list_accounts()
+
+    async def count_grok_reauth_required(self) -> int:
+        stmt = (
+            select(func.count(ProviderAccount.account_key.distinct()))
+            .select_from(ProviderAccount)
+            .outerjoin(
+                ProviderAccountModelSync,
+                (ProviderAccountModelSync.provider_key == ProviderAccount.provider_key)
+                & (ProviderAccountModelSync.account_key == ProviderAccount.account_key),
+            )
+            .where(
+                ProviderAccount.provider_key == "grok",
+                (ProviderAccount.state == "reauth_required") | (ProviderAccountModelSync.status == "reauth_required"),
+            )
+        )
+        return int((await self._session.scalar(stmt)) or 0)
 
     async def latest_usage_by_account(self, window: str) -> dict[str, UsageHistory]:
         return await self._usage_repo.latest_by_account(window=window)

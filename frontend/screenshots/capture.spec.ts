@@ -31,6 +31,7 @@ import {
   createConversationEntry,
   createConversationsResponse,
   createDashboardAuthSession,
+  createDashboardProjections,
   createDefaultDashboardRoles,
   createDefaultDashboardUsers,
   createOidcAuthProvider,
@@ -74,6 +75,7 @@ async function interceptApi(
   session: SessionOverride = authSession,
   accountList = accounts,
   consent: TelemetryConsent = telemetryConsent,
+  overviewData = overview,
 ) {
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
@@ -89,7 +91,16 @@ async function interceptApi(
     }
     if (p === "/api/role-mappings/assignable-roles") return fulfill(route, createDefaultDashboardRoles());
     if (p === "/api/role-mappings") return fulfill(route, []);
-    if (p === "/api/dashboard/overview") return fulfill(route, overview);
+    if (p === "/api/dashboard/overview") return fulfill(route, overviewData);
+    if (p === "/api/dashboard/projections") return fulfill(route, createDashboardProjections());
+    if (p === "/api/runtime/version") return fulfill(route, {
+      currentVersion: "1.27.0-rc.1",
+      latestVersion: "1.27.0-rc.1",
+      updateAvailable: false,
+      checkedAt: "2026-12-23T00:00:00Z",
+      source: "github",
+      releaseUrl: "https://github.com/itkadr-git/metis/releases/latest",
+    });
     if (p === "/api/request-logs/options") return fulfill(route, filterOptions);
     if (p === "/api/request-logs") {
       const limit = Math.max(1, Number(url.searchParams.get("limit") ?? 50));
@@ -964,3 +975,35 @@ test.describe("Japanese locale", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
   });
 });
+
+for (const width of [390, 1440]) {
+  test(`pool recovery actions stay readable at ${width}px`, async ({ page }, testInfo) => {
+    const pool = {
+      totalAccounts: 8,
+      activeAccounts: 4,
+      routableAccounts: 5,
+      expiredSubscriptionAccounts: 0,
+      capacityCreditsPrimary: 450,
+      capacityCreditsSecondary: 15_120,
+      capacityCreditsMonthly: 2_268,
+      reauthRequiredAccounts: 2,
+      autologinReadyAccounts: 1,
+      autologinPendingAccounts: 0,
+      autologinStoppedAccounts: 0,
+      missingSigninCredentialsAccounts: 1,
+      grokReauthRequiredAccounts: 1,
+    };
+    await interceptApi(page, authSession, accounts, telemetryConsent, {
+      ...overview,
+      summary: { ...overview.summary, pool },
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${BASE_URL}/dashboard?lang=ru`);
+
+    await expect(page.getByText("Нет данных для входа", { exact: true })).toBeVisible();
+    await expect(page.getByText("Grok: повторный вход", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Открыть автовход" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath(`pool-recovery-${width}.png`), fullPage: true });
+  });
+}

@@ -8,7 +8,7 @@ import pytest
 
 from app.core.crypto import TokenEncryptor
 from app.core.utils.time import naive_utc_to_epoch, utcnow
-from app.db.models import Account, AccountStatus, ApiKey, RequestLog
+from app.db.models import Account, AccountStatus, ApiKey, ProviderAccount, ProviderAccountModelSync, RequestLog
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.schemas import AccountSummary
@@ -109,11 +109,48 @@ async def test_dashboard_overview_pool_summary(async_client, db_setup):
         "activeAccounts": 3,
         "routableAccounts": 4,
         "reauthRequiredAccounts": 2,
+        "autologinReadyAccounts": 0,
+        "autologinPendingAccounts": 0,
+        "autologinStoppedAccounts": 0,
+        "missingSigninCredentialsAccounts": 0,
+        "grokReauthRequiredAccounts": 0,
         "expiredSubscriptionAccounts": 2,
         "capacityCreditsPrimary": 450,
         "capacityCreditsSecondary": 15120,
         "capacityCreditsMonthly": 2268,
     }
+
+
+@pytest.mark.asyncio
+async def test_dashboard_pool_counts_grok_rejected_grant(async_client, db_setup):
+    now = utcnow()
+    async with SessionLocal() as session:
+        session.add(
+            ProviderAccount(
+                provider_key="grok",
+                account_key="active-but-rejected",
+                state="active",
+                access_token_encrypted=b"encrypted",
+                last_refresh=now,
+            )
+        )
+        session.add(
+            ProviderAccountModelSync(
+                provider_key="grok",
+                account_key="active-but-rejected",
+                attempt_id="attempt-1",
+                attempted_at=now,
+                status="reauth_required",
+                grant_refreshed_at=now,
+            )
+        )
+        await session.commit()
+
+    await prepare_read_snapshot("/api/dashboard/overview")
+    response = await async_client.get("/api/dashboard/overview?timeframe=1d")
+
+    assert response.status_code == 200
+    assert response.json()["summary"]["pool"]["grokReauthRequiredAccounts"] == 1
 
 
 @pytest.mark.asyncio

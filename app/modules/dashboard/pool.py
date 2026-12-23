@@ -6,6 +6,7 @@ from app.core.crypto import TokenEncryptor
 from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountStatus
 from app.modules.accounts.schemas import AccountSummary
+from app.modules.autologin.relogin import AutoReloginCoverage
 from app.modules.dashboard.schemas import DashboardPoolSummary
 from app.modules.proxy.account_eligibility import (
     ROUTABLE_STATUSES,
@@ -20,6 +21,8 @@ def build_pool_summary(
     *,
     now: datetime,
     encryptor: TokenEncryptor,
+    autologin: AutoReloginCoverage | None = None,
+    grok_reauth_required: int = 0,
 ) -> DashboardPoolSummary:
     by_id = {summary.account_id: summary for summary in summaries}
     today = now.date()
@@ -51,11 +54,17 @@ def build_pool_summary(
             primary += summary.capacity_credits_primary or 0.0
         secondary += summary.capacity_credits_secondary or 0.0
 
+    recovery = autologin or AutoReloginCoverage(ready=0, pending=0, stopped=0, missing_credentials=0)
     return DashboardPoolSummary(
         total_accounts=len(accounts),
         active_accounts=active,
         routable_accounts=routable,
         reauth_required_accounts=reauth,
+        autologin_ready_accounts=recovery.ready,
+        autologin_pending_accounts=recovery.pending,
+        autologin_stopped_accounts=recovery.stopped,
+        missing_signin_credentials_accounts=recovery.missing_credentials,
+        grok_reauth_required_accounts=grok_reauth_required,
         expired_subscription_accounts=expired,
         capacity_credits_primary=primary,
         capacity_credits_secondary=secondary,

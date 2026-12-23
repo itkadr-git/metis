@@ -16,6 +16,7 @@ from app.modules.autologin.relogin import (
     AutologinRecordSnapshot,
     AutoReloginScheduler,
     MetisAccountView,
+    auto_relogin_coverage,
     plan_auto_relogin,
 )
 
@@ -359,6 +360,32 @@ async def test_later_tick_reaches_eligible_account_beyond_scan_prefix(store) -> 
     assert second.enqueued_records == (n,)
     assert second.scan_truncated is True
     assert store.queue_position(n) == (1, 1)
+
+
+def test_coverage_groups_accounts_by_operator_action(store) -> None:
+    _record(store, "ready@example.org", account_id="ready")
+    _record(store, "cooling@example.org", account_id="cooling", last_attempt=_NOW - 60)
+    _record(store, "halted@example.org", account_id="halted", halt=True)
+    _record(store, "incomplete@example.org", account_id="incomplete", complete=False)
+    _record(store, "other@example.org", account_id="other")
+
+    coverage = auto_relogin_coverage(
+        [
+            _view("ready@example.org", "ready"),
+            _view("cooling@example.org", "cooling"),
+            _view("halted@example.org", "halted"),
+            _view("incomplete@example.org", "incomplete"),
+            _view("missing@example.org", "missing"),
+            _view("ready@example.org", "active", AccountStatus.ACTIVE),
+        ],
+        store=store,
+        now=_NOW,
+    )
+
+    assert coverage.ready == 1
+    assert coverage.pending == 1
+    assert coverage.stopped == 1
+    assert coverage.missing_credentials == 2
 
 
 async def test_scheduler_never_claims_or_drives_attempts(tmp_path) -> None:

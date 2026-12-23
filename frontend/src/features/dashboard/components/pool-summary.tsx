@@ -1,5 +1,6 @@
 import { Gauge, ShieldAlert, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
 import { cn } from "@/lib/utils";
@@ -11,7 +12,7 @@ export type PoolSummaryProps = {
 
 export function PoolSummary({ pool }: PoolSummaryProps) {
   const { t } = useTranslation();
-  const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0;
+  const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
   const groups = [
     {
       title: "accounts", icon: Users, tone: "text-teal-700 dark:text-teal-300",
@@ -26,6 +27,11 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
       tone: attention ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
       rows: [
         ["reauth", pool.reauthRequiredAccounts],
+        ["autologinReady", pool.autologinReadyAccounts],
+        ["autologinPending", pool.autologinPendingAccounts],
+        ["autologinStopped", pool.autologinStoppedAccounts],
+        ["missingSignin", pool.missingSigninCredentialsAccounts],
+        ["grokReauth", pool.grokReauthRequiredAccounts],
         ["expired", pool.expiredSubscriptionAccounts],
       ],
     },
@@ -61,6 +67,16 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
               </div>
             ))}
           </dl>
+          {title === "attention" ? (
+            <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-xs">
+              <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts">
+                {t("dashboard.pool.accountsAction")}
+              </Link>
+              <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts?autologin=1">
+                {t("dashboard.pool.autologinAction")}
+              </Link>
+            </div>
+          ) : null}
         </div>
       ))}
     </section>

@@ -166,3 +166,7 @@ Sequential imports reuse the existing single-file request and refresh hook. A ba
 The key editor uses [conditional assignments](../api-keys/spec.md) when changing sources. Selecting the first source on an unrestricted key narrows access to the selected set. Removing the last one and explicitly accepting the change lifts the restriction for sources that allow implicit access. A managed Grok source requires explicit assignment. When the saved policy has changed since the draft was opened, review the latest assignments before deciding again.
 
 The edit form uses one scrolling body for both columns. On compact screens the columns stack; independent height limits would add up to more than the viewport. The header and action bar stay outside the scroll region, including when a policy conflict replaces the editable fields.
+
+## Pool recovery actions
+
+The pool attention card derives ChatGPT readiness, pending, stopped and missing-credential counts from the same planner snapshots used by automatic reauthentication. A Grok account counts when its lifecycle or latest catalog attempt requires reauthentication, including a locally active row whose saved grant was rejected. Counts contain no identities or provider error bodies. The accounts link opens the normal account list; the automatic sign-in link opens the existing Accounts dialog with `?autologin=1`. Every shipped locale carries the new labels and actions.

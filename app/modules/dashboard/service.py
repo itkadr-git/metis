@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core import usage as usage_core
+from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.usage.types import UsageWindowRow
@@ -11,6 +12,7 @@ from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import UsageHistory
 from app.modules.accounts.mappers import build_account_summaries
 from app.modules.accounts.usage_time_rollup_read import LabeledWindow
+from app.modules.autologin.relogin import MetisAccountView, auto_relogin_coverage
 from app.modules.dashboard.builders import (
     build_dashboard_overview_summary,
     build_overview_timeframe,
@@ -170,6 +172,22 @@ class DashboardService:
             ),
         )
 
+        autologin = None
+        if get_settings().autologin_backend == "internal":
+            autologin = auto_relogin_coverage(
+                [
+                    MetisAccountView(
+                        account_id=account.id,
+                        email=account.email,
+                        status=account.status,
+                        chatgpt_account_id=account.chatgpt_account_id,
+                        workspace_id=account.workspace_id,
+                    )
+                    for account in accounts
+                ]
+            )
+        grok_reauth_required = await self._repo.count_grok_reauth_required()
+
         summary = build_dashboard_overview_summary(
             accounts=accounts,
             primary_rows=primary_rows,
@@ -177,7 +195,14 @@ class DashboardService:
             activity_metrics=activity_metrics,
             activity_cost=activity_cost,
             comparison=comparison,
-            pool=build_pool_summary(accounts, account_summaries, now=now, encryptor=self._encryptor),
+            pool=build_pool_summary(
+                accounts,
+                account_summaries,
+                now=now,
+                encryptor=self._encryptor,
+                autologin=autologin,
+                grok_reauth_required=grok_reauth_required,
+            ),
         )
 
         secondary_minutes = usage_core.resolve_window_minutes("secondary", secondary_rows)
