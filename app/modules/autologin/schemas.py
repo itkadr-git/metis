@@ -125,6 +125,7 @@ class AutologinSmsSettingsResponse(DashboardModel):
     provider: str
     onlinesim_key_set: bool
     onlinesim_country: str
+    yescaptcha_key_set: bool = False
     links: dict[str, int] = Field(default_factory=dict)
 
 
@@ -132,6 +133,7 @@ class AutologinSmsSettingsUpdateRequest(DashboardModel):
     provider: str | None = Field(default=None, pattern=r"^(manual|cdkfast|onlinesim)$")
     onlinesim_key: str | None = Field(default=None, max_length=200)
     onlinesim_country: str | None = Field(default=None, pattern=r"^\d{1,4}$")
+    yescaptcha_key: str | None = Field(default=None, max_length=200)
 
 
 class AutologinClickInput(DashboardModel):

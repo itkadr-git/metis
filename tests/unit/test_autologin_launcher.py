@@ -169,6 +169,24 @@ async def test_launch_passes_captcha_key_only_through_create_environment(
 
 
 @pytest.mark.asyncio
+async def test_launch_prefers_stored_captcha_key_and_hides_it_from_later_commands(
+    docker: FakeDocker,
+    readiness: list[tuple[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "process-key")
+    factory = ChromiumBrowserFactory(_IMAGE, network=_NETWORK, captcha_key=lambda: "stored-key")
+    browser = await factory.start(1, "attempt", tmp_path / "profile")
+    args, env = docker.calls[-2]
+    assert env["YESCAPTCHA_CLIENT_KEY"] == "stored-key"
+    assert all("stored-key" not in arg and "process-key" not in arg for arg in args)
+    await docker.entered["wait"].wait()
+    await browser.close()
+    assert all("YESCAPTCHA_CLIENT_KEY" not in env for args, env in docker.calls if args[4] != "create")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["create", "start"])
 async def test_startup_failure_removes_only_owned_container(docker: FakeDocker, tmp_path: Path, phase: str) -> None:
     if phase == "create":
@@ -312,6 +330,7 @@ async def test_supervisor_configures_launcher_and_full_worker(monkeypatch, tmp_p
         supervisor = get_local_autologin_supervisor()
         assert isinstance(supervisor._browser_factory, ChromiumBrowserFactory)
         assert supervisor._browser_factory._roots == (store.root.parent, Path("/srv/landman-data"))
+        assert supervisor._browser_factory._captcha_key == store.yescaptcha_key
         assert supervisor._worker_factory is not None
         assert get_local_autologin_supervisor() is supervisor
     finally:

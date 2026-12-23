@@ -400,7 +400,12 @@ def test_sms_settings_and_links_migrate_encrypted(tmp_path: Path) -> None:
         tmp_path / "pool",
         accounts=[(1, "one@example.org")],
         creds={1: _creds("one@example.org")},
-        sms_settings={"provider": "onlinesim", "onlinesim_key": _ONLINESIM_KEY, "onlinesim_country": "27"},
+        sms_settings={
+            "provider": "onlinesim",
+            "onlinesim_key": _ONLINESIM_KEY,
+            "onlinesim_country": "27",
+            "yescaptcha_key": "legacy-captcha-key",
+        },
         sms_links=[{"code": "SPENTCODE1", "status": "used"}, {"code": "FREECODE22", "status": "free"}],
     )
     store = _store(tmp_path)
@@ -414,10 +419,13 @@ def test_sms_settings_and_links_migrate_encrypted(tmp_path: Path) -> None:
     assert view["provider"] == "onlinesim"
     assert view["onlinesim_key_set"] is True
     assert view["onlinesim_country"] == "27"
+    assert view["yescaptcha_key_set"] is True
+    assert store.yescaptcha_key() == "legacy-captcha-key"
     counts = store.sms_link_counts()
     assert counts["total"] == 1 and counts["free"] == 1
     assert _ONLINESIM_KEY.encode() not in target_plaintext(store.root)
     assert _ONLINESIM_KEY.encode() not in target_everything(store.root)
+    assert b"legacy-captcha-key" not in target_everything(store.root)
 
     rerun = migration.apply()
     assert rerun["sms_settings"] is False

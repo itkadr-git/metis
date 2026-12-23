@@ -432,6 +432,7 @@ def get_local_autologin_supervisor() -> LocalAutologinSupervisor:
                 network=network,
                 runtime_data_root=store.root.parent,
                 host_data_root=Path(host_data_root) if host_data_root else None,
+                captcha_key=store.yescaptcha_key,
             )
 
             def worker_factory(n: int, attempt_id: str, browser: BrowserHandle) -> AttemptWorker:

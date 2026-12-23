@@ -17,11 +17,13 @@ function SmsSettingsForm({ settings }: { settings: AutologinSmsSettings }) {
   const queryClient = useQueryClient();
   const [provider, setProvider] = useState(settings.provider);
   const [keyValue, setKeyValue] = useState("");
+  const [captchaKeyValue, setCaptchaKeyValue] = useState("");
   const [country, setCountry] = useState(settings.onlinesimCountry);
   const mutation = useMutation({
     mutationFn: updateAutologinSmsSettings,
     onSuccess: async () => {
       setKeyValue("");
+      setCaptchaKeyValue("");
       toast.success(t("autologin.smsSettings.saved"));
       await queryClient.invalidateQueries({ queryKey: ["autologin", "settings"] });
     },
@@ -34,6 +36,7 @@ function SmsSettingsForm({ settings }: { settings: AutologinSmsSettings }) {
       provider,
       onlinesimCountry: country,
       onlinesimKey: keyValue.trim() || undefined,
+      yescaptchaKey: captchaKeyValue.trim() || undefined,
     });
   };
 
@@ -64,6 +67,13 @@ function SmsSettingsForm({ settings }: { settings: AutologinSmsSettings }) {
           </label>
         </div>
       ) : null}
+      <div className="space-y-2 border-t border-border/60 pt-4">
+        <label className="block space-y-1 text-xs">
+          <span>{t("autologin.smsSettings.yescaptchaKey")} ({t(settings.yescaptchaKeySet ? "autologin.smsSettings.keySet" : "autologin.smsSettings.keyNotSet")})</span>
+          <Input type="password" autoComplete="new-password" value={captchaKeyValue} onChange={(event) => setCaptchaKeyValue(event.target.value)} placeholder={t("autologin.smsSettings.apiKeyPlaceholder")} />
+        </label>
+        <p className="text-xs text-muted-foreground">{t("autologin.smsSettings.yescaptchaHint")}</p>
+      </div>
       <Button type="submit" disabled={mutation.isPending}>{t("autologin.smsSettings.save")}</Button>
     </form>
   );

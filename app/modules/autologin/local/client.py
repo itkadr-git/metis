@@ -132,6 +132,7 @@ class LocalAutologinClient(AutologinClient):
                     provider=data.get("provider"),
                     onlinesim_key=data.get("onlinesim_key"),
                     onlinesim_country=data.get("onlinesim_country"),
+                    yescaptcha_key=data.get("yescaptcha_key"),
                 )
             if method == "POST" and path == "/sms/control":
                 data = payload or {}

@@ -213,6 +213,7 @@ async def test_autologin_sms_settings_never_expose_existing_key(async_client, mo
             "provider": "onlinesim",
             "onlinesim_key_set": True,
             "onlinesim_country": "27",
+            "yescaptcha_key_set": True,
             "links": {"free": 4, "used": 2, "in_use": 0},
         },
     )
@@ -222,11 +223,14 @@ async def test_autologin_sms_settings_never_expose_existing_key(async_client, mo
             "provider": "onlinesim",
             "onlinesimKey": "new-secret-key",
             "onlinesimCountry": "267",
+            "yescaptchaKey": "new-captcha-secret",
         },
     )
     assert response.status_code == 200, response.text
     assert response.json()["onlinesimKeySet"] is True
+    assert response.json()["yescaptchaKeySet"] is True
     assert "new-secret-key" not in response.text
+    assert "new-captcha-secret" not in response.text
     request.assert_awaited_once_with(
         "PUT",
         "/sms/settings",
@@ -234,6 +238,7 @@ async def test_autologin_sms_settings_never_expose_existing_key(async_client, mo
             "provider": "onlinesim",
             "onlinesim_key": "new-secret-key",
             "onlinesim_country": "267",
+            "yescaptcha_key": "new-captcha-secret",
         },
     )
 

@@ -73,6 +73,7 @@ export const AutologinSmsSettingsSchema = z.object({
   provider: z.enum(["manual", "cdkfast", "onlinesim"]),
   onlinesimKeySet: z.boolean(),
   onlinesimCountry: z.string(),
+  yescaptchaKeySet: z.boolean().default(false),
   links: z.record(z.string(), z.number()),
 });
 

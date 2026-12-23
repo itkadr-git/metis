@@ -6,7 +6,7 @@ import math
 import os
 import re
 import secrets
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from uuid import uuid4
 
@@ -36,6 +36,7 @@ class ChromiumBrowserFactory:
         stop_timeout: float = 1.5,
         runtime_data_root: Path | None = None,
         host_data_root: Path | None = None,
+        captcha_key: Callable[[], str | None] | None = None,
     ) -> None:
         if not _IMAGE.fullmatch(image):
             raise ValueError("Chromium image must be pinned by SHA-256 digest or image ID")
@@ -57,6 +58,7 @@ class ChromiumBrowserFactory:
             self._roots = None
         self._image = image
         self._network = network
+        self._captcha_key = captcha_key
         self._docker = ("docker", "--host", f"unix://{docker_socket}")
         self._startup_timeout = startup_timeout
         self._stop_timeout = stop_timeout
@@ -89,7 +91,8 @@ class ChromiumBrowserFactory:
         args = self._create_args(name, owner, profile, allowed_hosts=allowed_hosts)
         try:
             async with asyncio.timeout(self._startup_timeout):
-                await container.create(args, token)
+                stored_captcha_key = self._captcha_key() if self._captcha_key is not None else None
+                await container.create(args, token, captcha_key=stored_captcha_key)
                 await container.start()
                 while not container.stopped.is_set():
                     try:
@@ -197,9 +200,9 @@ class _Container:
         self._watcher: asyncio.Task[None] | None = None
         self._cleanup: asyncio.Task[bool] | None = None
 
-    async def create(self, args: tuple[str, ...], token: str) -> None:
+    async def create(self, args: tuple[str, ...], token: str, *, captcha_key: str | None = None) -> None:
         try:
-            code, stdout = await _docker_command(self._docker, *args, token=token)
+            code, stdout = await _docker_command(self._docker, *args, token=token, captcha_key=captcha_key)
         except asyncio.CancelledError:
             self._create_interrupted = True
             raise
@@ -277,13 +280,21 @@ class _Container:
         return False
 
 
-async def _docker_command(docker: tuple[str, ...], *args: str, token: str | None = None) -> tuple[int, bytes]:
+async def _docker_command(
+    docker: tuple[str, ...],
+    *args: str,
+    token: str | None = None,
+    captcha_key: str | None = None,
+) -> tuple[int, bytes]:
     env = {"PATH": os.defpath}
     if token is not None:
-        for name in _CAPTCHA_ENV:
-            value = os.environ.get(name)
-            if value:
-                env[name] = value
+        if captcha_key:
+            env["YESCAPTCHA_CLIENT_KEY"] = captcha_key
+        else:
+            for name in _CAPTCHA_ENV:
+                value = os.environ.get(name)
+                if value:
+                    env[name] = value
         env["LOGIN_TOKEN"] = token
     try:
         process = await asyncio.create_subprocess_exec(

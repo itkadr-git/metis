@@ -8,6 +8,7 @@
 - [x] 1.6 Locate Turnstile through CDP across closed shadow roots and remove the stale-coordinate fallback.
 - [x] 1.7 Recognize failed Cloudflare verification without another credential submission.
 - [x] 1.8 Add optional YesCaptcha solving, secret-safe browser environment propagation and bounded client timeout.
+- [x] 1.9 Manage the key through encrypted autologin settings and the existing Russian settings panel.
 
 ## 2. Verification and delivery
 

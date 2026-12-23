@@ -181,6 +181,21 @@ When `YESCAPTCHA_CLIENT_KEY` or `YESCAPTCHA_API_KEY` is configured, the browser 
 - **WHEN** the solver returns an error or no token
 - **THEN** the agent reports `false` without clicking or submitting Login
 
+### Requirement: YesCaptcha settings remain encrypted
+
+The existing autologin settings API and panel SHALL save the YesCaptcha key in the existing encrypted settings store and expose only `yescaptcha_key_set`. Browser creation SHALL prefer the stored key over the process environment and pass it only to the create operation without argv, logs or later Docker command environments.
+
+#### Scenario: The operator saves a key
+
+- **WHEN** the operator submits a YesCaptcha key in autologin settings
+- **THEN** it is stored encrypted and subsequent responses contain only `yescaptcha_key_set=true`
+
+#### Scenario: A stored key is used
+
+- **GIVEN** a saved YesCaptcha key
+- **WHEN** a Grok browser is created
+- **THEN** only the create environment receives the stored key without exposing its value
+
 ### Requirement: Browser navigation changes block secret input
 
 After focusing a field, the driver SHALL re-read the page and verify both an

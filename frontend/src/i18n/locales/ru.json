@@ -1608,6 +1608,8 @@
   "autologin.smsSettings.usedLinks": "Использованные: {{count}}",
   "autologin.smsSettings.inUseLinks": "Используются: {{count}}",
   "autologin.smsSettings.apiKey": "API-ключ onlinesim",
+  "autologin.smsSettings.yescaptchaKey": "API-ключ YesCaptcha (Grok)",
+  "autologin.smsSettings.yescaptchaHint": "Ключ хранится зашифрованным и используется для проверки Cloudflare при входе в Grok.",
   "autologin.smsSettings.apiKeyPlaceholder": "Оставьте пустым, чтобы сохранить текущий ключ",
   "autologin.smsSettings.keySet": "задан",
   "autologin.smsSettings.keyNotSet": "не задан",

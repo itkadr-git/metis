@@ -50,7 +50,7 @@ _INBOX_KINDS = ("phone", "phone_replace", "sms_code", "country")
 _LEGACY_ACTIVE_STATES = frozenset({"running", "need_phone", "need_sms_code", "need_help", "waiting_owner"})
 _CDK_URL = "https://phone.cdkfast.com/cdk/{}"
 _LINK_CODE_RE = re.compile(r"[A-Za-z0-9]+")
-_SMS_SETTINGS_FIELDS = ("provider", "onlinesim_key", "onlinesim_country")
+_SMS_SETTINGS_FIELDS = ("provider", "onlinesim_key", "onlinesim_country", "yescaptcha_key")
 
 
 class AutologinMigrationError(Exception):
@@ -491,6 +491,7 @@ class AutologinMigration:
                         provider=data.get("provider"),
                         onlinesim_key=data.get("onlinesim_key"),
                         onlinesim_country=data.get("onlinesim_country"),
+                        yescaptcha_key=data.get("yescaptcha_key"),
                     )
                 except ValueError as exc:
                     result["errors"].append({"n": None, "target": None, "reason": str(exc)})

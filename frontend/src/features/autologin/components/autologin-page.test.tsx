@@ -223,4 +223,28 @@ describe("AutologinPage", () => {
     fireEvent.click(button, { clientX: 160, clientY: 252 });
     await waitFor(() => expect(received).toEqual({ kind: "click", x: 213, y: 336 }));
   });
+
+  it("saves the YesCaptcha key without displaying the stored value", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.put("/api/autologin/settings", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({
+          provider: "cdkfast",
+          onlinesimKeySet: false,
+          onlinesimCountry: "27",
+          yescaptchaKeySet: true,
+          links: { free: 0, used: 0, in_use: 0 },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    const input = await screen.findByLabelText(/YesCaptcha API key/);
+    await user.type(input, "new-captcha-secret");
+    await user.click(screen.getByRole("button", { name: "Save provider settings" }));
+    await waitFor(() => expect(received).toMatchObject({ yescaptchaKey: "new-captcha-secret" }));
+    expect(input).toHaveValue("");
+  });
 });

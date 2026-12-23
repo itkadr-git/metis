@@ -26,6 +26,7 @@ export function updateAutologinSmsSettings(payload: {
   provider?: "manual" | "cdkfast" | "onlinesim";
   onlinesimKey?: string;
   onlinesimCountry?: string;
+  yescaptchaKey?: string;
 }) {
   return put(`${BASE}/settings`, AutologinSmsSettingsSchema, { body: payload });
 }

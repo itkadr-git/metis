@@ -291,10 +291,18 @@ def test_sms_settings_links_and_attempt_are_durable_without_secret_files(store) 
     assert store.sms_settings_view()["provider"] == "cdkfast"
     assert store.sms_settings_view()["links"]["free"] == 2
 
-    view = store.update_sms_settings(provider="onlinesim", onlinesim_key="test-api-key", onlinesim_country="267")
+    view = store.update_sms_settings(
+        provider="onlinesim",
+        onlinesim_key="test-api-key",
+        onlinesim_country="267",
+        yescaptcha_key="test-captcha-key",
+    )
     assert view["onlinesim_key_set"] is True
+    assert view["yescaptcha_key_set"] is True
     assert "test-api-key" not in json.dumps(view)
+    assert "test-captcha-key" not in json.dumps(view)
     assert "test-api-key" not in (store.root / "sms" / "settings.enc").read_bytes().decode()
+    assert "test-captcha-key" not in (store.root / "sms" / "settings.enc").read_bytes().decode()
 
     n = store.create_account("first@example.org")
     store.save_sms_state({"attempt": {"n": n, "code": "AAA11111", "phone": "+26771234567"}})
@@ -305,6 +313,8 @@ def test_sms_settings_links_and_attempt_are_durable_without_secret_files(store) 
     restored = LocalAutologinStore(store.root, store._encryptor)
     assert restored.load_sms_state()["attempt"]["phone"] == "+26771234567"
     assert restored.sms_settings_view()["onlinesim_key_set"] is True
+    assert restored.sms_settings_view()["yescaptcha_key_set"] is True
+    assert restored.yescaptcha_key() == "test-captcha-key"
 
 
 def test_sms_commands_require_matching_attempt_and_survive_restart(store) -> None:

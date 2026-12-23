@@ -2278,6 +2278,8 @@
   "autologin.smsSettings.usedLinks": "Used links: {{count}}",
   "autologin.smsSettings.inUseLinks": "In use: {{count}}",
   "autologin.smsSettings.apiKey": "onlinesim API key",
+  "autologin.smsSettings.yescaptchaKey": "YesCaptcha API key (Grok)",
+  "autologin.smsSettings.yescaptchaHint": "The key is stored encrypted and used for Cloudflare verification during Grok sign-in.",
   "autologin.smsSettings.apiKeyPlaceholder": "Leave empty to keep the current key",
   "autologin.smsSettings.keySet": "set",
   "autologin.smsSettings.keyNotSet": "not set",

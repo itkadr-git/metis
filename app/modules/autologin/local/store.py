@@ -570,6 +570,7 @@ class LocalAutologinStore:
             "provider": provider,
             "onlinesim_key_set": bool(settings.get("onlinesim_key")),
             "onlinesim_country": str(settings.get("onlinesim_country") or "27"),
+            "yescaptcha_key_set": bool(settings.get("yescaptcha_key")),
             "links": counts,
         }
 
@@ -579,6 +580,7 @@ class LocalAutologinStore:
         provider: str | None = None,
         onlinesim_key: str | None = None,
         onlinesim_country: str | None = None,
+        yescaptcha_key: str | None = None,
     ) -> dict[str, Any]:
         with self._locked():
             settings = self._sms_settings()
@@ -592,6 +594,12 @@ class LocalAutologinStore:
                     raise ValueError("Ключ onlinesim должен быть одной строкой без пробелов")
                 if key:
                     settings["onlinesim_key"] = key
+            if yescaptcha_key is not None:
+                key = yescaptcha_key.strip()
+                if key and (len(key) > 200 or any(character.isspace() for character in key)):
+                    raise ValueError("Ключ YesCaptcha должен быть одной строкой без пробелов")
+                if key:
+                    settings["yescaptcha_key"] = key
             if onlinesim_country is not None:
                 country = onlinesim_country.strip()
                 if not country.isdigit() or not 1 <= len(country) <= 4:
@@ -599,6 +607,10 @@ class LocalAutologinStore:
                 settings["onlinesim_country"] = country
             self._write_encrypted_json(self._sms_path("settings", ".enc"), settings)
         return self.sms_settings_view()
+
+    def yescaptcha_key(self) -> str | None:
+        key = str(self._sms_settings().get("yescaptcha_key") or "").strip()
+        return key or None
 
     def request_sms_control(self, n: int, action: str) -> dict[str, Any]:
         if action not in _SMS_ACTIONS:
