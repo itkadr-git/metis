@@ -22,6 +22,12 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 - **WHEN** the browser agent cannot locate a visible Cloudflare iframe
 - **THEN** it reports `false` without clicking fixed fallback coordinates
 
+#### Scenario: Cloudflare reports a failed verification
+
+- **GIVEN** the filled sign-in form says `Verification failed`
+- **WHEN** the driver classifies the page
+- **THEN** it keeps the page in the captcha path and does not submit Login again
+
 
 ### Requirement: The xAI driver automates the sign-in screens
 

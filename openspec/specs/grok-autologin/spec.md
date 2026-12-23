@@ -160,6 +160,12 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 - **WHEN** the browser agent cannot locate a visible Cloudflare iframe
 - **THEN** it reports `false` without clicking fixed fallback coordinates
 
+#### Scenario: Cloudflare reports a failed verification
+
+- **GIVEN** the filled sign-in form says `Verification failed`
+- **WHEN** the driver classifies the page
+- **THEN** it keeps the page in the captcha path and does not submit Login again
+
 ### Requirement: Browser navigation changes block secret input
 
 After focusing a field, the driver SHALL re-read the page and verify both an

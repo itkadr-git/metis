@@ -53,6 +53,7 @@ CAPTCHA_TEXT = (
     "verify you are human",
     "verifying you are human",
     "complete the verification challenge",
+    "verification failed",
     "complete the captcha",
     "подтвердите, что вы человек",
 )

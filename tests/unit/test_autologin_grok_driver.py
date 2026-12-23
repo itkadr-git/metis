@@ -408,6 +408,34 @@ async def test_cloudflare_challenge_parks_without_retyping_the_password(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_failed_cloudflare_challenge_does_not_submit_credentials_again(tmp_path) -> None:
+    store, n, attempt_id = _store(tmp_path)
+    failed_captcha = PageSnapshot(
+        url="https://accounts.x.ai/sign-in",
+        text="Verification failed. Please refresh the page and try again.",
+        ready="complete",
+        inputs=(
+            InputSnapshot(type="email", name="email", filled=True),
+            InputSnapshot(type="password", name="password", filled=True),
+        ),
+        buttons=("Login",),
+    )
+    browser = FakeBrowser(
+        [BLANK, DEVICE_PAGE, EMAIL_METHOD_PAGE, EMAIL_PAGE, COMBINED_PAGE, failed_captcha],
+        loop_last=True,
+    )
+
+    with pytest.raises(AttemptParked):
+        await _driver(store, n, attempt_id, browser).run()
+
+    assert browser.typed.count(PASSWORD) == 1
+    assert browser.captcha_clicks == 3
+    assert sum("log in" in texts for texts in browser.clicked) == 0
+    assert store.load_state(n)["step"] == "captcha"
+    store.finish_attempt(n, attempt_id, status="parked", step="owner_wait")
+
+
+@pytest.mark.asyncio
 async def test_unknown_screen_reaches_owner_help_then_parks(tmp_path) -> None:
     store, n, attempt_id = _store(tmp_path)
     mystery = PageSnapshot(url="https://accounts.x.ai/mystery", text="Unrecognized page", ready="complete")
