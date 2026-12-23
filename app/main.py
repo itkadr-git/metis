@@ -122,6 +122,7 @@ from app.modules.firewall import api as firewall_api
 from app.modules.fleet import api as fleet_api
 from app.modules.health import api as health_api
 from app.modules.model_sources import api as model_sources_api
+from app.modules.model_sources.grok_onboarding import build_grok_startup_reconciler
 from app.modules.oauth import api as oauth_api
 from app.modules.proxy import api as proxy_api
 from app.modules.proxy.cap_partitioning import refresh_cap_partition
@@ -862,6 +863,7 @@ async def lifespan(app: FastAPI):
     api_key_last_used_flush_scheduler = build_api_key_last_used_flush_scheduler()
     model_scheduler = build_model_refresh_scheduler()
     app.state.model_scheduler = model_scheduler
+    grok_startup_reconciler = build_grok_startup_reconciler()
     sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
     quota_planner_scheduler = build_quota_planner_scheduler()
     auth_guardian_scheduler = build_auth_guardian_scheduler()
@@ -881,6 +883,7 @@ async def lifespan(app: FastAPI):
     await api_key_limit_reset_scheduler.start()
     await api_key_last_used_flush_scheduler.start()
     await model_scheduler.start()
+    await grok_startup_reconciler.start()
     await sticky_session_cleanup_scheduler.start()
     await quota_planner_scheduler.start()
     await auth_guardian_scheduler.start()
@@ -1126,6 +1129,7 @@ async def lifespan(app: FastAPI):
         await automations_scheduler.stop()
         await sticky_session_cleanup_scheduler.stop()
         await metadata_scheduler.stop()
+        await grok_startup_reconciler.stop()
         await model_scheduler.stop()
         # Stop the invalidation poller only after the model scheduler: a final
         # leader tick may still bump through the installed poller.

@@ -13,7 +13,7 @@ The application already supports catalog discovery and provisioning for a saved 
 ## Decisions
 
 - Reuse `ensure_grok_subscription_source` and its grant fencing, stale-attempt protection and provisioning. Do not add another provider protocol or source implementation.
-- Invoke one bounded discovery per eligible account at startup, after database and model-registry initialization. Do not block the listener on provider I/O; startup failure must leave the application available.
+- Invoke one bounded discovery per eligible account through one leader-owned startup task after database and model-registry initialization. Keep it independent of the optional Codex-version warm-up, do not block the listener on provider I/O, and stop it through the bounded task-shutdown path; startup failure must leave the application available.
 - Select only accounts with no attempt. Preserve any explicit binding and source configuration; absence of all sources is the only state that permits managed-source creation through the existing path.
 - Preserve last-known-good models on catalog failure and surface the existing setup status for operator action.
 

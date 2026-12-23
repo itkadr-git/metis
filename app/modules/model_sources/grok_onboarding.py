@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clients import grok
 from app.core.crypto import TokenEncryptor
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, UpstreamModel
+from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_upstream_route
 from app.core.utils.time import utcnow
 from app.db.models import ModelSource, ProviderAccount, ProviderAccountModelSync, ProviderModelSourceBinding
@@ -367,3 +369,31 @@ async def reconcile_stored_grok_accounts() -> dict[str, int]:
     if pending:
         logger.info("Grok startup catalog reconciliation accounts=%d outcomes=%s", len(pending), dict(outcomes))
     return dict(outcomes)
+
+
+class GrokStartupReconciler:
+    def __init__(self) -> None:
+        self._task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._task = asyncio.create_task(self._run(), name="grok-startup-reconciliation")
+
+    async def _run(self) -> None:
+        try:
+            await _get_leader_election().run_if_leader(reconcile_stored_grok_accounts)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Grok startup reconciliation failed exception_type=%s", type(exc).__name__)
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        await stop_task_after_grace(self._task)
+        self._task = None
+
+
+def build_grok_startup_reconciler() -> GrokStartupReconciler:
+    return GrokStartupReconciler()
