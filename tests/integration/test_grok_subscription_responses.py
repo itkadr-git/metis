@@ -701,6 +701,42 @@ async def test_grok_model_allows_only_allowlisted_keys(
     assert fake_relay.started == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/responses", _request_body(stream=False)),
+        ("/backend-api/codex/responses", _request_body(stream=False)),
+        ("/v1/responses", {key: value for key, value in _request_body().items() if key != "stream"}),
+    ],
+)
+async def test_grok_json_completion_uses_one_stream_and_settles_once(
+    async_client,
+    fake_relay: _FakeRelay,
+    grok_pool: ProviderServingPool,
+    path: str,
+    body: dict[str, Any],
+) -> None:
+    await _enable_api_key_auth(async_client)
+    await _seed_grok_account()
+    source_id = await _create_grok_source(async_client)
+    key, _key_id = await _create_key(async_client, name="grok-json", source_ids=[source_id], limited=True)
+    fake_relay.events = _success_events()
+
+    response = await async_client.post(path, json=body, headers={"authorization": f"Bearer {key}"})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    result = response.json()
+    assert result["id"] == RESPONSE_ID
+    assert result["status"] == "completed"
+    assert result["model"] == PUBLIC_MODEL
+    assert result["output"][0]["content"][0]["text"] == _DELTA_TEXT
+    assert result["usage"] == {"input_tokens": 42, "output_tokens": 7, "total_tokens": 49}
+    assert fake_relay.started == 1
+    assert fake_relay.finished == 1
+
+
 # -- unsupported surfaces: refused before any account selection --------------------------------
 
 
