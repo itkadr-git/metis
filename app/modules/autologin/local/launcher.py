@@ -16,6 +16,7 @@ from app.modules.autologin.local.supervisor import BrowserControlError
 logger = logging.getLogger(__name__)
 
 _PORT = 7900
+_CAPTCHA_ENV = ("YESCAPTCHA_CLIENT_KEY", "YESCAPTCHA_API_KEY")
 _OWNER_LABEL = "io.metis.autologin.owner"
 _CONTAINER_ID = re.compile(rb"[0-9a-f]{64}")
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -154,6 +155,8 @@ class ChromiumBrowserFactory:
         )
         if allowed_hosts is not None:
             args += ("--env", f"RB_ALLOWED_HOSTS={','.join(allowed_hosts)}")
+        for name in _CAPTCHA_ENV:
+            args += ("--env", name)
         return args + (
             "--mount",
             f"type=bind,source={self._host_profile(profile)},target=/profile",
@@ -277,6 +280,10 @@ class _Container:
 async def _docker_command(docker: tuple[str, ...], *args: str, token: str | None = None) -> tuple[int, bytes]:
     env = {"PATH": os.defpath}
     if token is not None:
+        for name in _CAPTCHA_ENV:
+            value = os.environ.get(name)
+            if value:
+                env[name] = value
         env["LOGIN_TOKEN"] = token
     try:
         process = await asyncio.create_subprocess_exec(

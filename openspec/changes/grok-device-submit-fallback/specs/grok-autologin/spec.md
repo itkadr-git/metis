@@ -68,3 +68,21 @@ The driver SHALL use the captured verification URL, dismiss cookies, choose emai
 - **GIVEN** an attempt whose state lost the verification URL
 - **WHEN** the driver starts
 - **THEN** the attempt fails with a fixed safe message and navigates nowhere
+
+
+## ADDED Requirements
+
+### Requirement: Optional YesCaptcha completes Turnstile
+
+When `YESCAPTCHA_CLIENT_KEY` or `YESCAPTCHA_API_KEY` is configured, the browser agent SHALL request a solution with the extracted sitekey and `https://accounts.x.ai`, inject the token into the Turnstile response field and only then submit Login. Without a key it SHALL keep the bounded coordinate-click behavior. Keys and solver tokens SHALL NOT appear in action results or logs.
+
+#### Scenario: YesCaptcha returns a solution
+
+- **GIVEN** a configured key, a Turnstile sitekey and a ready solver result
+- **WHEN** the browser agent handles the captcha action
+- **THEN** it injects the solver token before Login and does not click fixed coordinates
+
+#### Scenario: YesCaptcha fails
+
+- **WHEN** the solver returns an error or no token
+- **THEN** the agent reports `false` without clicking or submitting Login

@@ -7,6 +7,7 @@
 - [x] 1.5 Bound Cloudflare handling to three captcha clicks before owner help without another password submission.
 - [x] 1.6 Locate Turnstile through CDP across closed shadow roots and remove the stale-coordinate fallback.
 - [x] 1.7 Recognize failed Cloudflare verification without another credential submission.
+- [x] 1.8 Add optional YesCaptcha solving, secret-safe browser environment propagation and bounded client timeout.
 
 ## 2. Verification and delivery
 

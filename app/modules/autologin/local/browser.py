@@ -189,7 +189,7 @@ class BrowserAgentClient:
 
     async def captcha_click(self, x: int, y: int) -> bool:
         try:
-            return await self._post_result("/captcha_click", {})
+            return await self._post_result("/captcha_click", {}, timeout=120)
         except _EndpointNotFound:
             await self.click(x, y)
             return True

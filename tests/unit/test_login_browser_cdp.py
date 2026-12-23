@@ -42,6 +42,9 @@ def test_cdp_input_uses_the_focused_field_without_logging_value(monkeypatch: pyt
 
 
 def _load_captcha_module(monkeypatch: pytest.MonkeyPatch, cdp: Mock, mouse_click: Mock):
+    monkeypatch.delenv("YESCAPTCHA_CLIENT_KEY", raising=False)
+    monkeypatch.delenv("YESCAPTCHA_API_KEY", raising=False)
+
     class Handler:
         path = "/captcha_click"
 
@@ -60,6 +63,7 @@ def _load_captcha_module(monkeypatch: pytest.MonkeyPatch, cdp: Mock, mouse_click
         H=Handler,
         cdp=cdp,
         mouse_click=mouse_click,
+        do_click_text=Mock(return_value=True),
         _original_do_POST=fallback,
     )
     monkeypatch.setitem(sys.modules, "rb", fake_rb)
@@ -124,3 +128,119 @@ def test_captcha_click_does_not_use_stale_coordinates_when_widget_is_missing(
     assert result == (200, {"ok": False})
     mouse_click.assert_not_called()
     fallback.assert_not_called()
+
+
+def _solver_document():
+    return {
+        "root": {
+            "children": [
+                {
+                    "nodeName": "DIV",
+                    "shadowRoots": [
+                        {
+                            "nodeName": "#document-fragment",
+                            "children": [
+                                {
+                                    "nodeName": "IFRAME",
+                                    "backendNodeId": 220,
+                                    "attributes": [
+                                        "src",
+                                        "https://challenges.cloudflare.com/turnstile/v0/api.js?sitekey=test-site-key",
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "nodeName": "INPUT",
+                    "backendNodeId": 221,
+                    "attributes": ["name", "cf-turnstile-response"],
+                },
+            ]
+        }
+    }
+
+
+def test_yescaptcha_token_is_injected_before_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    def cdp_call(method, params):
+        if method == "DOM.getDocument":
+            return _solver_document()
+        if method == "DOM.resolveNode":
+            assert params == {"backendNodeId": 221}
+            return {"object": {"objectId": "response-input"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"type": "undefined"}}
+        raise AssertionError(method)
+
+    cdp = Mock(side_effect=cdp_call)
+    mouse_click = Mock()
+    module, handler, fallback = _load_captcha_module(monkeypatch, cdp, mouse_click)
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-client-key")
+    api = Mock(
+        side_effect=[
+            {"errorId": 0, "taskId": "task-1"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "solver-token"}},
+        ]
+    )
+    monkeypatch.setattr(module, "_captcha_api", api)
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=Mock(), monotonic=Mock(return_value=0)))
+
+    result = module.do_POST(handler())
+
+    assert result == (200, {"ok": True})
+    create = api.call_args_list[0].args
+    assert create[0] == "createTask"
+    assert create[1]["task"] == {
+        "type": "TurnstileTaskProxyless",
+        "websiteURL": "https://accounts.x.ai",
+        "websiteKey": "test-site-key",
+    }
+    injection = cdp.call_args_list[-1].args[1]
+    assert injection["arguments"] == [{"value": "solver-token"}]
+    module.rb.do_click_text.assert_called_once_with(["log in", "sign in", "continue", "войти", "продолжить"])
+    mouse_click.assert_not_called()
+    fallback.assert_not_called()
+    assert "solver-token" not in str(result)
+
+
+def test_yescaptcha_failure_does_not_click_or_submit(monkeypatch: pytest.MonkeyPatch) -> None:
+    cdp = Mock(return_value=_solver_document())
+    mouse_click = Mock()
+    module, handler, _ = _load_captcha_module(monkeypatch, cdp, mouse_click)
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-client-key")
+    api = Mock(return_value={"errorId": 1, "errorDescription": "synthetic failure"})
+    monkeypatch.setattr(module, "_captcha_api", api)
+
+    result = module.do_POST(handler())
+
+    assert result == (200, {"ok": False})
+    mouse_click.assert_not_called()
+    module.rb.do_click_text.assert_not_called()
+    assert "synthetic failure" not in str(result)
+
+
+def test_yescaptcha_polling_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    cdp = Mock(return_value=_solver_document())
+    mouse_click = Mock()
+    module, handler, _ = _load_captcha_module(monkeypatch, cdp, mouse_click)
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-client-key")
+    api = Mock(
+        side_effect=[
+            {"errorId": 0, "taskId": "task-1"},
+            {"errorId": 0, "status": "processing"},
+        ]
+    )
+    monkeypatch.setattr(module, "_captcha_api", api)
+    monkeypatch.setattr(
+        module,
+        "time",
+        SimpleNamespace(sleep=Mock(), monotonic=Mock(side_effect=[0, 89, 90])),
+    )
+
+    result = module.do_POST(handler())
+
+    assert result == (200, {"ok": False})
+    assert api.call_count == 2
+    module.rb.do_click_text.assert_not_called()
+    mouse_click.assert_not_called()

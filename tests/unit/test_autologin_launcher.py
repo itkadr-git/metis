@@ -94,6 +94,8 @@ class FakeDocker:
 
 @pytest.fixture
 def docker(monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
+    monkeypatch.delenv("YESCAPTCHA_CLIENT_KEY", raising=False)
+    monkeypatch.delenv("YESCAPTCHA_API_KEY", raising=False)
     fake = FakeDocker()
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake.spawn)
     return fake
@@ -146,6 +148,24 @@ async def test_launch_command_and_idempotent_close(
         docker.entered["wait"].clear()
     assert docker.commands == ["create", "start", "wait", "rm"] * 2
     assert all("LOGIN_TOKEN" not in env for args, env in docker.calls if args[4] != "create")
+
+
+@pytest.mark.asyncio
+async def test_launch_passes_captcha_key_only_through_create_environment(
+    docker: FakeDocker,
+    readiness: list[tuple[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-captcha-key")
+    browser = await ChromiumBrowserFactory(_IMAGE, network=_NETWORK).start(1, "attempt", tmp_path / "profile")
+    args, env = docker.calls[-2]
+    assert env["YESCAPTCHA_CLIENT_KEY"] == "test-captcha-key"
+    assert "YESCAPTCHA_CLIENT_KEY" in args
+    assert all("test-captcha-key" not in arg for arg in args)
+    await docker.entered["wait"].wait()
+    await browser.close()
+    assert all("YESCAPTCHA_CLIENT_KEY" not in env for args, env in docker.calls if args[4] != "create")
 
 
 @pytest.mark.asyncio

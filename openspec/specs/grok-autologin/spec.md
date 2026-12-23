@@ -166,6 +166,21 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 - **WHEN** the driver classifies the page
 - **THEN** it keeps the page in the captcha path and does not submit Login again
 
+### Requirement: Optional YesCaptcha completes Turnstile
+
+When `YESCAPTCHA_CLIENT_KEY` or `YESCAPTCHA_API_KEY` is configured, the browser agent SHALL request a solution with the extracted sitekey and `https://accounts.x.ai`, inject the token into the Turnstile response field and only then submit Login. Without a key it SHALL keep the bounded coordinate-click behavior. Keys and solver tokens SHALL NOT appear in action results or logs.
+
+#### Scenario: YesCaptcha returns a solution
+
+- **GIVEN** a configured key, a Turnstile sitekey and a ready solver result
+- **WHEN** the browser agent handles the captcha action
+- **THEN** it injects the solver token before Login and does not click fixed coordinates
+
+#### Scenario: YesCaptcha fails
+
+- **WHEN** the solver returns an error or no token
+- **THEN** the agent reports `false` without clicking or submitting Login
+
 ### Requirement: Browser navigation changes block secret input
 
 After focusing a field, the driver SHALL re-read the page and verify both an

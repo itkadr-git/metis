@@ -471,6 +471,7 @@ async def test_captcha_click_uses_agent_and_coordinate_fallback() -> None:
     native = _Session(_json({"ok": True}))
     assert await _client(native).captcha_click(213, 336) is True
     assert [call[1] for call in native.calls] == ["/captcha_click"]
+    assert native.calls[0][2]["timeout"].total == 120
 
     fallback = _Session(_json({}, 404), _json({"ok": True}))
     assert await _client(fallback).captcha_click(213, 336) is True
