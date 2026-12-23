@@ -9,6 +9,7 @@
 - [x] 1.7 Recognize failed Cloudflare verification without another credential submission.
 - [x] 1.8 Add optional YesCaptcha solving, secret-safe browser environment propagation and bounded client timeout.
 - [x] 1.9 Manage the key through encrypted autologin settings and the existing Russian settings panel.
+- [x] 1.10 Use the allowlisted OpenAI sign-in origin as well as the xAI origin for YesCaptcha.
 
 ## 2. Verification and delivery
 

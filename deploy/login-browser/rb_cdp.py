@@ -86,12 +86,12 @@ def _captcha_api(path: str, payload: dict) -> dict:
     return result
 
 
-def _turnstile_token(site_key: str) -> str:
+def _turnstile_token(site_key: str, website_url: str) -> str:
     created = _captcha_api(
         "createTask",
         {
             "clientKey": _captcha_key(),
-            "task": {"type": "TurnstileTaskProxyless", "websiteURL": "https://accounts.x.ai", "websiteKey": site_key},
+            "task": {"type": "TurnstileTaskProxyless", "websiteURL": website_url, "websiteKey": site_key},
         },
     )
     if created.get("errorId") != 0:
@@ -114,7 +114,10 @@ def _captcha_solve() -> bool:
     _, response_id, site_key = _turnstile()
     if response_id is None or not site_key:
         return False
-    token = _turnstile_token(site_key)
+    origin = rb.evaluate("location.origin")
+    if origin not in ("https://accounts.x.ai", "https://auth.openai.com", "https://chatgpt.com"):
+        return False
+    token = _turnstile_token(site_key, origin)
     if not token:
         return False
     resolved = rb.cdp("DOM.resolveNode", {"backendNodeId": response_id})

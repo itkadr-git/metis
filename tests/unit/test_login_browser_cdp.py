@@ -64,6 +64,7 @@ def _load_captcha_module(monkeypatch: pytest.MonkeyPatch, cdp: Mock, mouse_click
         cdp=cdp,
         mouse_click=mouse_click,
         do_click_text=Mock(return_value=True),
+        evaluate=Mock(return_value="https://accounts.x.ai"),
         _original_do_POST=fallback,
     )
     monkeypatch.setitem(sys.modules, "rb", fake_rb)
@@ -243,4 +244,38 @@ def test_yescaptcha_polling_stops_at_the_deadline(monkeypatch: pytest.MonkeyPatc
     assert result == (200, {"ok": False})
     assert api.call_count == 2
     module.rb.do_click_text.assert_not_called()
+    mouse_click.assert_not_called()
+
+
+def test_yescaptcha_uses_openai_signin_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    def cdp_call(method, params):
+        if method == "DOM.getDocument":
+            return _solver_document()
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "response-input"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"type": "undefined"}}
+        raise AssertionError(method)
+
+    cdp = Mock(side_effect=cdp_call)
+    mouse_click = Mock()
+    module, handler, _ = _load_captcha_module(monkeypatch, cdp, mouse_click)
+    module.rb.evaluate.return_value = "https://auth.openai.com"
+    monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-client-key")
+    api = Mock(
+        side_effect=[
+            {"errorId": 0, "taskId": "task-openai"},
+            {"errorId": 0, "status": "ready", "solution": {"token": "solver-token"}},
+        ]
+    )
+    monkeypatch.setattr(module, "_captcha_api", api)
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=Mock(), monotonic=Mock(return_value=0)))
+
+    result = module.do_POST(handler())
+
+    assert result == (200, {"ok": True})
+    create = api.call_args_list[0].args
+    assert create[1]["task"]["websiteURL"] == "https://auth.openai.com"
+    assert create[1]["task"]["websiteKey"] == "test-site-key"
+    module.rb.do_click_text.assert_called_once()
     mouse_click.assert_not_called()

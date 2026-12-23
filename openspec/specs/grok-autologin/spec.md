@@ -168,13 +168,19 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 
 ### Requirement: Optional YesCaptcha completes Turnstile
 
-When `YESCAPTCHA_CLIENT_KEY` or `YESCAPTCHA_API_KEY` is configured, the browser agent SHALL request a solution with the extracted sitekey and `https://accounts.x.ai`, inject the token into the Turnstile response field and only then submit Login. Without a key it SHALL keep the bounded coordinate-click behavior. Keys and solver tokens SHALL NOT appear in action results or logs.
+When `YESCAPTCHA_CLIENT_KEY` or `YESCAPTCHA_API_KEY` is configured, the browser agent SHALL request a solution with the extracted sitekey and the current allowlisted sign-in origin (`https://accounts.x.ai`, `https://auth.openai.com` or `https://chatgpt.com`), inject the token into the Turnstile response field and only then submit Login. Without a key it SHALL keep the bounded coordinate-click behavior. Keys and solver tokens SHALL NOT appear in action results or logs.
 
 #### Scenario: YesCaptcha returns a solution
 
 - **GIVEN** a configured key, a Turnstile sitekey and a ready solver result
 - **WHEN** the browser agent handles the captcha action
 - **THEN** it injects the solver token before Login and does not click fixed coordinates
+
+#### Scenario: OpenAI requires Turnstile
+
+- **GIVEN** a configured key and an `https://auth.openai.com` sign-in page
+- **WHEN** YesCaptcha creates the task
+- **THEN** `websiteURL` is the OpenAI origin rather than the xAI origin
 
 #### Scenario: YesCaptcha fails
 

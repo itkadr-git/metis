@@ -13,6 +13,7 @@ Two live automatic attempts reached the xAI device-code form and failed as `subm
 - Keep `Verification failed` in the captcha path so the combined form cannot submit Login again while Cloudflare still requires verification.
 - Add optional YesCaptcha `TurnstileTaskProxyless` support using the live sitekey; inject the solution before Login, with no secret values in action results or logs.
 - Manage the key through the existing encrypted autologin settings API and panel, then use it only during browser creation.
+- Use the current allowlisted sign-in origin for both xAI and OpenAI Turnstile tasks.
 - Preserve the native form submit attempt and the prohibition on raw Return.
 - Record safe form diagnostics on failure: button labels, input types and filled flags only, never values, URL or credentials.
 - Add a regression that completes a signed-in device flow through `next` and another proving unavailable controls still fail without Return.
