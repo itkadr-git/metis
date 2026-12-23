@@ -611,6 +611,7 @@ class _CodexControlMixin(_ContextManagementMixin):
 
             async def _call_control(target: Account) -> CodexControlResponse:
                 nonlocal route_fallback_used, route_mode, route_pool_id, route_endpoint_id
+                nonlocal log_status, log_error_code, log_error_message, failure_metadata
                 access_token = proxy._encryptor.decrypt(target.access_token_encrypted)
                 upstream_account_id = _header_account_id(target.chatgpt_account_id)
                 remaining_budget = _remaining_budget_seconds(deadline)
@@ -644,22 +645,24 @@ class _CodexControlMixin(_ContextManagementMixin):
                         route_trace=route_trace,
                         privacy_policy=effective_privacy_policy,
                     )
-                    # Validate here, before any initial or replacement account is credited with success.
-                    if (
-                        image_model is not None
-                        and success_gate is not None
-                        and not await success_gate(target.id, result)
-                    ):
-                        raise ProxyResponseError(
-                            502, openai_error("invalid_response", "Invalid native Images response")
+                except asyncio.CancelledError:
+                    if image_model is not None:
+                        log_status = "cancelled"
+                        log_error_code = "client_disconnected"
+                        log_error_message = "Downstream client disconnected before the image response"
+                        failure_metadata = _RequestLogFailureMetadata(
+                            failure_phase="downstream", failure_detail="client_disconnected_before_image_response"
                         )
-                    return result
+                    raise
                 finally:
                     if route_trace.mode is not None:
                         route_mode = route_trace.mode
                         route_pool_id = route_trace.pool_id
                         route_endpoint_id = route_trace.endpoint_id
                         route_fallback_used = route_trace.fallback_used
+                if image_model is not None and success_gate is not None and not await success_gate(target.id, result):
+                    raise ProxyResponseError(502, openai_error("invalid_response", "Invalid native Images response"))
+                return result
 
             async def _select_control_failover(excluded_account_ids: set[str]) -> AccountSelection:
                 nonlocal lease

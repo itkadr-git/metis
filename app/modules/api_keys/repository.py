@@ -179,6 +179,18 @@ class ApiKeysRepository:
         result = await self._session.execute(self._select_api_key().where(ApiKey.id == key_id))
         return result.scalar_one_or_none()
 
+    async def get_for_source_update(self, key_id: str, *, reactivate: bool) -> ApiKey | None:
+        stmt = self._select_api_key().where(ApiKey.id == key_id)
+        if self._session.get_bind().dialect.name == "sqlite":
+            await self._acquire_sqlite_write_lock()
+        else:
+            # Match owner-disable ordering even when this PATCH also re-enables the key.
+            if reactivate:
+                owner = select(ApiKey.owner_user_id).where(ApiKey.id == key_id).scalar_subquery()
+                await self._session.execute(select(DashboardUser.id).where(DashboardUser.id == owner).with_for_update())
+            stmt = stmt.with_for_update()
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None:
         """Admission-path load for ``enforce_limits_for_request``.
 
@@ -501,16 +513,19 @@ class ApiKeysRepository:
 
         stmt = select(DashboardUser.status).where(DashboardUser.id == owner_user_id)
         if self._session.get_bind().dialect.name == "sqlite":
-            try:
-                await self._session.execute(text("BEGIN IMMEDIATE"))
-            except OperationalError as exc:
-                if "within a transaction" not in str(exc).lower():
-                    raise
-                await self._session.execute(text("UPDATE api_keys SET id = id WHERE 1 = 0"))
+            await self._acquire_sqlite_write_lock()
         else:
             stmt = stmt.with_for_update()
         status = (await self._session.execute(stmt)).scalar_one_or_none()
         return status == DashboardUserStatus.DISABLED.value
+
+    async def _acquire_sqlite_write_lock(self) -> None:
+        try:
+            await self._session.execute(text("BEGIN IMMEDIATE"))
+        except OperationalError as exc:
+            if "within a transaction" not in str(exc).lower():
+                raise
+            await self._session.execute(text("UPDATE api_keys SET id = id WHERE 1 = 0"))
 
     async def delete(self, key_id: str) -> bool:
         row = await self.get_by_id(key_id)

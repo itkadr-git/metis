@@ -24,3 +24,20 @@
 - [x] 4.4 Verify the deployed page at desktop and mobile widths, including errors and state restoration.
 - [x] 4.5 Verify adding cdkfast links with an empty account batch through the dedicated action and live API.
 - [x] 4.6 Verify confirmed deletion of the selected direct sign-in account.
+- [x] 4.7 Open the existing autologin console from the Accounts add-account chooser and remove its separate navigation entry.
+- [x] 4.8 Verify the chooser path, legacy URL redirect, dialog scrolling, and account-list refresh after closing.
+
+## 5. Internal Metis backend
+
+- [x] 5.1 Port batch parsing and TOTP without connector or filesystem globals.
+- [x] 5.2 Add the isolated registry, encrypted credentials, non-secret state, and durable queue below the Metis data directory.
+- [x] 5.3 Import completed OAuth payloads through the existing Accounts service and retain retryable non-secret onboarding markers.
+- [x] 5.4 Add the opt-in internal list/import/delete API adapter with explicit unavailable browser/SMS actions.
+- [x] 5.5 Add atomic single-slot browser attempt ownership, stale-completion rejection, and credential readiness checks.
+- [x] 5.6 Add the shared browser supervisor and wire retry/cancel/screen/input/reload/back with isolated fakes.
+- [x] 5.7 Add attempt-scoped device OAuth with cancellation and nested AuthFile output.
+- [x] 5.8 Add the unified attempt worker with owned OAuth polling and Accounts onboarding.
+- [x] 5.9 Port the real Chromium lifecycle and screen flow; pass isolated live Docker acceptance.
+- [x] 5.10 Connect the SMS provider autopilot to the internal driver.
+- [x] 5.11 Add the offline existing-state migration helper (`app/modules/autologin/migration.py`): secret-free preview, stable pinned legacy-to-store numbers without reuse, encrypted credentials, queue/onboarding markers, safe handling of existing records, and read-only legacy access, with synthetic-fixture unit tests.
+- [ ] 5.12 Rehearse the migration against a restored legacy snapshot and prove a real new account enters only the current Metis database.

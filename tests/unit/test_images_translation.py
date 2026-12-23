@@ -12,6 +12,7 @@ import pytest
 from app.core.openai.images import V1ImageResponse, V1ImagesEditsForm, V1ImagesGenerationsRequest
 from app.core.types import JsonValue
 from app.modules.proxy import images_service
+from tests.fixtures.image_frames import raster_frame
 
 
 def _tool(responses: Any, index: int = 0) -> Mapping[str, JsonValue]:
@@ -59,6 +60,11 @@ class TestImagesGenerationToResponsesRequest:
         payload = V1ImagesGenerationsRequest.model_validate({"model": "gpt-image-2", "prompt": "tiny red circle"})
         responses = images_service.images_generation_to_responses_request(payload, host_model="gpt-5.6-luna")
         assert responses.model == "gpt-5.6-luna"
+        assert responses._codex_lb_image_log_model == "gpt-image-2"
+        assert "_codex_lb_image_log_model" not in responses.to_payload()
+        assert responses.model_copy()._codex_lb_image_log_model == "gpt-image-2"
+        direct = type(responses).model_validate({**responses.to_payload(), "_codex_lb_image_log_model": "gpt-image-1"})
+        assert direct._codex_lb_image_log_model is None
         assert responses.store is False
         # The internal Responses request is always streamed because the
         # upstream backend rejects non-streaming requests that include the
@@ -153,26 +159,18 @@ class TestImagesEditToResponsesRequest:
         decoded = base64.b64decode(image_url.split(",", 1)[1])
         assert decoded == png_bytes
 
-    def test_mask_is_appended_with_hint_in_prompt(self) -> None:
+    def test_mask_is_a_dedicated_tool_input_and_prompt_is_verbatim(self) -> None:
         form = V1ImagesEditsForm.model_validate({"model": "gpt-image-1", "prompt": "edit this", "size": "1024x1024"})
+        urls = [images_service.image_data_url(data, "image/png") for data in (b"first", b"reference")]
+        mask = images_service.image_data_url(b"mask-bytes", "image/png")
         responses = images_service.images_edit_to_responses_request(
-            form,
-            host_model="gpt-5.6-luna",
-            images=[images_service.image_data_url(b"image-bytes", "image/png")],
-            mask=images_service.image_data_url(b"mask-bytes", "image/png"),
+            form, host_model="gpt-5.6-luna", images=urls, mask=mask
         )
-        content = _content_list(_input_msg(responses))
-        # Prompt picks up the mask hint.
-        first_part = _as_mapping(content[0])
-        assert first_part["type"] == "input_text"
-        text_value = cast(str, first_part["text"])
-        assert "edit this" in text_value
-        assert "mask" in text_value.lower()
-        # Two input_image parts: source + mask.
-        image_parts = [
-            part for part in (cast(Mapping[str, JsonValue], p) for p in content) if part.get("type") == "input_image"
+        assert _content_list(_input_msg(responses)) == [
+            {"type": "input_text", "text": "edit this"},
+            *({"type": "input_image", "image_url": url} for url in urls),
         ]
-        assert len(image_parts) == 2
+        assert _tool(responses)["input_image_mask"] == {"image_url": mask}
 
     def test_no_images_raises(self) -> None:
         form = V1ImagesEditsForm.model_validate({"model": "gpt-image-1", "prompt": "edit"})
@@ -208,7 +206,7 @@ class TestImagesEditToResponsesRequest:
 
 
 class TestImagesResponseFromResponses:
-    def test_single_image_extracted(self) -> None:
+    async def test_single_image_extracted(self) -> None:
         upstream = {
             "id": "resp_abc",
             "status": "completed",
@@ -217,7 +215,7 @@ class TestImagesResponseFromResponses:
                     "type": "image_generation_call",
                     "id": "ig_1",
                     "status": "completed",
-                    "result": "BASE64DATA==",
+                    "result": raster_frame(1),
                     "revised_prompt": "a tiny red circle on white",
                     "size": "1024x1024",
                     "quality": "low",
@@ -227,17 +225,18 @@ class TestImagesResponseFromResponses:
             ],
             "tool_usage": {"image_gen": {"input_tokens": 12, "output_tokens": 84}},
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         response = _image_response(result)
         assert len(response.data) == 1
-        assert response.data[0].b64_json == "BASE64DATA=="
+        assert response.data[0].b64_json == raster_frame(1)
+        assert response.output_format == "png"
         assert response.data[0].revised_prompt == "a tiny red circle on white"
         assert response.usage is not None
         assert response.usage.input_tokens == 12
         assert response.usage.output_tokens == 84
         assert response.usage.total_tokens == 96
 
-    def test_multiple_images_in_output(self) -> None:
+    async def test_multiple_images_in_output(self) -> None:
         upstream = {
             "status": "completed",
             "output": [
@@ -245,24 +244,36 @@ class TestImagesResponseFromResponses:
                 {
                     "type": "image_generation_call",
                     "status": "completed",
-                    "result": "AAAA",
+                    "result": raster_frame(2),
                 },
                 {
                     "type": "image_generation_call",
                     "status": "completed",
-                    "result": "BBBB",
+                    "result": raster_frame(3),
                     "revised_prompt": "second image",
                 },
                 {"type": "message", "role": "assistant", "content": []},
             ],
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         response = _image_response(result)
-        assert [d.b64_json for d in response.data] == ["AAAA", "BBBB"]
+        assert [d.b64_json for d in response.data] == [raster_frame(2), raster_frame(3)]
         assert response.data[0].revised_prompt is None
         assert response.data[1].revised_prompt == "second image"
 
-    def test_failed_image_returns_error_envelope(self) -> None:
+    @pytest.mark.parametrize("second", [raster_frame(4, "jpeg"), "not-valid", ""])
+    async def test_unusable_or_mixed_second_result_rejects_the_whole_envelope(self, second: str) -> None:
+        upstream = {
+            "status": "completed",
+            "output": [
+                {"type": "image_generation_call", "result": raster_frame(1)},
+                {"type": "image_generation_call", "result": second},
+            ],
+        }
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
+        assert isinstance(result, dict) and "error" in result and "data" not in result
+
+    async def test_failed_image_returns_error_envelope(self) -> None:
         upstream = {
             "status": "completed",
             "output": [
@@ -277,38 +288,38 @@ class TestImagesResponseFromResponses:
                 }
             ],
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         assert isinstance(result, dict)
         assert result["error"]["code"] == "content_policy_violation"
         assert result["error"]["message"] == "not allowed"
 
-    def test_no_image_items_returns_error(self) -> None:
+    async def test_no_image_items_returns_error(self) -> None:
         upstream = {"status": "completed", "output": []}
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         assert isinstance(result, dict)
         assert result["error"]["code"] == "image_generation_failed"
 
-    def test_empty_result_returns_error(self) -> None:
+    async def test_empty_result_returns_error(self) -> None:
         upstream = {
             "status": "completed",
             "output": [{"type": "image_generation_call", "status": "completed", "result": ""}],
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         assert isinstance(result, dict)
         assert result["error"]["code"] == "image_generation_failed"
 
-    def test_missing_output_returns_error(self) -> None:
+    async def test_missing_output_returns_error(self) -> None:
         upstream = {"status": "completed"}
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         assert isinstance(result, dict)
 
-    def test_partial_usage_falls_through(self) -> None:
+    async def test_partial_usage_falls_through(self) -> None:
         upstream = {
             "status": "completed",
-            "output": [{"type": "image_generation_call", "status": "completed", "result": "AA"}],
+            "output": [{"type": "image_generation_call", "status": "completed", "result": raster_frame(5)}],
             "tool_usage": {"image_gen": {"input_tokens": 5}},
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         response = _image_response(result)
         assert response.usage is not None
         assert response.usage.input_tokens == 5
@@ -358,7 +369,7 @@ class TestTranslateResponsesStreamToImagesStream:
             _sse(
                 {
                     "type": "response.image_generation_call.partial_image",
-                    "partial_image_b64": "PARTIAL_0",
+                    "partial_image_b64": raster_frame(1),
                     "partial_image_index": 0,
                     "size": "1024x1024",
                     "quality": "low",
@@ -372,7 +383,7 @@ class TestTranslateResponsesStreamToImagesStream:
             _sse(
                 {
                     "type": "response.image_generation_call.partial_image",
-                    "partial_image_b64": "PARTIAL_1",
+                    "partial_image_b64": raster_frame(2),
                     "partial_image_index": 1,
                     "size": "1024x1024",
                     "quality": "low",
@@ -389,7 +400,7 @@ class TestTranslateResponsesStreamToImagesStream:
                         "type": "image_generation_call",
                         "id": "ig_1",
                         "status": "completed",
-                        "result": "FINAL_B64",
+                        "result": raster_frame(3),
                         "revised_prompt": "tiny red circle",
                         "size": "1024x1024",
                         "quality": "low",
@@ -417,15 +428,15 @@ class TestTranslateResponsesStreamToImagesStream:
             "image_generation.completed",
             "[DONE]",
         ]
-        assert events[0]["b64_json"] == "PARTIAL_0"
+        assert events[0]["b64_json"] == raster_frame(1)
         assert events[0]["partial_image_index"] == 0
         assert events[0]["size"] == "1024x1024"
         # Internal-only fields are dropped.
         assert "sequence_number" not in events[0]
         assert "item_id" not in events[0]
-        assert events[1]["b64_json"] == "PARTIAL_1"
+        assert events[1]["b64_json"] == raster_frame(2)
         assert events[1]["partial_image_index"] == 1
-        assert events[2]["b64_json"] == "FINAL_B64"
+        assert events[2]["b64_json"] == raster_frame(3)
         assert events[2]["revised_prompt"] == "tiny red circle"
         # ``usage`` is attached only on the final completed event from the
         # trailing ``response.completed`` payload (the ``output_item.done``
@@ -499,6 +510,26 @@ class TestTranslateResponsesStreamToImagesStream:
         assert events[0]["error"]["code"] == "image_generation_failed"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_edit", [False, True])
+    @pytest.mark.parametrize("sentinel", [False, True])
+    async def test_pending_image_needs_confirmation(self, is_edit: bool, sentinel: bool) -> None:
+        item = {"type": "image_generation_call", "id": "ig_pending", "status": "completed", "result": raster_frame(6)}
+        upstream_events = [_sse({"type": "response.output_item.done", "item": item})]
+        if sentinel:
+            upstream_events.append("data: [DONE]\n\n")
+        captured: dict[str, object] = {}
+        blocks = [
+            block
+            async for block in images_service.translate_responses_stream_to_images_stream(
+                _stream(upstream_events), is_edit=is_edit, captured=captured
+            )
+        ]
+        events = _events_from_translated_stream(blocks)
+        assert [e["type"] for e in events] == ["error", "[DONE]"]
+        assert captured["image_stream_outcome"] == "truncated"
+        assert not any(raster_frame(6) in block for block in blocks)
+
+    @pytest.mark.asyncio
     async def test_error_event_passes_through(self) -> None:
         upstream_events = [
             _sse(
@@ -527,6 +558,43 @@ class TestTranslateResponsesStreamToImagesStream:
 
 
 class TestCollectResponsesStreamForImages:
+    @pytest.mark.parametrize("limit", ["_MAX_PENDING_IMAGES", "_MAX_PENDING_RESULT_BYTES"])
+    async def test_over_budget_drops_pending_images_and_keeps_usage(self, limit, monkeypatch):
+        image = raster_frame(6)
+        monkeypatch.setattr(images_service, limit, 1 if limit == "_MAX_PENDING_IMAGES" else len(image))
+        frames = [
+            _sse(
+                {
+                    "type": "response.output_item.done",
+                    "item": {"type": "image_generation_call", "id": key, "result": image},
+                }
+            )
+            for key in ("a", "b")
+        ]
+        terminal = {"tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}}}
+        frames.append(_sse({"type": "response.completed", "response": terminal}))
+        captured: dict[str, object] = {}
+        response, error = await images_service.collect_responses_stream_for_images(_stream(frames), captured=captured)
+        assert response is None and error and error["error"]["code"] == "invalid_response"
+        assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+    async def test_pending_budget_counts_only_retained_images(self, monkeypatch):
+        monkeypatch.setattr(images_service, "_MAX_PENDING_IMAGES", 2)
+        first, second = raster_frame(31), raster_frame(32)
+        monkeypatch.setattr(images_service, "_MAX_PENDING_RESULT_BYTES", len(first) + len(second))
+        frames = [
+            _sse({"type": "response.output_item.done", "item": {"type": "message", "content": []}}),
+            _sse({"type": "response.output_item.done", "item": {"type": "image_generation_call", "result": second}}),
+        ]
+        for image in (first, first):
+            item = {"type": "image_generation_call", "result": image}
+            frames.append(_sse({"type": "response.output_item.done", "output_index": 0, "item": item}))
+        frames.append(_sse({"type": "response.completed", "response": {"status": "completed"}}))
+        response, error = await images_service.collect_responses_stream_for_images(_stream(frames))
+        assert error is None and response is not None
+        result = _image_response(await images_service.images_response_from_responses(response))
+        assert [entry.b64_json for entry in result.data] == [first, second]
+
     @pytest.mark.asyncio
     async def test_completed_returns_response_with_merged_output(self) -> None:
         upstream_events = [
@@ -698,6 +766,49 @@ class TestCollectResponsesStreamForImages:
 
 class TestStreamingMultiImage:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("actual", ["jpeg", "webp", "png"])
+    async def test_unreadable_preview_does_not_replace_final_and_format_comes_from_bytes(self, actual: str) -> None:
+        image = raster_frame(23, actual)
+        item = {"type": "image_generation_call", "id": "ig_format", "result": image, "output_format": "webp"}
+        upstream = [
+            _sse({"type": "response.image_generation_call.partial_image", "partial_image_b64": "not-base64!"}),
+            _sse({"type": "response.output_item.done", "item": item, "output_index": 0}),
+            _sse({"type": "response.completed", "response": {"output": [item]}}),
+        ]
+        events = _events_from_translated_stream(
+            [block async for block in images_service.translate_responses_stream_to_images_stream(_stream(upstream))]
+        )
+        assert [event["type"] for event in events] == ["image_generation.completed", "[DONE]"]
+        assert events[0]["b64_json"] == image and events[0]["output_format"] == actual
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", ["_MAX_PENDING_IMAGES", "_MAX_PENDING_RESULT_BYTES"])
+    async def test_pending_budget_failure_discards_whole_set_but_keeps_reported_usage(
+        self, limit: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = raster_frame(42)
+        monkeypatch.setattr(images_service, limit, 1 if limit == "_MAX_PENDING_IMAGES" else len(first))
+        items = [
+            {"type": "image_generation_call", "id": "ig_a", "result": first},
+            {"type": "image_generation_call", "id": "ig_b", "result": raster_frame(43)},
+        ]
+        upstream = [_sse({"type": "response.output_item.done", "item": item}) for item in items]
+        terminal = {"tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}}}
+        upstream.append(_sse({"type": "response.completed", "response": terminal}))
+        captured: dict[str, object] = {}
+        events = _events_from_translated_stream(
+            [
+                block
+                async for block in images_service.translate_responses_stream_to_images_stream(
+                    _stream(upstream), captured=captured
+                )
+            ]
+        )
+        assert [event["type"] for event in events] == ["error", "[DONE]"]
+        assert "b64_json" not in events[0]
+        assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+    @pytest.mark.asyncio
     async def test_multiple_completed_image_items_are_all_emitted(self) -> None:
         """When upstream emits multiple ``image_generation_call`` completions in
         a single response, the translator must forward every one to the client
@@ -714,7 +825,7 @@ class TestStreamingMultiImage:
                         "type": "image_generation_call",
                         "id": "ig_first",
                         "status": "completed",
-                        "result": "FIRST_B64",
+                        "result": raster_frame(4),
                         "size": "1024x1024",
                         "quality": "low",
                     },
@@ -728,7 +839,7 @@ class TestStreamingMultiImage:
                         "type": "image_generation_call",
                         "id": "ig_second",
                         "status": "completed",
-                        "result": "SECOND_B64",
+                        "result": raster_frame(5),
                         "size": "1024x1024",
                         "quality": "low",
                     },
@@ -750,7 +861,7 @@ class TestStreamingMultiImage:
         ]
         events = _events_from_translated_stream(translated_blocks)
         completed = [e for e in events if e["type"] == "image_generation.completed"]
-        assert [e["b64_json"] for e in completed] == ["FIRST_B64", "SECOND_B64"]
+        assert [e["b64_json"] for e in completed] == [raster_frame(4), raster_frame(5)]
         # Only the final completion carries usage.
         assert "usage" not in completed[0]
         assert completed[1]["usage"]["input_tokens"] == 3
@@ -767,7 +878,7 @@ class TestStreamingCapturesResponseId:
                     "type": "response.image_generation_call.partial_image",
                     "item_id": "ig_zz",
                     "output_index": 0,
-                    "partial_image_b64": "AAAA",
+                    "partial_image_b64": raster_frame(7),
                     "partial_image_index": 0,
                     "size": "1024x1024",
                     "quality": "low",
@@ -784,7 +895,7 @@ class TestStreamingCapturesResponseId:
                         "type": "image_generation_call",
                         "id": "ig_zz",
                         "status": "completed",
-                        "result": "BBBB",
+                        "result": raster_frame(8),
                     },
                 }
             ),
@@ -845,7 +956,7 @@ class TestStreamingEditEventNames:
                     "type": "response.image_generation_call.partial_image",
                     "item_id": "ig_e",
                     "output_index": 0,
-                    "partial_image_b64": "EDITPARTIAL",
+                    "partial_image_b64": raster_frame(9),
                     "partial_image_index": 0,
                     "size": "1024x1024",
                     "quality": "low",
@@ -861,7 +972,7 @@ class TestStreamingEditEventNames:
                         "type": "image_generation_call",
                         "id": "ig_e",
                         "status": "completed",
-                        "result": "EDITFINAL",
+                        "result": raster_frame(10),
                     },
                 }
             ),
@@ -894,7 +1005,7 @@ class TestStreamingCreatedAtAndUsageDetails:
                     "type": "response.image_generation_call.partial_image",
                     "item_id": "ig_t",
                     "output_index": 0,
-                    "partial_image_b64": "PB64",
+                    "partial_image_b64": raster_frame(11),
                     "partial_image_index": 0,
                     "size": "1024x1024",
                 }
@@ -907,7 +1018,7 @@ class TestStreamingCreatedAtAndUsageDetails:
                         "type": "image_generation_call",
                         "id": "ig_t",
                         "status": "completed",
-                        "result": "DONE_B64",
+                        "result": raster_frame(12),
                     },
                 }
             ),
@@ -924,14 +1035,14 @@ class TestStreamingCreatedAtAndUsageDetails:
 
 
 class TestUsageDetailPreservation:
-    def test_input_and_output_tokens_details_are_forwarded(self) -> None:
+    async def test_input_and_output_tokens_details_are_forwarded(self) -> None:
         upstream = {
             "status": "completed",
             "output": [
                 {
                     "type": "image_generation_call",
                     "status": "completed",
-                    "result": "B64",
+                    "result": raster_frame(6),
                 }
             ],
             "tool_usage": {
@@ -944,7 +1055,7 @@ class TestUsageDetailPreservation:
                 }
             },
         }
-        result = images_service.images_response_from_responses(_as_mapping(upstream))
+        result = await images_service.images_response_from_responses(_as_mapping(upstream))
         response = _image_response(result)
         assert response.usage is not None
         assert response.usage.input_tokens_details == {"text_tokens": 11, "image_tokens": 0}

@@ -49,6 +49,7 @@ from app.core.openai.model_registry import (
     UpstreamModel,
     get_model_registry,
 )
+from tests.fixtures.image_frames import raster_frame
 
 pytestmark = pytest.mark.e2e
 
@@ -588,16 +589,11 @@ class TestAudioTranscriptions:
 # images.generate / edit / variation
 # ---------------------------------------------------------------------------
 
-# A 1x1 transparent PNG, base64-decoded. Small enough to embed inline and large
-# enough that ``UploadFile`` round-trips it as a real binary payload.
-_PNG_1X1_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII="
-_PNG_1X1_BYTES = base64.b64decode(_PNG_1X1_B64)
-
 
 def _patch_images_upstream(
     monkeypatch,
     *,
-    result_b64: str = "FAKE_IMAGE_B64",
+    result_b64: str,
     revised_prompt: str = "neat",
     resp_id: str = "resp_img",
     size: str = "1024x1024",
@@ -608,7 +604,7 @@ def _patch_images_upstream(
 ) -> None:
     """Patch the upstream Codex stream to emit the minimum SSE sequence the
     images service needs to translate to a successful images.generate /
-    images.edit / images.variation response: an ``image_generation_call``
+    images.edit response: an ``image_generation_call``
     ``output_item.done`` followed by ``response.completed`` carrying
     ``tool_usage.image_gen`` tokens.
 
@@ -619,9 +615,11 @@ def _patch_images_upstream(
     async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False, **kwargs):
         del headers, access_token, base_url, raise_for_status, kwargs
         if captured is not None:
+            captured["calls"] = captured.get("calls", 0) + 1
             captured["model"] = payload.model
             captured["account_id"] = account_id
             captured["tools"] = list(payload.tools)
+            captured["input"] = payload.input
         yield _sse(
             {
                 "type": "response.output_item.done",
@@ -670,17 +668,16 @@ def _patch_images_upstream(
 
 class TestImages:
     @pytest.mark.asyncio
-    async def test_generate_returns_b64_image(self, sdk_client, monkeypatch):
-        """``client.images.generate(...)`` must reach
-        ``/v1/images/generations`` and return an ``ImagesResponse`` whose
-        ``data[0].b64_json`` matches the upstream tool result. By default
-        the OpenAI SDK requests ``response_format='b64_json'`` for
-        ``gpt-image-*`` models, which is what the proxy emits."""
+    @pytest.mark.parametrize("actual_format,declared_format", [("png", "png"), ("webp", "png"), ("jpeg", "jpeg")])
+    async def test_generate_returns_b64_image(self, sdk_client, monkeypatch, actual_format, declared_format):
+        """The SDK receives the original image with its actual format."""
         captured: dict[str, Any] = {}
+        source = raster_frame(1, actual_format)
         _patch_images_upstream(
             monkeypatch,
-            result_b64="GENERATED_B64",
+            result_b64=source,
             revised_prompt="a clean red circle",
+            output_format=declared_format,
             captured=captured,
         )
 
@@ -690,12 +687,17 @@ class TestImages:
             n=1,
             size="1024x1024",
             quality="low",
+            output_format=declared_format,
         )
 
         assert result.data
-        assert result.data[0].b64_json == "GENERATED_B64"
+        assert result.data[0].b64_json == source
+        assert base64.b64decode(result.data[0].b64_json, validate=True) == base64.b64decode(source)
+        assert result.output_format == actual_format
         # ``revised_prompt`` survives the translation layer.
         assert result.data[0].revised_prompt == "a clean red circle"
+        assert result.usage is not None
+        assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens) == (11, 17, 28)
         # Image routes hide the fixed internal host model from clients;
         # ensure the upstream call really used a host model.
         assert captured["model"] not in {None, ""}
@@ -705,29 +707,60 @@ class TestImages:
         assert tools[0]["model"] == IMAGE_MODEL
 
     @pytest.mark.asyncio
-    async def test_edit_returns_b64_image(self, sdk_client, monkeypatch):
-        """``client.images.edit(image=..., prompt=...)`` posts multipart
-        form-data to ``/v1/images/edits``. The proxy must accept the
-        single ``image`` field, forward the bytes upstream, and return
-        the translated b64 image."""
-        # gpt-image-2 does not accept image edits; switch model for this
-        # case to one that does.
+    @pytest.mark.parametrize("model,actual_format", [(IMAGE_MODEL, "webp"), ("gpt-image-1", "jpeg")])
+    async def test_edit_returns_b64_image(self, sdk_client, monkeypatch, model, actual_format):
+        """Multipart edits forward the source and preserve the returned raster."""
+        captured: dict[str, Any] = {}
+        input_b64 = raster_frame(2)
+        source = raster_frame(3, actual_format)
         _patch_images_upstream(
             monkeypatch,
-            result_b64="EDITED_B64",
+            result_b64=source,
             revised_prompt="edited",
+            output_format=actual_format,
+            captured=captured,
         )
 
         result = await sdk_client.images.edit(
-            model="gpt-image-1",
-            image=("input.png", _PNG_1X1_BYTES, "image/png"),
+            model=model,
+            image=("input.png", base64.b64decode(input_b64), "image/png"),
             prompt="add a yellow border",
             n=1,
             size="1024x1024",
+            output_format=actual_format,
         )
 
         assert result.data
-        assert result.data[0].b64_json == "EDITED_B64"
+        assert result.data[0].b64_json == source
+        assert base64.b64decode(result.data[0].b64_json, validate=True) == base64.b64decode(source)
+        assert result.output_format == actual_format
+        assert result.data[0].revised_prompt == "edited"
+        assert result.usage is not None
+        assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens) == (11, 17, 28)
+        assert captured["tools"][0]["model"] == model
+        assert captured["tools"][0]["action"] == "edit"
+        assert captured["input"][0]["content"][1]["image_url"] == f"data:image/png;base64,{input_b64}"
+
+    @pytest.mark.asyncio
+    async def test_invalid_generation_result_does_not_retry(self, sdk_client, monkeypatch):
+        captured: dict[str, Any] = {}
+        invalid_image = b"not an image"
+        invalid_b64 = base64.b64encode(invalid_image).decode("ascii")
+        _patch_images_upstream(monkeypatch, result_b64=invalid_b64, captured=captured)
+
+        assert sdk_client.max_retries == openai.DEFAULT_MAX_RETRIES
+        assert sdk_client.max_retries > 0
+        with pytest.raises(openai.APIStatusError) as ei:
+            await sdk_client.images.generate(model=IMAGE_MODEL, prompt="a red circle", n=1, size="1024x1024")
+
+        assert captured["calls"] == 1
+        assert ei.value.status_code == 502
+        assert ei.value.code == "invalid_response"
+        assert ei.value.response.headers["x-should-retry"] == "false"
+        assert "data" not in ei.value.response.json()
+        assert "b64_json" not in ei.value.response.text
+        assert invalid_b64 not in ei.value.response.text
+        assert invalid_image.decode("ascii") not in ei.value.response.text
 
     @pytest.mark.asyncio
     async def test_variation_is_clean_4xx(self, sdk_client):
@@ -737,7 +770,7 @@ class TestImages:
         with pytest.raises(openai.APIStatusError) as ei:
             await sdk_client.images.create_variation(
                 model="gpt-image-1",
-                image=("input.png", _PNG_1X1_BYTES, "image/png"),
+                image=("input.png", base64.b64decode(raster_frame(2)), "image/png"),
                 n=1,
                 size="1024x1024",
             )

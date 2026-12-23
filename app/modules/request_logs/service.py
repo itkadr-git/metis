@@ -162,6 +162,7 @@ class RequestLogsService:
             to_request_log_entry(
                 log,
                 api_key_name=api_key_name_by_id.get(log.api_key_id or ""),
+                include_provider_route=include_account_identity and include_sensitive_metadata,
                 include_sensitive_metadata=include_sensitive_metadata,
                 include_api_key_identity=include_api_key_identity,
             )

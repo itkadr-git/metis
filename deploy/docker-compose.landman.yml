@@ -2,7 +2,7 @@ name: codex-lb
 
 services:
   codex-lb:
-    image: metis:1.25.0b9-metis.2
+    image: metis:1.25.0b9-metis.3
     container_name: codex-lb
     restart: unless-stopped
     environment:
@@ -10,14 +10,21 @@ services:
       CODEX_LB_TRACE: "shape"
       AUTOLOGIN_API_BASE_URL: "http://172.19.0.1:8897"
       AUTOLOGIN_API_TOKEN_FILE: "/run/secrets/autologin-api-token"
+      AUTOLOGIN_BROWSER_IMAGE: "sha256:e528fec0d89fbce566dd278922fe3b88fcff6c1045e9ad29dde4691b27680ee9"
+      AUTOLOGIN_BROWSER_NETWORK: "codex-lb-browser-net"
+      AUTOLOGIN_BROWSER_HOST_DATA_ROOT: "/var/lib/docker/volumes/codex-lb-data/_data"
     ports:
       - "127.0.0.1:2455:2455"
       - "127.0.0.1:1455:1455"
     volumes:
       - codex-lb-data:/var/lib/codex-lb
       - /root/gateway/chatgpt-pool/api.token:/run/secrets/autologin-api-token:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "989"
     networks:
       - litellm-egress-net
+      - codex-lb-browser-net
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -40,6 +47,8 @@ services:
 networks:
   litellm-egress-net:
     external: true
+  codex-lb-browser-net:
+    driver: bridge
 
 volumes:
   codex-lb-data:

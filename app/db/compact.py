@@ -318,10 +318,14 @@ def _checkpoint_wal(connection: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _existing_sqlite_connection(path: Path) -> Generator[sqlite3.Connection]:
+def _existing_sqlite_connection(path: Path, *, expected_identity: tuple[int, int]) -> Generator[sqlite3.Connection]:
+    if not _path_matches_identity(path, expected_identity):
+        raise RuntimeError("source path changed before compaction")
     encoded_path = urllib.parse.quote(str(path), safe="/:")
     connection = sqlite3.connect(f"file:{encoded_path}?mode=rw", uri=True)
     try:
+        if not _path_matches_identity(path, expected_identity):
+            raise RuntimeError("source path changed before compaction")
         with connection:
             yield connection
     finally:
@@ -634,7 +638,7 @@ def execute_sqlite_compaction(
             raise RuntimeError("source path changed before compaction")
         source_parent_signature = _directory_signature(source.parent)
 
-        with _existing_sqlite_connection(source) as source_connection:
+        with _existing_sqlite_connection(source, expected_identity=original_source_identity) as source_connection:
             if (
                 not _path_matches_identity(source, original_source_identity)
                 or _directory_signature(source.parent) != source_parent_signature

@@ -58,6 +58,9 @@ class SummaryAggregateRow:
     active_accounts: int
     conversation_count: int = 0
     total_cancelled: int = 0
+    cache_usage_known_requests: int = 0
+    cache_sample_input_tokens: int = 0
+    cache_sample_cached_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -183,6 +186,9 @@ class ReportsRepository:
             total_reasoning_tokens=int(row.reasoning_tokens),
             reasoning_usage_known_requests=int(row.reasoning_usage_known_requests),
             total_cached_tokens=int(row.cached_input_tokens),
+            cache_usage_known_requests=int(row.cache_usage_known_requests),
+            cache_sample_input_tokens=int(row.cache_sample_input_tokens),
+            cache_sample_cached_tokens=int(row.cache_sample_cached_tokens),
             total_requests=int(row.request_count),
             total_errors=int(row.error_count),
             total_cancelled=int(row.cancelled_count),

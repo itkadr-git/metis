@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -25,9 +26,12 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy import Enum as SqlEnum
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.engine.default import DefaultExecutionContext
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, query_expression, relationship
 
 from app.core.auth.dashboard_session_ttl import DEFAULT_DASHBOARD_SESSION_TTL_SECONDS
+from app.modules.account_providers.descriptors import ProviderKey
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 
 
 class Base(DeclarativeBase):
@@ -336,6 +340,9 @@ class RequestReportHourlyRollup(Base):
     reasoning_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     reasoning_usage_known_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     cached_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    cache_usage_known_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    cache_sample_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    cache_sample_cached_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     cost_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
 
 
@@ -520,6 +527,9 @@ class RequestLog(Base):
         nullable=True,
     )
     model_source_kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider_account_ref: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    route_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    usage_origin: Mapped[str | None] = mapped_column(String(32), nullable=True)
     api_key_id: Mapped[str | None] = mapped_column(String, nullable=True)
     session_id: Mapped[str | None] = mapped_column(String, nullable=True)
     request_id: Mapped[str] = mapped_column(String, nullable=False)
@@ -547,6 +557,7 @@ class RequestLog(Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cached_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_reported: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     cache_write_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -1908,6 +1919,7 @@ class ApiKeyAccountAssignment(Base):
 class ModelSource(Base):
     __tablename__ = "model_sources"
 
+    bound_provider: Mapped[str | None] = query_expression()
     id: Mapped[str] = mapped_column(String, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
     kind: Mapped[str] = mapped_column(
@@ -2878,6 +2890,154 @@ class HttpBridgeRetryCircuit(Base):
         nullable=False,
         default=0,
         server_default=text("0"),
+    )
+
+
+def _new_request_log_ref(context: DefaultExecutionContext) -> str | None:
+    if context.get_current_parameters().get("provider_key") == ProviderKey.GROK.value:
+        return uuid.uuid4().hex
+    return None
+
+
+class ProviderAccount(Base):
+    """Durable store row for one account on one upstream provider.
+
+    Identity is the (provider_key, account_key) pair -- the same opaque pair
+    the account-provider framework scopes lifecycle state to -- so two
+    providers behind one Google account hold two independent rows. Credentials
+    are stored only as TokenEncryptor ciphertext; the lifecycle `state` column
+    carries the declared lowercase value of the domain `ProviderAccountState`
+    enum, and app.modules.account_providers.repository owns the domain mapping
+    so no undeclared value enters or leaves the store.
+    """
+
+    __tablename__ = "provider_accounts"
+    __table_args__ = (Index("uq_provider_accounts_request_log_ref", "request_log_ref", unique=True),)
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    request_log_ref: Mapped[str | None] = mapped_column(String(32), nullable=True, default=_new_request_log_ref)
+    # Optional identity metadata. The opaque account key is the identity;
+    # email, display name and provider-side subject are descriptive only and
+    # may be absent.
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    identity_subject: Mapped[str | None] = mapped_column(String, nullable=True)
+    state: Mapped[str] = mapped_column(
+        String(32),
+        default=ProviderAccountState.ACTIVE.value,
+        server_default=text("'active'"),
+        nullable=False,
+    )
+    access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # The refresh token follows the provider's typed credential profile:
+    # profile-optional providers (Cursor, GitHub Copilot) store NULL until
+    # their upstream grant mints one; required-profile rows always carry
+    # ciphertext (see app.modules.account_providers.descriptors).
+    refresh_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    id_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    last_refresh: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    provider_project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ProviderActivation(Base):
+    """Durable activation record for one program on one provider account.
+
+    Identity is the (provider_key, account_key, program) triple, scoped to the
+    same (provider_key, account_key) pair the account store uses: the composite
+    foreign key keeps every activation under exactly one stored account row and
+    cascades its deletion. The row is the persistence counterpart of the domain
+    activation axis only -- it never reads or writes the lifecycle `state` of
+    its parent account, and no column carries credential material. `state`
+    stores the declared lowercase value of the domain `ProviderActivationState`
+    enum, and app.modules.account_providers.activations owns the domain mapping
+    so no undeclared value enters or leaves the store.
+    """
+
+    __tablename__ = "provider_activations"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    program: Mapped[str] = mapped_column(String(64), primary_key=True)
+    state: Mapped[str] = mapped_column(
+        String(32),
+        default=ProviderActivationState.NOT_ACTIVATED.value,
+        server_default=text("'not_activated'"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ProviderAccountModelSync(Base):
+    """Latest catalog sync attempt and last successful observation for an account."""
+
+    __tablename__ = "provider_account_model_sync"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    attempt_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    grant_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ProviderAccountModelCapability(Base):
+    """A model confirmed for the account in its last successful catalog snapshot."""
+
+    __tablename__ = "provider_account_model_capabilities"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    upstream_model: Mapped[str] = mapped_column(String(255), primary_key=True)
+
+
+class ProviderModelSourceBinding(Base):
+    """Reviewed provider source choice; NULL prevents fallback after source deletion."""
+
+    __tablename__ = "provider_model_source_bindings"
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("model_sources.id", ondelete="SET NULL"), nullable=True
     )
 
 

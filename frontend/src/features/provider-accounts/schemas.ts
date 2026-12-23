@@ -1,0 +1,188 @@
+import { z } from "zod";
+
+export const PROVIDER_ACCOUNT_STATES = [
+  "active",
+  "paused",
+  "reauth_required",
+  "banned",
+  "retired",
+] as const;
+
+export type ProviderAccountState = (typeof PROVIDER_ACCOUNT_STATES)[number];
+
+export const GROK_PROVIDER_KEY = "grok";
+
+export const PROVIDER_ACCOUNT_PROVIDERS = [
+  { value: GROK_PROVIDER_KEY, labelKey: "providerAccounts.providers.grok" },
+  { value: "gemini", labelKey: "providerAccounts.providers.gemini" },
+  { value: "antigravity", labelKey: "providerAccounts.providers.antigravity" },
+  { value: "cursor", labelKey: "providerAccounts.providers.cursor" },
+  { value: "github_copilot", labelKey: "providerAccounts.providers.githubCopilot" },
+] as const;
+
+export const GrokSourceSetupSchema = z.object({
+  status: z.enum([
+    "not_synced",
+    "syncing",
+    "configured",
+    "catalog_unavailable",
+    "account_inactive",
+    "reauth_required",
+    "source_disabled",
+    "review_required",
+    "setup_failed",
+    "superseded",
+  ]),
+  sourceId: z.string().nullable(),
+  models: z.array(z.string()),
+  lastSuccessAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type GrokSourceSetup = z.infer<typeof GrokSourceSetupSchema>;
+
+const GrokSourceIdSchema = z.string().min(1).max(255).regex(/\S/);
+const GrokRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const GrokCatalogPreviewRequestSchema = z.object({
+  accountKey: z.string().min(1).max(512).regex(/\S/),
+  sourceId: GrokSourceIdSchema.optional(),
+});
+
+export const GrokCatalogApplyRequestSchema = GrokCatalogPreviewRequestSchema.extend({
+  sourceId: GrokSourceIdSchema,
+  revision: GrokRevisionSchema,
+});
+export type GrokCatalogApplyRequest = z.infer<typeof GrokCatalogApplyRequestSchema>;
+
+const GrokPreviewBaseSchema = z.object({
+  currentSourceId: GrokSourceIdSchema.nullable(),
+  candidates: z.array(z.object({
+    id: GrokSourceIdSchema,
+    name: z.string().min(1),
+    isEnabled: z.boolean(),
+    compatible: z.boolean(),
+  })),
+  addedModels: z.array(z.string()),
+  retainedModels: z.array(z.string()),
+  disabledModels: z.array(z.string()),
+  unconfirmedModels: z.array(z.string()),
+  conflicts: z.array(z.string()),
+});
+
+export const GrokCatalogPreviewSchema = z.discriminatedUnion("status", [
+  GrokPreviewBaseSchema.extend({
+    status: z.literal("ready"),
+    action: z.enum(["create", "reuse", "adopt"]),
+    revision: GrokRevisionSchema,
+    sourceId: GrokSourceIdSchema,
+  }),
+  GrokPreviewBaseSchema.extend({
+    status: z.enum([
+      "choose_source", "source_missing", "source_disabled", "source_invalid", "model_conflict",
+      "account_inactive", "reauth_required", "catalog_unavailable", "syncing", "superseded", "setup_failed",
+    ]),
+    action: z.null(),
+    revision: z.null(),
+    sourceId: GrokSourceIdSchema.nullable(),
+  }),
+]).refine((plan) => {
+  if (plan.status !== "ready") return true;
+  if (plan.conflicts.length) return false;
+  if (plan.action === "create") return !plan.candidates.length && !plan.currentSourceId;
+  const selected = plan.candidates.filter((candidate) => candidate.id === plan.sourceId);
+  return selected.length === 1 && selected[0].isEnabled && selected[0].compatible
+    && (plan.action === "reuse") === (plan.sourceId === plan.currentSourceId);
+});
+export type GrokCatalogPreview = z.infer<typeof GrokCatalogPreviewSchema>;
+
+export const ProviderAccountRefSchema = z.string().length(32).regex(/^[0-9a-f]+$/);
+
+export const ProviderAccountSchema = z.object({
+  provider: z.string(),
+  accountKey: z.string(),
+  providerAccountRef: ProviderAccountRefSchema.optional(),
+  state: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()),
+  email: z.string().nullable().optional(),
+  displayName: z.string().nullable().optional(),
+  identitySubject: z.string().nullable().optional(),
+  lastRefresh: z.iso.datetime({ offset: true }).nullable().optional(),
+  createdAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  sourceSetup: GrokSourceSetupSchema.nullish(),
+});
+export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
+
+export const ProviderAccountsResponseSchema = z.object({
+  accounts: z.array(ProviderAccountSchema),
+});
+
+export const ProviderAccountOnboardRequestSchema = z.object({
+  provider: z.string().min(1).max(64),
+  accountKey: z.string().min(1).max(512),
+  accessToken: z.string().min(1),
+  refreshToken: z.string().min(1),
+  idToken: z.string().min(1).nullish(),
+  email: z.string().max(320).nullish(),
+  displayName: z.string().max(256).nullish(),
+  identitySubject: z.string().max(512).nullish(),
+});
+export type ProviderAccountOnboardRequest = z.infer<typeof ProviderAccountOnboardRequestSchema>;
+
+export const ProviderAccountOnboardResponseSchema = z.object({
+  account: ProviderAccountSchema,
+  created: z.boolean(),
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
+});
+
+export const ProviderAccountDeleteResponseSchema = z.object({
+  provider: z.string(),
+  accountKey: z.string(),
+  status: z.enum(["deleted", "absent"]),
+  removed: z.boolean(),
+});
+
+export const ProviderAccountStateRequestSchema = z.object({
+  state: z.enum(PROVIDER_ACCOUNT_STATES),
+});
+export type ProviderAccountStateRequest = z.infer<typeof ProviderAccountStateRequestSchema>;
+
+export const ProviderAccountStateResponseSchema = z.object({
+  account: ProviderAccountSchema,
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()),
+  changed: z.boolean(),
+});
+export type ProviderAccountStateResponse = z.infer<typeof ProviderAccountStateResponseSchema>;
+
+export const GROK_DEVICE_FLOW_STATUSES = [
+  "pending",
+  "success",
+  "expired",
+  "denied",
+  "error",
+] as const;
+export type GrokDeviceFlowStatus = (typeof GROK_DEVICE_FLOW_STATUSES)[number];
+
+/** The operator-facing offer of one started Grok device flow. No device code crosses the wire. */
+export const GrokDeviceStartResponseSchema = z.object({
+  flowId: z.string().min(1).max(128),
+  verificationUrl: z.string().url(),
+  userCode: z.string().min(1),
+  intervalSeconds: z.number().int().positive(),
+  expiresInSeconds: z.number().int().positive(),
+});
+export type GrokDeviceStartResponse = z.infer<typeof GrokDeviceStartResponseSchema>;
+
+export const GrokDevicePollRequestSchema = z.object({
+  flowId: z.string().min(1).max(128),
+});
+
+export const GrokDeviceStatusResponseSchema = z.object({
+  status: z.enum(GROK_DEVICE_FLOW_STATUSES),
+  errorMessage: z.string().nullable().optional(),
+  intervalSeconds: z.number().int().positive().nullable().optional(),
+  expiresInSeconds: z.number().int().nonnegative().nullable().optional(),
+  account: ProviderAccountSchema.nullable().optional(),
+  created: z.boolean().nullable().optional(),
+  previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
+  sourceSetup: GrokSourceSetupSchema.nullish(),
+});
+export type GrokDeviceStatusResponse = z.infer<typeof GrokDeviceStatusResponseSchema>;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { usePrivacyStore } from "@/hooks/use-privacy";
+import i18n from "@/i18n";
 import { ADMIN_PERMISSIONS, OPERATOR_PERMISSIONS } from "@/test/mocks/factories";
 import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
 import {
@@ -11,7 +12,7 @@ import {
   MIN_REQUEST_LOG_COLUMN_WIDTH,
   REQUEST_LOG_COLUMN_WIDTH_STEP,
 } from "@/features/dashboard/request-log-columns";
-import type { RequestLog } from "@/features/dashboard/schemas";
+import { RequestLogsResponseSchema, type RequestLog } from "@/features/dashboard/schemas";
 
 const ISO = "2026-01-01T12:00:00+00:00";
 const NULL_FAILURE_METADATA = {
@@ -92,6 +93,26 @@ const LAYOUT_REQUEST = {
   latencyMs: 1000,
 } satisfies RequestLog;
 
+const GROK_REF = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+function renderGrokRequest(diagnostics: Record<string, unknown> = {}) {
+  const { requests } = RequestLogsResponseSchema.parse({
+    requests: [{
+      ...LAYOUT_REQUEST,
+      accountId: null,
+      model: "grok/test",
+      modelSourceKind: "grok_subscription",
+      providerAccountRef: GROK_REF,
+      routeReason: "preferred_busy",
+      usageOrigin: "estimated",
+      ...diagnostics,
+    }],
+    total: 1,
+    hasMore: false,
+  });
+  render(<RecentRequestsTable {...PAGINATION_PROPS} accounts={[]} requests={requests} />);
+}
+
 function openRequestDetails() {
   fireEvent.click(screen.getByRole("button", { name: "View Details" }));
   return screen.getByRole("dialog");
@@ -130,6 +151,124 @@ describe("RecentRequestsTable", () => {
     expect(screen.getAllByRole("columnheader")).toHaveLength(ALL_REQUEST_LOG_COLUMNS.length);
     expect(screen.getByText("Layout Key")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "View Details" })).toBeInTheDocument();
+  });
+
+  it("distinguishes a reported cache miss from missing Grok measurements", () => {
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={[true, false].map((cacheReported) => ({
+          ...LAYOUT_REQUEST,
+          requestId: `grok-${cacheReported}`,
+          model: "grok/test",
+          modelSourceKind: "grok_subscription",
+          cacheReported,
+          cachedInputTokens: cacheReported ? 0 : null,
+        }))}
+      />,
+    );
+    expect(screen.getByText("0 cached")).toBeInTheDocument();
+    expect(screen.getByText("— cached")).toBeInTheDocument();
+  });
+
+  it("shows the Grok reference prefix and copies the full reference from details", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      renderGrokRequest();
+      expect(screen.getByText("a1b2c3d4…")).toBeInTheDocument();
+      expect(screen.queryByText(GROK_REF)).not.toBeInTheDocument();
+      const dialog = within(openRequestDetails());
+      expect(dialog.getByText(GROK_REF)).toBeInTheDocument();
+      expect(dialog.queryByText("Account ID")).not.toBeInTheDocument();
+      expect(dialog.getByText("Temporary switch: preferred account busy")).toBeInTheDocument();
+      expect(dialog.queryByText("preferred_busy")).not.toBeInTheDocument();
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Copy Grok account ID" })));
+      expect(writeText).toHaveBeenCalledWith(GROK_REF);
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["conversations:read", "accounts:write"])("hides cached Grok routing after losing %s", (permission) => {
+    renderGrokRequest();
+    const dialog = within(openRequestDetails());
+    expect(dialog.getByText(GROK_REF)).toBeInTheDocument();
+    act(() => useAuthStore.setState({
+      permissions: ADMIN_PERMISSIONS.filter((grant) => !grant.startsWith(`${permission}:`)),
+    }));
+    expect(screen.queryByText("a1b2c3d4…")).not.toBeInTheDocument();
+    expect(dialog.queryByText(GROK_REF)).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Copy Grok account ID" })).not.toBeInTheDocument();
+    expect(dialog.queryByText("Temporary switch: preferred account busy")).not.toBeInTheDocument();
+    expect(dialog.getByText("Estimate for the limit")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["provider", "Provider data"],
+    ["estimated", "Estimate for the limit"],
+    ["unavailable", "No data"],
+  ])("shows %s token provenance without routing permissions", (usageOrigin, label) => {
+    useAuthStore.setState({ permissions: [] });
+    renderGrokRequest({ providerAccountRef: null, routeReason: null, usageOrigin });
+    expect(within(openRequestDetails()).getByText(label)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["unknown", null, "provider", "—"],
+    ["legacy zero", 0, undefined, "—"],
+    ["legacy zero with null provenance", 0, null, "—"],
+    ["estimated token usage", null, "estimated", "—"],
+    ["explicit zero", 0, "provider", "$0.00"],
+    ["small positive amount", 0.00123456, "provider", "$0.001235"],
+    ["one millionth", 0.000001, "provider", "$0.000001"],
+    ["less than one millionth", 0.0000009, "provider", "<$0.000001"],
+  ])("shows %s as the Grok catalog cost in the row and details", (_case, costUsd, usageOrigin, amount) => {
+    renderGrokRequest({ costUsd, costBreakdown: { totalUsd: costUsd }, usageOrigin });
+    expect(screen.getByRole("cell", { name: amount })).toBeInTheDocument();
+    const dialog = within(openRequestDetails());
+    const heading = dialog.getByRole("heading", { name: "Calculated cost at source rates" });
+    const pricing = within(heading.parentElement!);
+    expect(pricing.getByText(amount)).toBeInTheDocument();
+    expect(pricing.getByText(amount === "—"
+      ? "Not enough pricing or token data"
+      : "This amount does not confirm a charge.")).toBeInTheDocument();
+  });
+
+  it.each([undefined, 64])("fits a sub-microdollar Grok amount with a saved width of %s", (width) => {
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={[{ ...LAYOUT_REQUEST, modelSourceKind: "grok_subscription", costUsd: 0.0000001 }]}
+        visibleColumns={["cost", "details"]}
+        columnWidths={{ cost: width }}
+        onColumnWidthChange={vi.fn()}
+      />,
+    );
+    const cost = screen.getByRole("cell", { name: "<$0.000001" });
+    expect(cost).toHaveClass("wrap-anywhere", "whitespace-normal");
+    const column = screen.getByRole("columnheader", { name: "Cost" });
+    if (width === undefined) {
+      expect(parseFloat(column.style.width)).toBeGreaterThanOrEqual(96);
+    } else {
+      expect(column).toHaveStyle({ width: `${width}px` });
+    }
+  });
+
+  it("keeps the existing cost formatting and details for other sources", () => {
+    render(<RecentRequestsTable {...PAGINATION_PROPS} accounts={[]} requests={[{
+      ...LAYOUT_REQUEST, modelSourceKind: "openai_compatible", costUsd: 0.00123456,
+    }]} />);
+    expect(screen.getByRole("cell", { name: "$0.00" })).toBeInTheDocument();
+    expect(within(openRequestDetails()).queryByRole("heading", { name: "Calculated cost at source rates" })).not.toBeInTheDocument();
   });
 
   it("shows historical account and affinity in request details", () => {
@@ -420,6 +559,61 @@ describe("RecentRequestsTable", () => {
 
     expect(badge).toHaveClass("bg-sky-500/15");
     expect(badge).not.toHaveClass("bg-zinc-500/15");
+  });
+
+  describe.each([
+    ["en", "View Details", "Cancelled", "Error", "Outcome unknown. Check the image and usage before retrying."],
+    ["ru", "Подробности", "Отменено", "Ошибка", "Результат неизвестен. Перед повтором проверьте изображение и расход."],
+  ])("image outcome guidance in %s", (locale, detailsLabel, cancelledLabel, errorLabel, hint) => {
+    afterEach(async () => {
+      await i18n.changeLanguage("en");
+    });
+
+    it.each([
+      ["cancelled", "client_disconnected", true, "gpt-image-2"],
+      ["error", "stream_incomplete", true, "gpt-5.1"],
+      ["cancelled", "client_disconnected", undefined, "gpt-image-2"],
+      ["error", "stream_incomplete", false, "gpt-image-2"],
+    ] as const)("renders %s with %s and flag %s", async (status, errorCode, imageOutcomeUnknown, model) => {
+      await i18n.changeLanguage(locale);
+      const errorMessage = "Original upstream interruption";
+      const { requests } = RequestLogsResponseSchema.parse({
+        requests: [{
+          ...LAYOUT_REQUEST,
+          model,
+          status,
+          errorCode,
+          errorMessage,
+          ...(imageOutcomeUnknown === undefined ? {} : { imageOutcomeUnknown }),
+        }],
+        total: 1,
+        hasMore: false,
+      });
+      render(<RecentRequestsTable {...PAGINATION_PROPS} accounts={[]} requests={requests} />);
+      const detailsButton = screen.getByRole("button", { name: detailsLabel });
+      const cell = within(detailsButton.closest("td")!);
+      const statusLabel = status === "cancelled" ? cancelledLabel : errorLabel;
+      expect(screen.getByText(statusLabel)).toBeInTheDocument();
+      expect(screen.getByRole("cell", { name: "$0.01" })).toBeInTheDocument();
+      expect(cell.getByText(errorCode)).toBeInTheDocument();
+      expect(cell.getByText(errorMessage)).toBeInTheDocument();
+      if (imageOutcomeUnknown) {
+        expect(cell.getByText(hint)).toBeVisible();
+      } else {
+        expect(cell.queryByText(hint)).not.toBeInTheDocument();
+      }
+
+      fireEvent.click(detailsButton);
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByText(statusLabel)).toBeInTheDocument();
+      expect(dialog.getByText(errorCode)).toBeInTheDocument();
+      expect(dialog.getByText(errorMessage)).toBeInTheDocument();
+      if (imageOutcomeUnknown) {
+        expect(dialog.getByText(hint)).toBeVisible();
+      } else {
+        expect(dialog.queryByText(hint)).not.toBeInTheDocument();
+      }
+    });
   });
 
   it("shows TTFT and output-token TPS beside tokens", () => {

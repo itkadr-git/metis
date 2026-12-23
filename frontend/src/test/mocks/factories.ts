@@ -25,6 +25,7 @@ import {
 	ApiKeyTrendsResponseSchema,
 	ApiKeyUsage7DayResponseSchema,
 } from "@/features/apis/schemas";
+import type { ProviderAccount } from "@/features/provider-accounts/schemas";
 import type { ModelSource } from "@/features/model-sources/schemas";
 import { ModelSourceSchema } from "@/features/model-sources/schemas";
 import type { AccessSummary, AuthSession, AuthSessionUser } from "@/features/auth/schemas";
@@ -121,6 +122,21 @@ const BASE_TIME = new Date("2026-01-01T12:00:00Z");
 
 function offsetIso(minutes: number): string {
 	return new Date(BASE_TIME.getTime() + minutes * 60_000).toISOString();
+}
+
+export function createProviderAccount(overrides: Partial<ProviderAccount> = {}): ProviderAccount {
+	return {
+		provider: "grok",
+		accountKey: "grok-acct-1",
+		state: "active",
+		email: "grok@example.com",
+		displayName: "Primary grok",
+		identitySubject: null,
+		lastRefresh: "2026-01-02T03:04:05Z",
+		createdAt: "2025-12-31T00:00:00Z",
+		updatedAt: "2026-01-02T03:04:05Z",
+		...overrides,
+	};
 }
 
 export function createAccountSummary(

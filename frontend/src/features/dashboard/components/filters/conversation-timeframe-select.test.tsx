@@ -3,8 +3,29 @@ import { screen, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ConversationTimeframeSelect } from "@/features/dashboard/components/filters/conversation-timeframe-select";
+import { OverviewTimeframeSelect } from "@/features/dashboard/components/filters/overview-timeframe-select";
+import i18n from "@/i18n";
 
 describe("ConversationTimeframeSelect", () => {
+  it.each([ConversationTimeframeSelect, OverviewTimeframeSelect])(
+    "translates the displayed period in %s without changing the API value",
+    async (Select) => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      await i18n.changeLanguage("ru");
+      try {
+        render(<Select value="7d" onChange={onChange} />);
+        const trigger = screen.getByRole("combobox");
+        expect(trigger).toHaveTextContent("7 дн.");
+        await user.click(trigger);
+        await user.click(await screen.findByRole("option", { name: "30 дн." }));
+        expect(onChange).toHaveBeenCalledWith("30d");
+      } finally {
+        await i18n.changeLanguage("en");
+      }
+    },
+  );
+
   it("defaults to 7d and exposes the bounded day options", async () => {
     const user = userEvent.setup();
     render(<ConversationTimeframeSelect value="7d" onChange={vi.fn()} />);

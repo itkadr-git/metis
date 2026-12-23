@@ -31,6 +31,8 @@ from app.modules.api_keys.service import (
     ApiKeyUpdateData,
     ApiKeyValidationError,
     LimitRuleInput,
+    SourcePolicyChangedError,
+    SourcePolicySnapshot,
 )
 
 router = APIRouter(
@@ -207,7 +209,17 @@ async def update_api_key(
     limits_set = "limits" in fields or "weekly_token_limit" in fields
     limit_inputs = _build_limit_inputs(payload) if limits_set else None
 
+    expected = payload.expected_source_policy
     update = ApiKeyUpdateData(
+        expected_source_policy=SourcePolicySnapshot(
+            source_assignment_scope_enabled=expected.source_assignment_scope_enabled,
+            assigned_source_ids=frozenset(expected.assigned_source_ids),
+            allowed_models=None if expected.allowed_models is None else frozenset(expected.allowed_models),
+            enforced_model=expected.enforced_model,
+            is_active=expected.is_active,
+        )
+        if expected is not None
+        else None,
         name=payload.name,
         name_set="name" in fields,
         allowed_models=payload.allowed_models,
@@ -250,6 +262,8 @@ async def update_api_key(
         raise DashboardNotFoundError(str(exc)) from exc
     except ApiKeyValidationError as exc:
         raise DashboardBadRequestError(str(exc), code="invalid_api_key_payload") from exc
+    except SourcePolicyChangedError as exc:
+        raise DashboardConflictError(str(exc), code="source_policy_changed") from exc
     except ApiKeyOwnerDisabledError as exc:
         raise DashboardConflictError(str(exc), code="owner_disabled") from exc
     if "is_active" in fields and payload.is_active is False and row.is_active is False:

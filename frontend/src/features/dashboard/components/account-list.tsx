@@ -113,6 +113,8 @@ function accountQuotaLabels(account: AccountSummary) {
 
 function localizedQuotaLabel(label: string, t: ReturnType<typeof useTranslation>["t"]): string {
   switch (label) {
+    case "5h":
+      return t("formatters.duration.hours", { count: 5 });
     case "Monthly":
       return t("dashboard.quotaLabels.monthly");
     case "Weekly":

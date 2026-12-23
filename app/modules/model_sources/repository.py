@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from typing import Literal
 
-from sqlalchemy import ColumnElement, and_, delete, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute, selectinload
+from sqlalchemy.orm import InstrumentedAttribute, selectinload, with_expression
 
-from app.db.models import ModelSource, ModelSourceModel
+from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+)
+from app.db.models import ModelSource, ModelSourceModel, ProviderModelSourceBinding
+from app.modules.account_providers.descriptors import ProviderKey
+from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX
 
 # JSON endpoints served only by model sources that opt in, with no
 # subscription fallback. Each maps to the source's persisted capability flag.
@@ -17,6 +23,12 @@ _ENDPOINT_CAPABILITY_COLUMNS: dict[SourceEndpointCapability, InstrumentedAttribu
     "decisions": ModelSource.supports_decisions,
     "systemone": ModelSource.supports_systemone,
 }
+
+
+_RESPONSES_SOURCE_KINDS = (
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+)
 
 
 def _enablement_filter(only_disabled: bool) -> ColumnElement[bool]:
@@ -32,6 +44,16 @@ def _enablement_filter(only_disabled: bool) -> ColumnElement[bool]:
     if only_disabled:
         return or_(ModelSource.is_enabled.is_(False), ModelSourceModel.is_enabled.is_(False))
     return and_(ModelSource.is_enabled.is_(True), ModelSourceModel.is_enabled.is_(True))
+
+
+def _with_grok_binding(stmt: Select[ModelSource]) -> Select[ModelSource]:
+    binding = ProviderModelSourceBinding
+    return (
+        stmt.outerjoin(binding, binding.provider_key == ProviderKey.GROK.value)
+        .where(or_(binding.provider_key.is_(None), binding.source_id == ModelSource.id))
+        .options(with_expression(ModelSource.bound_provider, binding.provider_key))
+        .execution_options(populate_existing=True)
+    )
 
 
 class ModelSourcesRepository:
@@ -99,13 +121,19 @@ class ModelSourcesRepository:
             select(ModelSource)
             .options(selectinload(ModelSource.models))
             .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
-            .where(ModelSource.kind == "openai_compatible")
+            .where(
+                ModelSource.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                if model.startswith(GROK_MODEL_ID_PREFIX)
+                else ModelSource.kind.in_(_RESPONSES_SOURCE_KINDS)
+            )
             .where(ModelSource.supports_responses.is_(True))
             .where(ModelSourceModel.model == model)
             .where(_enablement_filter(only_disabled))
             .order_by(ModelSource.name, ModelSource.id)
             .limit(1)
         )
+        if model.startswith(GROK_MODEL_ID_PREFIX):
+            stmt = _with_grok_binding(stmt)
         if require_streaming:
             stmt = stmt.where(ModelSourceModel.supports_streaming.is_(True))
         if allowed_source_ids is not None:
@@ -113,6 +141,30 @@ class ModelSourcesRepository:
                 return None
             stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
         result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def find_grok_subscription_claim_for_model(self, model: str) -> ModelSource | None:
+        """The selected Grok owner, or a legacy claim before the first binding, regardless of enablement.
+
+        The refusal guard's ownership probe: it ignores enablement, per-model
+        enablement, streaming and API-key assignment, so routing can tell
+        "no Grok source declares this model" apart from "a Grok source
+        declares it but this request may not use it". Both answers must stay
+        off the subscription accounts, which reject ``grok/<slug>`` models
+        outright; the caller turns the second answer into its specific
+        denial. The query matches the public exact id only -- the same
+        ``ModelSourceModel.model`` equality the selection query uses.
+        """
+        stmt = (
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
+            .where(ModelSource.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION)
+            .where(ModelSourceModel.model == model)
+            .order_by(ModelSource.name, ModelSource.id)
+            .limit(1)
+        )
+        result = await self._session.execute(_with_grok_binding(stmt))
         return result.scalar_one_or_none()
 
     async def find_audio_transcriptions_source_for_model(

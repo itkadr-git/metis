@@ -49,3 +49,9 @@ yield the 8192 cap like any other large payload.
 Compact keeps shielded settlement and immediate fail-safe release, including existing bounded SQLite contention retries. If both fail, no extra detached retry is retained: the durable reservation stays counted until existing stale reclamation can release it. The scheduler runs hourly with a six-hour idle cutoff and a 24-hour hard age ceiling. Quota can remain reserved for hours after a storage outage; the response remains `usage_settlement_failed`, release is unconfirmed and account-health writes remain suppressed.
 
 For example, repeated compact requests that each encounter two failed cleanup writes leave accounted reservations, not an unbounded collection of sleeping retry tasks. The process drain observer reports registered process work, not unresolved durable rows or historical write success.
+
+## Reviewing source assignments
+
+`assignedSourceIds` replaces the entire set. Omitting it keeps the current source policy. An empty array removes the restriction, unlike a scoped key whose last assigned source was deleted. A managed Grok source still needs an explicit assignment.
+
+For [conditional updates](spec.md), send the reviewed `sourceAssignmentScopeEnabled`, `assignedSourceIds`, `allowedModels`, `enforcedModel` and `isActive` under `expectedSourcePolicy`. ID and model order are immaterial. For example, to add B to a key restricted to A, submit `[A, B]` with the original policy. If a concurrent operator switched A to C, refresh the comparison on `409 source_policy_changed`; do not replay the stale request. No secret key material is required.

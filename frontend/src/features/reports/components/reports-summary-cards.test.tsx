@@ -2,7 +2,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { ReportSummary } from "../schemas";
+import { ReportsResponseSchema, type ReportSummary } from "../schemas";
 import {
   ReportsSummaryCards as ReportsSummaryCardsImpl,
   type ReportsSummaryCardsProps,
@@ -124,6 +124,121 @@ describe("ReportsSummaryCards", () => {
     ).toBeInTheDocument();
     expect(within(tokensCard).getByText("Reported reasoning 30 (included in output) · 2/4 requests")).toBeInTheDocument();
     expect(within(tokensCard).queryByText("170")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      name: "uses the weighted share and successful-request coverage from the API",
+      cache: {
+        cacheUsageKnownRequests: 2,
+        cacheEligibleRequests: 3,
+        cacheSampleInputTokens: 5000,
+        cacheSampleCachedTokens: 800,
+        cacheHitRatio: 0.16,
+      },
+      expected: "Cache share: 16% · data for 2 of 3 successful requests",
+    },
+    {
+      name: "shows a measured zero",
+      cache: {
+        cacheUsageKnownRequests: 2,
+        cacheEligibleRequests: 3,
+        cacheSampleInputTokens: 5000,
+        cacheSampleCachedTokens: 0,
+        cacheHitRatio: 0,
+      },
+      expected: "Cache share: 0% · data for 2 of 3 successful requests",
+    },
+    {
+      name: "does not round a small positive share to zero",
+      cache: { cacheSampleInputTokens: 5000, cacheSampleCachedTokens: 1, cacheHitRatio: 0.0002 },
+      expected: "Cache share: <0.1%",
+    },
+    {
+      name: "shows coverage even when measured input is zero",
+      cache: {
+        cacheUsageKnownRequests: 0,
+        cacheEligibleRequests: 3,
+        cacheSampleInputTokens: 0,
+        cacheSampleCachedTokens: 0,
+        cacheHitRatio: null,
+      },
+      expected: "Cache share: — · data for 0 of 3 successful requests",
+    },
+    {
+      name: "accepts a legacy snapshot without cache measurements",
+      cache: {},
+      expected: "Cache share: —",
+    },
+    {
+      name: "accepts explicitly null cache fields in a legacy snapshot",
+      cache: {
+        cacheUsageKnownRequests: null,
+        cacheEligibleRequests: null,
+        cacheSampleInputTokens: null,
+        cacheSampleCachedTokens: null,
+        cacheHitRatio: null,
+      },
+      expected: "Cache share: —",
+    },
+  ])("$name", ({ cache, expected }) => {
+    const { summary, comparison } = ReportsResponseSchema.parse({
+      summary: {
+        totalCostUsd: 1,
+        totalInputTokens: 6000,
+        totalOutputTokens: 200,
+        totalReasoningTokens: 50,
+        reasoningUsageKnownRequests: 1,
+        totalCachedTokens: 1200,
+        totalRequests: 5,
+        totalCancelled: 1,
+        totalErrors: 1,
+        totalConversations: 1,
+        activeAccounts: 1,
+        avgCostPerDay: 1,
+        avgRequestsPerDay: 5,
+        ...cache,
+      },
+      comparison: { canCompare: false, previous: { totalCostUsd: 0, totalTokens: 0, totalRequests: 0 } },
+      daily: [],
+      byModel: [],
+      byUseragent: [],
+      byAccount: [],
+    });
+    render(<ReportsSummaryCardsImpl summary={summary} comparison={comparison} />);
+
+    const tokensCard = within(screen.getByTestId("report-summary-card-tokens"));
+    expect(tokensCard.getByText(expected)).toBeInTheDocument();
+    expect(tokensCard.getByText("6.2K")).toBeInTheDocument();
+    expect(tokensCard.getByText("Input 6.0K · Cache 1.2K · Output 200")).toBeInTheDocument();
+    expect(tokensCard.getByText("Reported reasoning 50 (included in output) · 1/5 requests")).toBeInTheDocument();
+  });
+
+  it.each([0, 1])("labels zero cached tokens according to sample coverage (%i known)", (known) => {
+    render(
+      <ReportsSummaryCards
+        summary={{
+          totalCostUsd: 0,
+          totalInputTokens: 100,
+          totalOutputTokens: 5,
+          totalCachedTokens: 0,
+          totalRequests: 1,
+          totalErrors: 0,
+          totalConversations: 0,
+          activeAccounts: 1,
+          avgCostPerDay: 0,
+          avgRequestsPerDay: 1,
+          cacheEligibleRequests: 1,
+          cacheUsageKnownRequests: known,
+          cacheHitRatio: known ? 0 : null,
+          cacheSampleInputTokens: known ? 100 : 0,
+          cacheSampleCachedTokens: 0,
+        }}
+        comparison={{ canCompare: false, previous: { totalCostUsd: 0, totalTokens: 0, totalRequests: 0 } }}
+      />,
+    );
+    const card = screen.getByTestId("report-summary-card-tokens");
+    expect(card).toHaveTextContent(`Input 100 · Cache ${known ? "0" : "—"} · Output 5`);
   });
 
   it("renders grouped currency for full-value Cost displays", () => {

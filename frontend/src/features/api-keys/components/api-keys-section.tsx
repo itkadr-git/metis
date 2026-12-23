@@ -11,6 +11,7 @@ import { ApiKeyQuotaPrivacyToggle } from "@/features/api-keys/components/api-key
 import { ApiKeyCreatedDialog } from "@/features/api-keys/components/api-key-created-dialog";
 import { ApiKeyTable } from "@/features/api-keys/components/api-key-table";
 import { useApiKeys } from "@/features/api-keys/hooks/use-api-keys";
+import { isSourcePolicyConflict } from "@/features/api-keys/source-policy";
 import type { ApiKey, ApiKeyCreateRequest, ApiKeyUpdateRequest } from "@/features/api-keys/schemas";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
@@ -65,7 +66,7 @@ export function ApiKeysSection({
   const mutationError = useMemo(
     () =>
       getErrorMessageOrNull(createMutation.error) ||
-      getErrorMessageOrNull(updateMutation.error) ||
+      (!isSourcePolicyConflict(updateMutation.error) && getErrorMessageOrNull(updateMutation.error)) ||
       getErrorMessageOrNull(deleteMutation.error) ||
       getErrorMessageOrNull(regenerateMutation.error),
     [createMutation.error, deleteMutation.error, regenerateMutation.error, updateMutation.error],

@@ -11,3 +11,176 @@ embeddings capability, while Responses/chat/audio continue to use their own
 capability gates. Field presence (including explicit nulls) is preserved on
 embeddings forwards so compatible sources see the same payload shape the
 client sent.
+
+## Grok discovery and Responses ownership
+
+The `grok/` prefix belongs to the Grok subscription channel. A same-name
+entry from a generic endpoint must not intercept Responses requests, including
+when the key is assigned only to that endpoint. Discovery uses the
+[managed inventory](../grok-model-source/spec.md) and [public catalog](../model-catalog-compat/spec.md).
+The dispatcher checks grants again when selecting an account: a grant may
+expire between discovering the model and submitting a request.
+
+WebSocket recognizes a Grok candidate before querying the catalog. A fresh
+connection signals `model_source_requires_http_transport`; on an already
+connected subscription socket the same guard fails just that turn and releases
+its reservation. HTTP lookup failures report `503 model_source_lookup_unavailable`.
+The error omits source IDs, query text and database details. Normal unknown,
+forbidden and disabled models retain their separate verdicts. For a live,
+assigned source, remote compact returns `400 compaction_unsupported`. Chat
+Completions returns `400 model_source_chat_unsupported` and points to
+`/v1/responses` for both messages and Responses-style input.
+
+## Grok response formats
+
+`POST /v1/responses` defaults to JSON. `POST /backend-api/codex/responses`
+defaults to SSE. Both accept an explicit `stream` boolean. For example,
+`{"model":"grok/example","input":"Hello","stream":false}` requests one
+JSON object for the public model `grok/example`. Send the full input on each
+turn. Previous response IDs, remote `conversation` handles and uploaded file
+references are refused.
+
+Both formats require a streaming-capable source. The upstream receives one
+streaming request with the mapped model ID, while clients see the public ID.
+If terminal output is empty, indexed items supply the final output, with a
+16 MiB budget for retained frames. Deltas are not concatenated. A completed
+or incomplete terminal is required for JSON; an incomplete response retains
+its reason. A pending acknowledgement followed by EOF is a truncation. An
+application failure or a missing terminal releases the reservation. A limited
+key also requires actual usage on a JSON response. A client disconnect while
+waiting for that object does not count buffered deltas as delivered content.
+Public frames use strict UTF-8 JSON before settlement. When an application
+failure includes usage or timing data, the request row records those numbers
+while the client receives only a fixed error.
+
+## Grok failure terminals
+
+The adapter inspects the structured error on `response.failed`, a nested `error`, or a flat error event before redaction. A recognized rejection uses a fixed public mapping. If there is no code, an integer HTTP status in the error detail can identify the class. Unknown codes, local tool refusals and message text cannot trigger account penalties. The log still records HTTP 200 for failures conveyed in a successful streaming transport.
+
+For public requests the lease remains exclusive while the dispatch handles the key reservation. Failure health then follows the existing cooldown or conditional reauthorization policy. A client closing on the failure terminal cannot erase the observed rejection. A client departure before that terminal releases the lease without a penalty.
+
+When a key release fails, one immediate idempotent fallback has to confirm release before the health update. If both attempts fail, the claim returns neutrally and the existing tracked stream-reservation cleanup owns retries. Cleanup can restore the key limit, but cannot apply a late health change.
+
+## Grok reasoning ownership
+
+A top-level `reasoning` item with `encrypted_content` is tied to the account
+and grant that returned it. The worker observes completed output items and
+terminal output, then publishes ownership only on successful settlement.
+The worker retains up to 16,384 scoped digests for 30 minutes from last
+successful use. Their scope includes the client key, model permissions,
+source, public and upstream model, and explicit conversation when present.
+The index stores no raw reasoning or credentials. All supplied blocks must
+have a single live owner. Disabling sticky threads leaves this rule in force.
+
+A busy owner returns `503 model_source_busy` with `Retry-After: 1`. An
+ineligible owner returns `503 grok_owner_unavailable`. The final eligibility
+check also covers a binding that expires during route resolution. A request
+with an unknown or conflicting block, including after worker restart or
+routing to another worker, returns `400 model_source_continuity_unsupported`.
+Resubmit a self-contained history without the unavailable state. References
+to stored items, hosted containers, vector stores and MCP state are refused.
+
+## Grok conversations
+
+For authenticated HTTP Responses, the identity comes from `thread-id` within
+its process session, then the process session alone (`session_id`, `session-id`,
+`x-codex-session-id`, `x-codex-conversation-id`), then `prompt_cache_key`
+(or `promptCacheKey`), then `X-Grok-Conv-Id`. A client key is required. The
+source cannot override the identity. The provider sees an opaque UUID scoped
+to the key row, access policy, source, public model, mapped model and
+conversation. JSON and SSE use the same scope.
+
+Without an explicit signal, the worker can match a history that includes
+prior model output followed by a user message or function result. It retains
+only a bounded window of item digests scoped by the full instructions and
+access policy. A unique match requires an identical window or at least four
+contiguous items connecting the stored tail to the incoming head. Ordinary
+first turns omit the key. A summary or ambiguous match starts a new identity.
+The `grok_history` log records `anchor_hit` or `anchor_reset` for eligible
+histories. These are local matching outcomes. Only a successfully settled
+response can advance its window. Late, failed and cancelled turns cannot
+overwrite newer history. The Grok index is local to each worker and separate
+from Codex.
+
+With sticky threads enabled, a separate local identifier ranks the last
+successful account first among eligible free candidates. Each worker keeps
+up to 4096 preferences; successful use renews the configured cache affinity
+lifetime. If the account is busy, another eligible account can handle one
+stateless turn without moving the preference. A paused or cooled account
+cannot win by preference. The cache key is independent of the worker and
+selected account. Cache usage comes from provider measurements. Remote
+state references still follow the continuity checks before account selection.
+
+## Grok account capacity
+
+On each worker, a Grok account serves one upstream request at a time across
+all keys and models. Managed sources also require current model confirmation.
+An absent expiry means the provider supplied no expiry; a known expiry in
+the past disqualifies even a manually routed account. The separate source
+concurrency limit still applies before an API-key reservation.
+
+After resolving egress, the worker checks the selected account in a fresh
+transaction before opening the relay. The grant generation, active state,
+expiry and managed model support must still match. If access changed,
+`503 grok_account_changed` releases the slot and the key reservation. A new
+request can select again. A store failure at selection or at the final read
+returns `503 model_source_lookup_unavailable` with no upstream status.
+A transient catalog outage alone preserves the previously confirmed grant.
+
+When every compatible account is busy, the proxy returns `503 model_source_busy`
+with `Retry-After: 1`. A key reservation made before account selection is
+released. An empty set of eligible accounts returns `503 grok_no_active_account`.
+The worker holds each slot until the upstream transport closes. Closing a
+partially read response also finalizes its suspended iterator. Concurrent
+close calls share one cleanup operation. A per-lease marker keeps late
+cleanup from freeing a slot already in use by another request.
+
+## Grok tool policy and cache comparisons
+
+The Grok projection keeps an explicit `tool_choice: "none"` even when the
+model's capabilities remove every hosted tool. A missing forced tool or an
+empty permitted set yields `400 grok_tool_choice_unavailable` before key
+reservation. Function names match exactly. A disabled invocation in the
+provider output ends the response with a failure before the client can act
+on it. Unknown subscription tiers do not add search tools.
+
+For scoped conversations the worker compares the effective declarations
+against its last successfully settled observation, retaining at most 4096
+entries for the configured affinity lifetime. The `grok_tools` diagnostic
+reports `first`, `unchanged`, `reordered` or `changed` with input and cached
+token counts. Missing or invalid cache counts appear as `unknown`; an
+explicit zero appears as `0`. The request log uses the same validated presence
+flag for JSON and SSE. Its nullable cached count records only measurements;
+the integer fallback belongs to key settlement. See [report aggregation](../report-aggregation/spec.md)
+for the handling of older log rows. The comparison uses local digests. The relay
+keeps the submitted order and the conversation's independent cache identity.
+
+## Grok attempt and usage provenance
+
+The [account inventory](../grok-auth/context.md) and request details share a local row reference. Validated selection is recorded immediately before relay open, including a rejected open. A route failure or stale grant before that boundary has no attributed attempt. `owner` takes priority over an available soft preference. A busy alternative serves a single turn; an unavailable preference may be replaced after success.
+
+`usageOrigin` identifies the source of the token counts or a successful estimate used to settle a client limit. A failed response can carry observed provider usage even when its reservation is released. Estimates have null measurement fields. This field does not identify a billing plan or an upstream charge.
+
+## Grok request cost
+
+The request list and detail view use the stored source-catalog valuation. A dash means the provider usage or applicable rates were insufficient. The cache rate defaults to the input rate. If the two rates differ, the cached count is needed whenever the input is nonzero. Positive amounts below one millionth of a dollar are shown as `<$0.000001`. A zero amount reflects a calculation at the configured rates. Older Grok rows that stored zero before usage provenance was recorded are ambiguous and displayed as unknown.
+
+The reservation's cost override serves key accounting separately. It cannot prove a subscription charge. Existing aggregate totals are sums across records; the per-request availability rule applies in the request log.
+
+## Grok function history and streaming
+
+On each turn, send the complete conversation including every prior function
+call and its result. Calls `A`, `B` followed by results `B`, `A` are valid.
+The gateway matches exact `call_id` values inside that input. Item IDs and
+array positions do not substitute for the call ID. The error
+`400 invalid_tool_call_history` points to the normalized input field. The
+Grok source cannot override input, instructions, messages, continuity
+references, tools, tool choice or the parallel-call preference.
+
+On SSE, the opening item binds the output index to the item's ID. A client
+may key its argument accumulator by item ID even if the provider sends only
+an index on a later fragment. Metis restores that association from the open
+item. After an ambiguous fragment, the affected functions wait for complete
+arguments so later fragments cannot get appended to a broken prefix.
+Only an identified, completed function can fill in missing item
+boundaries. Each response has its own bindings; no deltas are accumulated.

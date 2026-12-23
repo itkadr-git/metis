@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.modules.reports.repository import DailyReportRangeTooLargeError, ReportsRepository
+from app.modules.reports.repository import DailyReportRangeTooLargeError, ReportsRepository, SummaryAggregateRow
 from app.modules.reports.service import InvalidReportDateRangeError, ReportsService
 
 pytestmark = pytest.mark.unit
@@ -49,7 +49,7 @@ async def test_get_reports_averages_use_inclusive_local_calendar_days(
     end_date: date,
     report_timezone: str,
 ) -> None:
-    summary = SimpleNamespace(
+    summary = SummaryAggregateRow(
         total_cost_usd=60.0,
         total_input_tokens=0,
         total_output_tokens=0,
@@ -146,20 +146,23 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
         has_repeatable_history_view=AsyncMock(return_value=False),
         aggregate_summary=AsyncMock(
             side_effect=[
-                SimpleNamespace(
+                SummaryAggregateRow(
                     total_cost_usd=1.2,
                     total_input_tokens=12,
                     total_output_tokens=6,
                     total_reasoning_tokens=4,
                     reasoning_usage_known_requests=2,
                     total_cached_tokens=2,
+                    cache_usage_known_requests=1,
+                    cache_sample_input_tokens=10,
+                    cache_sample_cached_tokens=2,
                     total_requests=2,
                     conversation_count=1,
                     total_errors=0,
                     total_cancelled=0,
                     active_accounts=1,
                 ),
-                SimpleNamespace(
+                SummaryAggregateRow(
                     total_cost_usd=0.4,
                     total_input_tokens=4,
                     total_output_tokens=2,
@@ -264,6 +267,9 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
     assert result.summary.total_conversations == 1
     assert result.summary.total_reasoning_tokens == 4
     assert result.summary.reasoning_usage_known_requests == 2
+    assert result.summary.cache_usage_known_requests == 1
+    assert result.summary.cache_eligible_requests == 2
+    assert result.summary.cache_hit_ratio == 0.2
     assert result.comparison.previous.total_tokens == 6
     assert result.by_model[0].requests == 2
     assert result.by_useragent[0].useragent == "opencode"

@@ -176,6 +176,20 @@ body:has([data-slot="dialog-overlay"][data-state="open"]) {
   pointer-events: auto !important;
 }
 
+[data-dashboard-shell] {
+  --metis-nav: 0rem;
+  padding-left: var(--metis-nav);
+}
+
+@media (min-width: 64rem) {
+  [data-dashboard-shell]:has(> aside[data-navigation="sidebar"]) {
+    --metis-nav: 15rem;
+  }
+  [data-dashboard-shell]:has(> aside[data-navigation="rail"]) {
+    --metis-nav: 5.25rem;
+  }
+}
+
 /* Shimmer animation for skeletons */
 @keyframes shimmer {
   0% { background-position: -200% 0; }

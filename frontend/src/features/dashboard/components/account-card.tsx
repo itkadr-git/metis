@@ -53,7 +53,7 @@ function QuotaBar({
   const hasPercent = percent !== null;
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-x-1 text-xs">
         <span className="text-muted-foreground">{label}</span>
         <span
           className={cn(
@@ -140,10 +140,10 @@ export function AccountCard({ account, showAccountId = false, readOnly = false, 
       : t("dashboard.accounts.resetWithCount", { count: availableResetCredits });
 
   return (
-    <div className="card-hover rounded-xl border bg-card p-4">
+    <div className="@container card-hover min-w-0 rounded-xl border bg-card p-4 [overflow-wrap:anywhere]">
       {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-[1_1_6rem]">
           <p className="truncate text-sm font-semibold leading-tight">
             {blurred
               ? <span className="privacy-blur">{title}</span>
@@ -166,12 +166,12 @@ export function AccountCard({ account, showAccountId = false, readOnly = false, 
       </div>
 
       {/* Quota bars */}
-      <div className={cn("mt-3.5 grid gap-3", weeklyOnly || monthlyOnly ? "grid-cols-1" : "grid-cols-2")}>
+      <div className={cn("mt-3.5 grid grid-cols-1 gap-3", !weeklyOnly && !monthlyOnly && "@min-[16rem]:grid-cols-2")}>
         {monthlyOnly ? (
           <QuotaBar label={t("common.time.monthly")} percent={monthlyRemaining} resetLabel={monthlyReset} />
         ) : (
           <>
-            {!weeklyOnly && <QuotaBar label="5h" percent={primaryRemaining} resetLabel={primaryReset} />}
+            {!weeklyOnly && <QuotaBar label={t("formatters.duration.hours", { count: 5 })} percent={primaryRemaining} resetLabel={primaryReset} />}
             <QuotaBar label={t("common.time.weekly")} percent={secondaryRemaining} resetLabel={secondaryReset} />
           </>
         )}

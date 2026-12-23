@@ -29,14 +29,23 @@ import {
 import { getRedeemAllTargets, type RedeemAllTarget } from "@/features/accounts/redeem-all";
 import { useOauth } from "@/features/accounts/hooks/use-oauth";
 import { useSettings, useUpstreamProxyAdmin } from "@/features/settings/hooks/use-settings";
+import { ROUTING_STRATEGY_LABEL_KEYS } from "@/features/settings/routing-labels";
+import { normalizeStatus } from "@/utils/account-status";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
-import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
+import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
 
 const OauthDialog = lazy(() =>
   import("@/features/accounts/components/oauth-dialog").then((m) => ({
     default: m.OauthDialog,
+  })),
+);
+
+const AutologinDialog = lazy(() =>
+  import("@/features/autologin/components/autologin-dialog").then((m) => ({
+    default: m.AutologinDialog,
   })),
 );
 
@@ -82,6 +91,19 @@ export function AccountsPage() {
   } = useAccounts();
   const { settingsQuery } = useSettings();
   const canWrite = usePermission("accounts:write");
+  const role = useAuthStore((state) => state.role);
+  const canAutologin = canWrite && role === "admin";
+  const autologinOpen = canAutologin && searchParams.get("autologin") === "1";
+  const setAutologinOpen = (open: boolean) => {
+    const nextSearchParams = new URLSearchParams(searchParams);
+    if (open) {
+      nextSearchParams.set("autologin", "1");
+    } else {
+      nextSearchParams.delete("autologin");
+      void accountsQuery.refetch();
+    }
+    setSearchParams(nextSearchParams, { replace: true });
+  };
   // Upstream-proxy administration is an `ops:write` read on the backend; cached
   // data from an earlier admin session must not be rendered either.
   const canReadUpstreamProxy = usePermission("ops:write");
@@ -193,8 +215,16 @@ export function AccountsPage() {
 
       {settingsQuery.data ? (
         <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-sm">
-          <p className="font-medium">{t("accounts.routing.title", { defaultValue: "Routing" })}: {settingsQuery.data.routingStrategy}
-            {selectedAccount ? ` · ${selectedAccount.routingPolicy ?? "normal"} · ${selectedAccount.status}` : ""}
+          <p className="font-medium">
+            {t("accounts.routing.title")}: {settingsQuery.data.routingStrategy
+              ? t(ROUTING_STRATEGY_LABEL_KEYS[settingsQuery.data.routingStrategy])
+              : "—"}
+            {selectedAccount && (
+              <>
+                {" · "}{t(`common.routingPolicies.${selectedAccount.routingPolicy === "burn_first" ? "burnFirst" : selectedAccount.routingPolicy ?? "normal"}`)}
+                {" · "}{t(`common.status.${normalizeStatus(selectedAccount.status)}`)}
+              </>
+            )}
           </p>
           <p className="text-xs text-muted-foreground">{t("accounts.routing.description", {
             defaultValue: "Fill first concentrates traffic; burn first gives selected accounts priority; preserve holds capacity back. Sticky ownership, model/API-key restrictions, health and quota also affect selection. Pause stops new selection without deleting credentials. Inspect individual requests on Dashboard and soft mappings in Settings → Sticky sessions.",
@@ -235,6 +265,7 @@ export function AccountsPage() {
                   setOauthAccountId(null);
                   oauthDialog.show();
                 }}
+                onOpenAutologin={canAutologin ? () => setAutologinOpen(true) : undefined}
                 readOnly={!canWrite}
               />
             </div>
@@ -301,6 +332,8 @@ export function AccountsPage() {
 
       {selectedAccount && canWrite ? <AccountRoutingObservation key={`routing-${selectedAccount.accountId}`} accountId={selectedAccount.accountId} /> : null}
 
+      <ProviderAccountsSection />
+
       <AccountTestDialog
         key={probeDialog.data ?? "account-test"}
         open={probeDialog.open}
@@ -341,6 +374,9 @@ export function AccountsPage() {
           }}
           onReset={oauth.reset}
         />
+        {autologinOpen ? (
+          <AutologinDialog open onOpenChange={setAutologinOpen} />
+        ) : null}
       </Suspense>
 
       <AuthExportDialog

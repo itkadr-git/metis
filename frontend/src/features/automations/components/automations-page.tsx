@@ -434,12 +434,12 @@ export function AutomationsPage() {
       {errorMessage ? <AlertMessage variant="error">{errorMessage}</AlertMessage> : null}
 
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-[1_1_18rem]">
             <h3 className="text-sm font-semibold">{t("automations.jobs.title")}</h3>
             <p className="text-xs text-muted-foreground">{t("automations.jobs.description")}</p>
           </div>
-          <Button type="button" size="sm" onClick={openCreateDialog}>
+          <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal" onClick={openCreateDialog}>
             <Plus className="mr-1.5 h-4 w-4" />
             {t("automations.jobs.add")}
           </Button>

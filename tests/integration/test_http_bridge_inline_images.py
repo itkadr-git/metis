@@ -435,10 +435,8 @@ async def test_explicit_false_rollback_restores_the_image_bypass(async_client, i
             "http",
             id="external_nested_in_tool_output",
         ),
-        # WebP is admitted by this consolidation (the trial admitted only
-        # JPEG/PNG), so the unsupported-media case uses GIF; see the
-        # allow-bounded-inline-images-on-bridge delta spec.
-        pytest.param([_image_turn("data:image/gif;base64,iVBORw0KGgo=")], None, "auto", id="unsupported_media_type"),
+        # GIF is converted to PNG before bridge admission; BMP still takes the unsupported-media path.
+        pytest.param([_image_turn("data:image/bmp;base64,Qk0=")], None, "auto", id="unsupported_media_type"),
         pytest.param([_image_turn("data:image/png;base64,")], None, "auto", id="malformed_data_url"),
         pytest.param([_image_turn(_PNG_SHAPE_DATA_URL)], [{"type": "image_generation"}], "http", id="image_generation"),
     ],

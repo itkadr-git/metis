@@ -164,6 +164,7 @@ from app.core.openai.images import (
     V1ImageUsage,
 )
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
     is_codex_shell_command_model,
@@ -202,6 +203,7 @@ from app.core.runtime_logging import log_error_response
 from app.core.socket_peer import raw_socket_peer_host
 from app.core.types import JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError, resolve_upstream_route
+from app.core.utils.image_privacy import image_safe_error_event
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.core.utils.request_id import ensure_request_id, get_request_id
 from app.core.utils.shared_future import (
@@ -241,6 +243,8 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    GROK_MODEL_ID_PREFIX,
+    grok_source_upstream_model_id,
     source_model_audio_cost_usd,
     source_model_cost_usd,
     source_model_request_overrides,
@@ -250,9 +254,11 @@ from app.modules.model_sources.catalog import (
     source_models_to_upstream_models,
 )
 from app.modules.model_sources.forwarding import (
+    ERROR_MODEL_SOURCE_RESPONSE_INVALID,
     ModelSourceForwardingError,
     SourceJsonResult,
     SourceResponsesCompletion,
+    SourceResponsesStream,
     SourceTimings,
     SourceUsage,
     SourceUsageHolder,
@@ -283,11 +289,28 @@ from app.modules.model_sources.forwarding import (
 from app.modules.model_sources.forwarding import (
     stream_responses as stream_source_responses,
 )
+from app.modules.model_sources.grok import GrokFunctionStream
+from app.modules.model_sources.grok_onboarding import list_grok_catalog_models
+from app.modules.model_sources.grok_ownership import InvalidGrokState
+from app.modules.model_sources.grok_policy import (
+    GROK_PROTECTED_FIELDS,
+    grok_source_allowed,
+    is_managed_grok_source,
+    validate_grok_function_history,
+)
+from app.modules.model_sources.grok_serving import (
+    GROK_SOURCE_UPSTREAM_TRANSPORT,
+    collect_grok_source_completion,
+    open_grok_source_stream,
+)
+from app.modules.model_sources.grok_tools import reconcile_grok_tool_choice
 from app.modules.model_sources.projection import strip_source_telemetry
 from app.modules.model_sources.repository import ModelSourcesRepository, SourceEndpointCapability
 from app.modules.model_sources.selection import (
     allowed_source_ids_for_api_key,
     effective_model_for_api_key,
+    find_grok_subscription_claim,
+    grok_owned_model_candidates,
     select_responses_model_source,
 )
 from app.modules.proxy import affinity as proxy_affinity_module
@@ -318,6 +341,7 @@ from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.capability_routing import required_capability_metadata_values
 from app.modules.proxy.catalog_notes import with_astra_notes_default
 from app.modules.proxy.downstream_delivery import DeliveryTracedStreamingResponse
+from app.modules.proxy.grok_session import grok_requires_remote_state, prepare_grok_state, resolve_grok_session
 from app.modules.proxy.helpers import (
     _apply_error_metadata,
     _openai_error_param,
@@ -330,6 +354,8 @@ from app.modules.proxy.http_bridge_forwarding import (
     encode_owner_relay_frame,
     parse_forwarded_request,
 )
+from app.modules.proxy.image_edit_mask import prepare_edit_mask
+from app.modules.proxy.image_results import validate_native_image_body
 from app.modules.proxy.images_observability import (
     IMAGE_ROUTE_MODEL_STATE,
     IMAGE_ROUTE_STARTED_AT_STATE,
@@ -337,6 +363,7 @@ from app.modules.proxy.images_observability import (
     ImageRoute,
     record_images_route_observability,
 )
+from app.modules.proxy.inline_images import normalize_inline_gifs
 from app.modules.proxy.request_policy import (
     apply_api_key_enforcement,
     apply_api_key_enforcement_to_chat_payload,
@@ -1314,6 +1341,13 @@ async def responses(
     if prohibit_fast_mode and _is_fast_mode_model_alias(raw_source_model):
         raw_source_model = responses_payload.model
     validate_model_access(api_key, responses_payload.model)
+    grok_surface_denial = await _grok_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if grok_surface_denial is not None:
+        return grok_surface_denial
     try:
         # Terminal compaction and file pins are structural subscription-only
         # constraints. Previous-response ownership is resolved from continuity
@@ -1394,15 +1428,22 @@ async def responses(
             return _logged_error_json_response(request, exc.status_code, exc.payload)
         if disabled_denial is not None:
             return disabled_denial
+        grok_denial = await _grok_owned_model_source_denial(
+            request, responses_payload.model, api_key, raw_model=raw_source_model
+        )
+        if grok_denial is not None:
+            return grok_denial
     if source is None:
+        try:
+            responses_payload = await normalize_inline_gifs(responses_payload)
+        except ClientPayloadError as exc:
+            return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
         apply_enforced_service_tier_model_fallback(
             responses_payload,
             service_tier_was_enforced=service_tier_was_enforced,
         )
     if source is not None:
-        # Opportunistic admission gates subscription *account* capacity;
-        # source-routed requests use no account, so a closed/empty pool must
-        # not reject them.
+        # Model sources manage capacity independently of the Codex account pool.
         if not backend_non_streaming_requested:
             responses_payload.stream = True
         rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
@@ -1559,6 +1600,13 @@ async def v1_responses(
     if prohibit_fast_mode and _is_fast_mode_model_alias(raw_source_model):
         raw_source_model = responses_payload.model
     validate_model_access(api_key, responses_payload.model)
+    grok_surface_denial = await _grok_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if grok_surface_denial is not None:
+        return grok_surface_denial
     try:
         # Share file-pin exclusions with Codex/WebSocket, but do not treat a
         # terminal compaction_trigger as a source-route exclusion: /v1 has no
@@ -1608,15 +1656,22 @@ async def v1_responses(
             return _logged_error_json_response(request, exc.status_code, exc.payload)
         if disabled_denial is not None:
             return disabled_denial
+        grok_denial = await _grok_owned_model_source_denial(
+            request, responses_payload.model, api_key, raw_model=raw_source_model
+        )
+        if grok_denial is not None:
+            return grok_denial
     if source is None:
+        try:
+            responses_payload = await normalize_inline_gifs(responses_payload)
+        except ClientPayloadError as exc:
+            return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
         apply_enforced_service_tier_model_fallback(
             responses_payload,
             service_tier_was_enforced=service_tier_was_enforced,
         )
     if source is not None:
-        # Opportunistic admission gates subscription *account* capacity;
-        # source-routed requests use no account, so a closed/empty pool must
-        # not reject them.
+        # Model sources manage capacity independently of the Codex account pool.
         rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
         return await _source_responses_response(
             request,
@@ -3434,6 +3489,23 @@ async def codex_images_edits(
             ),
         )
 
+    mask_url = None
+    if "mask" in raw_payload:
+        mask_ref = raw_payload["mask"]
+        if (
+            not is_json_mapping(mask_ref)
+            or mask_ref.keys() != {"image_url"}
+            or not isinstance(mask_url := mask_ref.get("image_url"), str)
+        ):
+            return _images_edit_invalid_request_response(
+                request,
+                message="mask must contain only an inline PNG image_url.",
+                param="mask",
+                model=form_payload.model,
+                stream=form_payload.stream,
+                started_at=started_at,
+            )
+
     images: list[str] = []
     for index, raw_image in enumerate(raw_images):
         if not is_json_mapping(raw_image) or not isinstance(image_url := raw_image.get("image_url"), str):
@@ -3469,6 +3541,7 @@ async def codex_images_edits(
         request=request,
         payload=form_payload,
         images=images,
+        mask=mask_url,
         context=context,
         api_key=api_key,
         started_at=started_at,
@@ -3496,12 +3569,35 @@ async def v1_images_variations(
     )
 
 
+@dataclass(slots=True)
+class _ImageStreamOwner:
+    scheduler: Scheduler
+    finish: Callable[[], Awaitable[None]]
+    body: AsyncIterator[Any] | None = None
+    finished: bool = False
+
+    async def finish_once(self) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        await self.finish()
+
+    async def finalize_transport(self) -> None:
+        try:
+            if self.body is not None:
+                await _close_responses_stream_best_effort(self.body, action="images body")
+        finally:
+            self.body = None
+            await self.finish_once()
+
+
 async def _prime_upstream_stream(
     request: Request,
     upstream: AsyncIterator[str],
     rate_limit_headers: Mapping[str, str],
     *,
     on_error: Callable[[], Awaitable[None]] | None = None,
+    captured: dict[str, object] | None = None,
 ) -> tuple[AsyncIterator[str] | None, Response | None]:
     """Pull the first chunk from ``upstream`` so any error raised before the
     first SSE event is surfaced as a structured OpenAI error envelope
@@ -3544,6 +3640,11 @@ async def _prime_upstream_stream(
             exc.payload,
             headers=dict(rate_limit_headers),
         )
+
+    if captured is not None and first_chunk:
+        first_event = parse_sse_data_json(first_chunk)
+        if first_event is not None:
+            images_service_module.capture_image_metadata(captured, first_event)
 
     async def _replay() -> AsyncIterator[str]:
         if first_chunk is not None:
@@ -3654,35 +3755,25 @@ async def _native_image_request(
     reservation: ApiKeyUsageReservationData | None,
     rate_limit_headers: Mapping[str, str],
     started_at: float,
+    *,
+    mask_url: str | None,
 ) -> Response:
     model = payload.model
     assert model is not None
     usage = V1ImageUsage()
     response_headers = dict(rate_limit_headers)
+    validated_body: bytes | None = None
 
-    async def validate_result(_account_id: str, response: CodexControlResponse) -> bool:
-        nonlocal reservation
-        error = None
-        if request_id := imagegen_request_id(response.headers):
-            response_headers[IMAGEGEN_REQUEST_ID_HEADER] = request_id
-        try:
-            raw = json.loads(response.body)
-            # Capture usage before validating the image: even malformed output can cost tokens.
-            if response.status_code == 200 and isinstance(raw, dict) and raw.get("usage") is not None:
-                reported = V1ImageUsage.model_validate(raw.pop("usage"))
-                usage.input_tokens = reported.input_tokens
-                usage.output_tokens = reported.output_tokens
-                usage.input_tokens_details = reported.input_tokens_details
-            result = V1ImageResponse.model_validate(raw)
-        except (ValueError, RecursionError):
-            error = "Invalid native Images response"
-        else:
-            if response.status_code != 200 or len(result.data) != 1 or not result.data[0].b64_json:
-                error = "Expected one native image"
-
+    async def validate_and_settle(response: CodexControlResponse) -> None:
+        nonlocal reservation, validated_body
+        validated_body, reported = await validate_native_image_body(response.body)
+        if reported is None:
+            return
+        usage.input_tokens = reported.input_tokens
+        usage.output_tokens = reported.output_tokens
+        usage.input_tokens_details = reported.input_tokens_details
         if reservation is not None and (usage.input_tokens is not None or usage.output_tokens is not None):
-            # Commit rejected results before the control service updates account health.
-            settlement = _finalize_image_reservation(
+            await _finalize_image_reservation(
                 context.service,
                 api_key,
                 reservation,
@@ -3690,22 +3781,30 @@ async def _native_image_request(
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
                 cached_input_tokens=usage.cached_tokens,
-                wait_for_settlement=error is not None,
+                wait_for_settlement=validated_body is None,
             )
-            _, cancelled = await _shared_await_result_deferring_cancellation(
-                settlement, scheduler=scheduler_for(context.service)
+            reservation = None
+
+    async def validate_result(_account_id: str, response: CodexControlResponse) -> bool:
+        if request_id := imagegen_request_id(response.headers):
+            response_headers[IMAGEGEN_REQUEST_ID_HEADER] = request_id
+        if response.status_code == 200:
+            cancelled = await _shared_await_cleanup_deferring_cancellation(
+                validate_and_settle(response), scheduler=scheduler_for(context.service)
             )
-            reservation = None  # The tracked settlement now owns any fallback release.
             if cancelled is not None:
                 raise cancelled
-        if error is not None:
-            raise ProxyResponseError(502, openai_error("invalid_response", error))
+        if validated_body is None:
+            response_headers["x-should-retry"] = "false"
+            raise ProxyResponseError(502, openai_error("invalid_response", "Invalid native Images response"))
         return True
 
     try:
         body = payload.model_dump(mode="json", exclude={"user"}, exclude_unset=True, exclude_none=True)
         if image_urls:
             body["images"] = [{"image_url": url} for url in image_urls]
+        if mask_url is not None:
+            body["mask"] = {"image_url": mask_url}
         headers = {
             k: v
             for k, v in request.headers.items()
@@ -3713,7 +3812,7 @@ async def _native_image_request(
         }
         headers.update({"content-type": "application/json", "accept": "application/json"})
 
-        response = await context.service.codex_control_request(
+        await context.service.codex_control_request(
             f"images/{route}",
             method="POST",
             payload=json.dumps(body).encode(),
@@ -3742,7 +3841,8 @@ async def _native_image_request(
     record_images_route_observability(
         route=route, model=model, stream=False, status=200, outcome="success", started_at=started_at
     )
-    return Response(content=response.body, media_type="application/json", headers=response_headers)
+    assert validated_body is not None
+    return Response(content=validated_body, media_type="application/json", headers=response_headers)
 
 
 async def _proxy_image_request(
@@ -3754,7 +3854,7 @@ async def _proxy_image_request(
     started_at: float,
     images: list[str] | None = None,
     uploads: list[tuple[bytes, str | None]] | None = None,
-    mask: tuple[bytes, str | None] | None = None,
+    mask: str | tuple[bytes, str | None] | None = None,
 ) -> Response:
     route: ImageRoute = "edits" if isinstance(payload, V1ImagesEditsForm) else "generations"
 
@@ -3801,6 +3901,19 @@ async def _proxy_image_request(
         record(403, "model_not_allowed")
         raise
 
+    mask_url = None
+    if mask is not None:
+        if images:
+            first_image = images[0]
+        else:
+            assert uploads
+            first_image = uploads[0][0]
+        try:
+            mask_url = await prepare_edit_mask(mask, first_image)
+        except ClientPayloadError as exc:
+            record(400, "invalid_request")
+            return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
+
     native = (
         request.url.path.endswith(f"{router.prefix}/images/{route}")
         and effective_model == "gpt-image-2"
@@ -3812,7 +3925,11 @@ async def _proxy_image_request(
             api_key, load_balancer=getattr(context.service, "_load_balancer", None)
         )
 
-    rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
+    rate_limit_headers = {
+        **await _rate_limit_headers_for_request(context, api_key),
+        "Cache-Control": "private, no-store, no-cache, no-transform",
+        "Vary": "Authorization",
+    }
     try:
         reservation = await _enforce_request_limits(
             api_key,
@@ -3825,7 +3942,16 @@ async def _proxy_image_request(
 
     if host_model is None:
         return await _native_image_request(
-            request, context, api_key, route, payload, images or [], reservation, rate_limit_headers, started_at
+            request,
+            context,
+            api_key,
+            route,
+            payload,
+            images or [],
+            reservation,
+            rate_limit_headers,
+            started_at,
+            mask_url=mask_url,
         )
 
     try:
@@ -3834,7 +3960,7 @@ async def _proxy_image_request(
                 payload,
                 host_model=host_model,
                 images=images or [images_service_module.image_data_url(*part) for part in uploads or ()],
-                mask=images_service_module.image_data_url(*mask) if mask else None,
+                mask=mask_url,
             )
         else:
             responses_payload = images_service_module.images_generation_to_responses_request(
@@ -3869,16 +3995,17 @@ async def _proxy_image_request(
         upstream,
         rate_limit_headers,
         on_error=lambda: _release_reservation(reservation),
+        captured=captured,
     )
     if prime_error is not None:
         record(prime_error.status_code, "upstream_error")
         return prime_error
     assert primed_upstream is not None
+    scheduler = scheduler_for(context.service)
 
     async def settle() -> None:
-        response_id = captured.get("response_id")
-        if response_id and isinstance(response_id, str):
-            await context.service.rewrite_request_log_model(response_id, effective_model)
+        await _close_responses_stream_best_effort(primed_upstream, action="images replay")
+        await _close_responses_stream_best_effort(upstream, action="images upstream")
         _input = captured.get("image_input_tokens")
         _output = captured.get("image_output_tokens")
         _cached = captured.get("image_cached_input_tokens")
@@ -3897,25 +4024,32 @@ async def _proxy_image_request(
             primed_upstream, captured=captured, is_edit=route == "edits"
         )
 
-        async def _stream_with_log_rewrite() -> AsyncIterator[bytes]:
+        async def stream_body() -> AsyncIterator[bytes]:
             try:
                 async for chunk in translated:
-                    yield chunk.encode("utf-8") if isinstance(chunk, str) else chunk
-            except ProxyResponseError:
+                    if chunk == "data: [DONE]\n\n":
+                        break
+                    yield chunk.encode("utf-8")
+            except ProxyResponseError as exc:
                 captured["image_stream_outcome"] = "upstream_error"
-                raise
-            finally:
-                await settle()
-                stream_outcome = captured.get("image_stream_outcome")
-                if not isinstance(stream_outcome, str):
-                    stream_outcome = "stream_closed"
-                record(200, stream_outcome)
+                error = _parse_error_envelope(exc.payload).model_dump(mode="json", exclude_none=True)
+                yield image_safe_error_event(format_sse_event({"type": "error", **error})).encode("utf-8")
 
-        return StreamingResponse(
-            _stream_with_log_rewrite(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", **rate_limit_headers},
-        )
+            cancellation = await _shared_await_cleanup_deferring_cancellation(owner.finish_once(), scheduler=scheduler)
+            if cancellation is not None:
+                raise cancellation
+            yield b"data: [DONE]\n\n"
+
+        async def finish_stream() -> None:
+            await _close_responses_stream_best_effort(translated, action="images translator")
+            try:
+                await settle()
+            finally:
+                stream_outcome = captured.get("image_stream_outcome")
+                record(200, stream_outcome if isinstance(stream_outcome, str) else "stream_closed")
+
+        owner = _ImageStreamOwner(scheduler=scheduler, finish=finish_stream)
+        return SourceStreamingResponse(stream_body(), owner=owner, headers=rate_limit_headers)
 
     try:
         response_payload, error_envelope = await images_service_module.collect_responses_stream_for_images(
@@ -3923,7 +4057,6 @@ async def _proxy_image_request(
             captured=captured,
         )
     except ProxyResponseError as exc:
-        await _release_reservation(reservation)
         record(exc.status_code, "upstream_error")
         return _logged_error_json_response(
             request,
@@ -3931,23 +4064,34 @@ async def _proxy_image_request(
             exc.payload,
             headers=rate_limit_headers,
         )
-
-    await settle()
+    finally:
+        cancellation = await _shared_await_cleanup_deferring_cancellation(settle(), scheduler=scheduler)
+        if cancellation is not None:
+            raise cancellation
 
     if error_envelope is None:
         assert response_payload is not None
-        result = images_service_module.images_response_from_responses(response_payload)
+        result = await images_service_module.images_response_from_responses(response_payload)
     else:
         result = error_envelope
     if not isinstance(result, V1ImageResponse):
         status = _status_for_image_error_envelope(result)
         record(status, "image_error")
-        return _logged_error_json_response(request, status, result, headers=rate_limit_headers)
+        headers = dict(rate_limit_headers)
+        if status == 502:
+            headers["x-should-retry"] = "false"
+        return _logged_error_json_response(request, status, result, headers=headers)
     record(200, "success")
     return JSONResponse(
         content=result.model_dump(mode="json", exclude_none=True),
         headers=rate_limit_headers,
     )
+
+
+def _private_catalog_response(response: Response) -> Response:
+    response.headers["Cache-Control"] = "private, no-cache"
+    response.headers["Vary"] = "Authorization"
+    return response
 
 
 async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
@@ -3957,10 +4101,7 @@ async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
         request_service_tier=None,
     )
     try:
-        response = await _build_codex_models_response_body(api_key)
-        response.headers["Cache-Control"] = "private, no-cache"
-        response.headers["Vary"] = "Authorization"
-        return response
+        return _private_catalog_response(await _build_codex_models_response_body(api_key))
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
@@ -4021,7 +4162,7 @@ async def _build_codex_models_response_body(
     data: list[ModelListItem] = []
     seen_slugs: set[str] = set()
     for slug, model in models.items():
-        if not _is_codex_backend_catalog_model(model):
+        if slug.startswith(GROK_MODEL_ID_PREFIX) or not _is_codex_backend_catalog_model(model):
             continue
         if visibility_allowed_models is None:
             if allowed_models is not None and slug not in allowed_models:
@@ -4061,7 +4202,12 @@ async def _build_codex_models_response_body(
                 )
             )
     for slug, model in metadata_models.items():
-        if slug in models or slug in source_model_slugs or not _is_codex_backend_catalog_model(model):
+        if (
+            slug.startswith(GROK_MODEL_ID_PREFIX)
+            or slug in models
+            or slug in source_model_slugs
+            or not _is_codex_backend_catalog_model(model)
+        ):
             continue
         if visibility_allowed_models is None and allowed_models is not None and slug not in allowed_models:
             continue
@@ -4116,7 +4262,7 @@ async def _build_models_response(api_key: ApiKeyData | None) -> Response:
         request_service_tier=None,
     )
     try:
-        return await _build_models_response_body(api_key)
+        return _private_catalog_response(await _build_models_response_body(api_key))
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
@@ -4133,7 +4279,7 @@ async def _build_model_response(
         request_service_tier=None,
     )
     try:
-        return await _build_model_response_body(request, model_id, api_key)
+        return _private_catalog_response(await _build_model_response_body(request, model_id, api_key))
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
@@ -4156,7 +4302,7 @@ async def _build_v1_model_items(
     items: list[ModelListItem] = []
     seen_slugs: set[str] = set()
     for slug, model in models.items():
-        if not is_public_model(model, allowed_models):
+        if slug.startswith(GROK_MODEL_ID_PREFIX) or not is_public_model(model, allowed_models):
             continue
         items.append(
             _to_model_list_item(
@@ -4219,18 +4365,23 @@ async def _list_enabled_source_catalog_models(
     *,
     require_responses: bool = False,
 ) -> list[UpstreamModel]:
+    assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
+    grok_models: list[UpstreamModel] = []
     async with get_background_session() as session:
         sources = await ModelSourcesRepository(session).list_enabled_sources()
-        # ``close_session`` rolls back the read transaction, which would
-        # expire the loaded rows; detach them so their attributes stay
-        # readable after this session boundary.
+        if assigned_source_ids:
+            allowed = _exact_source_allowed_models_for_api_key(api_key)
+            grok_models = [
+                model
+                for model in await list_grok_catalog_models(session, sources)
+                if model.source_id in assigned_source_ids and (allowed is None or model.slug in allowed)
+            ]
         detach_session_objects(session)
     if require_responses:
         sources = [source for source in sources if source.supports_responses]
-    assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     if assigned_source_ids is not None:
         sources = [source for source in sources if source.id in assigned_source_ids]
-    return source_models_to_upstream_models(sources)
+    return source_models_to_upstream_models(sources) + grok_models
 
 
 def _strip_null_model_metadata_fields(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -4290,7 +4441,18 @@ def _to_model_list_item(
             "created": created,
             "owned_by": "codex-lb",
             "metadata": _to_model_metadata(model, context_window=context_window),
-            "api_types": ["chat_completions"],
+            "limit": {"context": context_window},
+            **(
+                {
+                    "api_types": ["responses"],
+                    "protocol": "response",
+                    "display_name": model.display_name,
+                    "supports_tool_use": model.supports_parallel_tool_calls,
+                    "modalities": {"input": list(model.input_modalities), "output": ["text"]},
+                }
+                if model.source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                else {"api_types": ["chat_completions"]}
+            ),
             "capabilities": _v1_model_capabilities(model, context_window=context_window),
             "context_length": context_window,
             "contextLength": context_window,
@@ -4645,6 +4807,17 @@ async def v1_chat_completions(
     if prohibit_fast_mode and _is_fast_mode_model_alias(effective_model):
         effective_model = responses_payload.model
     validate_model_access(api_key, responses_payload.model)
+    if grok_owned_model_candidates(responses_payload.model, raw_model=effective_model):
+        return _logged_error_json_response(
+            request,
+            400,
+            openai_error(
+                "model_source_chat_unsupported",
+                "Grok models do not support Chat Completions. Use /v1/responses instead.",
+                error_type="invalid_request_error",
+            ),
+            headers=rate_limit_headers,
+        )
     source_route_attempted = not responses_shaped_payload and payload.messages is not None
     source_selection = (
         await _select_chat_model_source(
@@ -4672,13 +4845,17 @@ async def v1_chat_completions(
         if disabled_denial is not None:
             return disabled_denial
     if source is None:
+        try:
+            responses_payload = await normalize_inline_gifs(responses_payload)
+        except ClientPayloadError as exc:
+            return _logged_error_json_response(
+                request, 400, openai_client_payload_error(exc), headers=rate_limit_headers
+            )
         apply_enforced_service_tier_model_fallback(
             responses_payload,
             service_tier_was_enforced=service_tier_was_enforced,
         )
-        # Opportunistic admission gates subscription *account* capacity;
-        # source-routed requests use no account, so a closed/empty pool must
-        # not reject them.
+        # Model sources manage capacity independently of the Codex account pool.
         admission_denial = await _opportunistic_admission_denial(
             request, context, api_key, model=responses_payload.model
         )
@@ -4879,6 +5056,16 @@ async def _select_chat_model_source(
         return (source, candidate) if source is not None else None
 
 
+async def _grok_catalog_lookup(lookup: Awaitable[_T]) -> _T:
+    try:
+        return await lookup
+    except Exception as exc:
+        logger.warning("Grok model source lookup failed exception_type=%s", type(exc).__name__)
+        raise ProxyUpstreamError(
+            "The Grok model source catalog is temporarily unavailable.", code="model_source_lookup_unavailable"
+        ) from None
+
+
 async def _select_responses_model_source(
     model: str,
     api_key: ApiKeyData | None,
@@ -4887,15 +5074,16 @@ async def _select_responses_model_source(
     require_streaming: bool = False,
     only_disabled: bool = False,
 ) -> tuple[ModelSource, str] | None:
-    # Shared with the WebSocket path so both transports agree on which models
-    # belong to a model source.
-    return await select_responses_model_source(
+    lookup = select_responses_model_source(
         model,
         api_key,
         raw_model=raw_model,
         require_streaming=require_streaming,
         only_disabled=only_disabled,
     )
+    if grok_owned_model_candidates(model, raw_model=raw_model):
+        return await _grok_catalog_lookup(lookup)
+    return await lookup
 
 
 async def _has_recorded_subscription_previous_response_owner(
@@ -4935,6 +5123,18 @@ async def _select_responses_model_source_with_continuity(
     consult the disabled-source denial, because a continuity-suppressed turn
     is owned by the subscription transport, which resolves its continuity.
     """
+    if grok_owned_model_candidates(payload.model, raw_model=raw_model):
+        # Resolve Grok reasoning ownership within the selected source's scope.
+        # Codex subscription anchors never identify a Grok account.
+        return (
+            await _select_responses_model_source(
+                payload.model,
+                api_key,
+                raw_model=raw_model,
+                require_streaming=require_streaming,
+            ),
+            False,
+        )
     turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
     source_selection = await _select_responses_model_source(
         payload.model,
@@ -5018,6 +5218,10 @@ async def _select_compact_model_source_with_continuity(
     *,
     raw_model: str | None,
 ) -> tuple[tuple[ModelSource, str] | None, bool]:
+    if grok_owned_model_candidates(payload.model, raw_model=raw_model):
+        # Compact is an unsupported surface for the Grok kind; the compact
+        # route answers with the specific refusal after the disabled probe.
+        return None, False
     if _source_probe_is_guaranteed_miss(api_key, payload.model, raw_model=raw_model):
         return None, False
     selection = await _select_responses_model_source(payload.model, api_key, raw_model=raw_model)
@@ -5208,11 +5412,151 @@ async def _disabled_model_source_denial(
     reason = "is disabled" if not source.is_enabled else "has that model disabled"
     error = openai_error(
         "model_source_disabled",
-        f"The model '{matched_model}' is served by an OpenAI-compatible model source that {reason}. "
+        f"The model '{matched_model}' is served by {_source_kind_label(source)} that {reason}. "
         "Enable the source and its model in codex-lb, or request a different model.",
         error_type="upstream_error",
     )
     return _logged_error_json_response(request, 503, error, headers=headers)
+
+
+# -- Grok-owned Responses guard (opt-in public slice) ------------------------
+
+# Stateless JSON and SSE share one Grok source. Refuse unsupported shapes
+# before any account selection can send a ``grok/<slug>`` id to Codex.
+_GROK_CONTINUITY_UNSAFE_CODE = "model_source_continuity_unsupported"
+_GROK_NOT_ASSIGNED_CODE = "model_source_not_assigned"
+_GROK_STREAMING_DISABLED_CODE = "model_source_streaming_disabled"
+
+
+def _source_kind_label(source: ModelSource) -> str:
+    """Operator-facing kind label for a source denial; the name stays private."""
+
+    if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        return "a Grok subscription model source"
+    return "an OpenAI-compatible model source"
+
+
+def _grok_continuity_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _GROK_CONTINUITY_UNSAFE_CODE,
+        f"The Grok subscription model '{model}' cannot use this remote reference or verify its original account. "
+        "Send the full conversation input without remote references or unverified reasoning state.",
+        error_type="invalid_request_error",
+    )
+
+
+def _grok_compaction_unsupported_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "compaction_unsupported",
+        f"The '{model}' model is served by a Grok subscription model source, which does not support remote "
+        "compaction. Compact locally or select a subscription model.",
+        error_type="invalid_request_error",
+    )
+
+
+def _disabled_grok_source_error(model: str) -> OpenAIErrorEnvelope:
+    return openai_error(
+        "model_source_disabled",
+        f"The model '{model}' is served by a Grok subscription model source that is disabled. Enable the "
+        "source and its model in codex-lb, or request a different model.",
+        error_type="upstream_error",
+    )
+
+
+async def _grok_subscription_surface_denial(
+    request: Request,
+    payload: ResponsesRequest,
+    *,
+    raw_model: str | None,
+) -> JSONResponse | None:
+    """Refuse shapes the Grok slice cannot serve, before any account selection.
+
+    A Grok-owned model -- a candidate carrying the reserved ``grok/<slug>``
+    public id space -- is never subscription-servable, so every shape that
+    would pin the turn to a subscription account or that the Grok chat proxy
+    cannot answer (remote conversation or response references, uploaded
+    files, terminal compaction, opaque turn-state or unmatched function
+    results) is answered here with a fixed envelope. A request without a
+    ``grok/``-prefixed candidate returns ``None`` without touching the
+    database, leaving every other model's path unchanged. A malformed
+    compaction trigger keeps the route's own validation answer: the guard
+    steps aside instead of guessing.
+    """
+    candidates = grok_owned_model_candidates(payload.model, raw_model=raw_model)
+    if not candidates:
+        return None
+    named_model = candidates[0]
+    try:
+        compaction_pinned = strip_terminal_compaction_trigger_input(payload, strip_trigger=False) is not None
+    except ClientPayloadError:
+        return None
+    if compaction_pinned:
+        return _logged_error_json_response(request, 400, _grok_compaction_unsupported_error(named_model))
+    if grok_requires_remote_state(payload):
+        return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(named_model))
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None and not proxy_affinity_module._is_synthesized_turn_state(turn_state):
+        return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(named_model))
+    try:
+        validate_grok_function_history(payload.input)
+    except ClientPayloadError as exc:
+        return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
+    return None
+
+
+async def _grok_owned_model_source_denial(
+    request: Request,
+    model: str,
+    api_key: ApiKeyData | None,
+    *,
+    raw_model: str | None = None,
+    compact: bool = False,
+) -> JSONResponse | None:
+    """Resolve a Grok miss or a compact refusal without subscription fallback.
+
+    Compact deliberately skips enabled-source selection. An enabled assigned
+    claim therefore means unsupported compaction, not a lost selection race.
+    """
+    candidates = grok_owned_model_candidates(model, raw_model=raw_model)
+    if not candidates:
+        return None
+    assigned_source_ids = allowed_source_ids_for_api_key(api_key)
+    for candidate in candidates:
+        claim = await _grok_catalog_lookup(find_grok_subscription_claim(candidate))
+        if claim is None:
+            continue
+        if not grok_source_allowed(claim, assigned_source_ids):
+            error = openai_error(
+                _GROK_NOT_ASSIGNED_CODE,
+                f"This API key is not assigned to the model source serving '{candidate}'.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 403, error)
+        model_row = next((entry for entry in claim.models if entry.model == candidate), None)
+        if not claim.is_enabled or model_row is None or not model_row.is_enabled:
+            # The disabled-source denial normally answers first; kept
+            # fail-closed so a concurrent disable can never reach the
+            # subscription accounts.
+            return _logged_error_json_response(request, 503, _disabled_grok_source_error(candidate))
+        if compact:
+            return _logged_error_json_response(request, 400, _grok_compaction_unsupported_error(candidate))
+        if not model_row.supports_streaming:
+            error = openai_error(
+                _GROK_STREAMING_DISABLED_CODE,
+                f"The model '{candidate}' is served by a Grok subscription model source that does not allow "
+                "streaming. Enable streaming for the model in codex-lb, or request a different model.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        # Enabled, assigned and streaming-capable yet unselected: the
+        # selection query lost a race. Fail closed on the source.
+        return _logged_error_json_response(request, 503, _disabled_grok_source_error(candidate))
+    error = openai_error(
+        "model_not_found",
+        f"The model '{candidates[0]}' is not served by any configured Grok subscription model source.",
+        error_type="invalid_request_error",
+    )
+    return _logged_error_json_response(request, 404, error)
 
 
 async def _select_endpoint_model_source(
@@ -5545,6 +5889,23 @@ async def _source_responses_response(
         source,
         pre_normalization_effort=pre_normalization_effort,
     )
+    grok_state = None
+    source_payload = None
+    if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION and isinstance(payload, ResponsesRequest):
+        try:
+            grok_state = prepare_grok_state(
+                request.headers,
+                payload,
+                key=api_key,
+                source_id=source.id,
+                upstream_model=grok_source_upstream_model_id(source, payload.model),
+            )
+            source_payload = _shape_source_responses_payload(payload, source, api_key=api_key)
+            reconcile_grok_tool_choice(source_payload, payload.tool_choice)
+        except InvalidGrokState:
+            return _logged_error_json_response(request, 400, _grok_continuity_unsupported_error(payload.model))
+        except ClientPayloadError as exc:
+            return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
     claims = try_claim_source_admission(source)
     if claims is None:
         return _logged_error_json_response(
@@ -5600,7 +5961,13 @@ async def _source_responses_response(
             clock=clock_for(context.service) if context is not None else REAL_CLOCK,
             settle_reservation=_settle_source_reservation,
             release_reservation=_release_reservation,
+            upstream_transport=(
+                GROK_SOURCE_UPSTREAM_TRANSPORT
+                if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                else "openai_compatible_http"
+            ),
         )
+        owner.grok_state = grok_state
         claims.transfer_to(owner)
     except BaseException:
         claims.release_if_unowned()
@@ -5640,7 +6007,8 @@ async def _source_responses_response(
             return await _finish_non_stream_source_dispatch(
                 request, owner, result, rate_limit_headers=rate_limit_headers
             )
-        source_payload = _shape_source_responses_payload(payload, source, api_key=api_key)
+        if source_payload is None:
+            source_payload = _shape_source_responses_payload(payload, source, api_key=api_key)
         if payload.stream:
             await open_with_disconnect_watch(request, owner, _open_owned_source_stream(owner, source_payload))
             stream = owner.stream
@@ -5650,6 +6018,7 @@ async def _source_responses_response(
                 owner,
                 _wrap_source_responses_public_stream(
                     stream.body,
+                    grok_functions=GrokFunctionStream() if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION else None,
                     enforce_openai_sdk_contract=enforce_openai_sdk_contract,
                     native_codex_heartbeat=native_codex_heartbeat,
                     preserve_native_failure_lifecycle=preserve_native_failure_lifecycle,
@@ -5664,7 +6033,12 @@ async def _source_responses_response(
                     **rate_limit_headers,
                 },
             )
-        result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
+        if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+            result = await open_with_disconnect_watch(
+                request, owner, _open_grok_owned_source_completion(owner, source_payload)
+            )
+        else:
+            result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
         return await _finish_non_stream_source_dispatch(request, owner, result, rate_limit_headers=rate_limit_headers)
     except ModelSourceForwardingError as exc:
         await owner.finish_with_forwarding_error(exc)
@@ -5698,13 +6072,80 @@ async def _source_responses_response(
 async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[str, JsonValue]) -> None:
     """Open the source stream for ``owner``; assigning ``owner.stream`` is the coroutine's last statement."""
 
-    stream = await stream_source_responses(
-        owner.source,
-        source_payload,
+    if owner.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        stream = await _open_grok_owned_source_stream(owner, source_payload)
+    else:
+        stream = await stream_source_responses(
+            owner.source,
+            source_payload,
+            scheduler=owner.scheduler,
+            clock=owner.clock,
+        )
+    owner.stream = stream
+
+
+async def _open_grok_owned_source_stream(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesStream:
+    """Open the Grok relay stream for a Grok-owned dispatch.
+
+    The public model governs policy, settlement and the request-log row; the
+    upstream Grok model id from the source's ``upstream_model`` mapping is
+    substituted into this wire copy only, after the route's source payload
+    shaping, so nothing upstream of the relay sees the public id replaced. A
+    source that lost its mapping fails closed before any account is acquired.
+    """
+    upstream_model = grok_source_upstream_model_id(owner.source, owner.model)
+    if upstream_model is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": (
+                        f"The Grok subscription model '{owner.model}' lost its upstream model mapping; "
+                        "set upstream_model on the source model in codex-lb"
+                    ),
+                    "type": "upstream_error",
+                    "code": "invalid_upstream_response",
+                }
+            },
+        )
+    wire_payload = {**source_payload, "model": upstream_model, "stream": True}
+    return await open_grok_source_stream(
+        wire_payload,
+        public_model=owner.model,
+        conversation=await resolve_grok_session(owner, source_payload, upstream_model=upstream_model),
+        state_turn=owner.grok_state,
+        on_route=owner.record_grok_route,
+        defer_failure_health=owner.defer_failure_health,
+        require_confirmed_model=is_managed_grok_source(owner.source),
         scheduler=owner.scheduler,
         clock=owner.clock,
     )
-    owner.stream = stream
+
+
+async def _open_grok_owned_source_completion(
+    owner: SourceDispatch,
+    source_payload: dict[str, JsonValue],
+) -> SourceResponsesCompletion:
+    owner.stream = await _open_grok_owned_source_stream(owner, source_payload)
+    owner.observe_stream()
+    result = await collect_grok_source_completion(owner.stream, scheduler=owner.scheduler)
+    normalized, _ = _normalize_public_response_mapping(result.payload)
+    if normalized is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": "Grok upstream returned invalid output items",
+                    "type": "upstream_error",
+                    "code": ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+                }
+            },
+            upstream_status_code=result.upstream_status_code,
+        )
+    return replace(result, payload=normalized)
 
 
 def _shape_source_responses_payload(
@@ -5766,7 +6207,10 @@ def _set_source_wire_reasoning_effort(source_payload: dict[str, JsonValue], effo
 
 
 def _apply_source_response_projection(source_payload: dict[str, JsonValue], source: ModelSource, model: str) -> None:
-    _apply_source_response_request_overrides(source_payload, source_model_request_overrides(source, model))
+    overrides = source_model_request_overrides(source, model)
+    if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        overrides = {key: value for key, value in overrides.items() if key not in GROK_PROTECTED_FIELDS}
+    _apply_source_response_request_overrides(source_payload, overrides)
     _drop_unsupported_source_response_tools(
         source_payload,
         supported_tool_types=source_model_supported_tool_types(source, model),
@@ -5995,8 +6439,9 @@ def _drop_dangling_source_tool_choice(payload: dict[str, JsonValue], kept_types:
 
     A forced tool_choice that references a dropped hosted tool (for example
     ``{"type": "web_search"}``) would make the source reject the request, so it
-    falls back to the provider default by removing the key. ``function``-typed
-    choices always stay: function tools are never dropped by the filter.
+    the generic filter removes the key. ``function``-typed choices stay here.
+    Grok reconciles the original choice against the surviving declarations
+    before admission, rejecting an unsupported forced choice.
 
     Entries under ``allowed_tools`` carry the same tool-type alias
     normalization as the ``tools`` list by the time this runs (see
@@ -6565,6 +7010,7 @@ async def _iter_source_sse_event_blocks(
 async def _wrap_source_responses_public_stream(
     stream: AsyncIterable[bytes | str | memoryview[int]],
     *,
+    grok_functions: GrokFunctionStream | None = None,
     enforce_openai_sdk_contract: bool = True,
     native_codex_heartbeat: bool = False,
     preserve_native_failure_lifecycle: bool = False,
@@ -6609,7 +7055,11 @@ async def _wrap_source_responses_public_stream(
         )
     try:
         async for chunk in outbound:
-            yield chunk
+            if grok_functions is None:
+                yield chunk
+            else:
+                for frame in grok_functions.project(chunk):
+                    yield frame
     finally:
         # Deterministic cascade: outer stream first, then any layers it may not
         # have closed when the client disconnects mid-flight.
@@ -7598,11 +8048,17 @@ async def _compact_responses(
         )
         if disabled_denial is not None:
             return disabled_denial
+    grok_denial = await _grok_owned_model_source_denial(
+        request, payload.model, api_key, raw_model=raw_source_model, compact=True
+    )
+    if grok_denial is not None:
+        return grok_denial
     apply_enforced_service_tier_model_fallback(
         payload,
         service_tier_was_enforced=enforcement.service_tier_was_enforced,
     )
     try:
+        payload = await normalize_inline_gifs(payload)
         request_usage_budget = estimate_api_key_request_usage(payload)
     except ClientPayloadError as exc:
         error = openai_client_payload_error(exc)

@@ -5,11 +5,15 @@ import contextlib
 import os
 import stat
 from pathlib import Path
+from typing import cast
 
+import aiohttp
 import anyio
 import pytest
 
 import app.core.clients.native_egress as native_egress_module
+import app.core.clients.proxy as proxy_module
+from app.core.clients.codex import _native_transport_error
 from app.core.clients.native_egress import (
     NativeEgressError,
     NativeEgressProtocolError,
@@ -21,12 +25,16 @@ from app.core.clients.native_egress import (
     NativeWebSocketRequest,
     NativeWebSocketRoutingMetadata,
     SubprocessNativeEgressClient,
+    _transport_error_from_event,
     _websocket_error_from_event,
     close_discovered_native_egress_client,
     discover_native_egress_client,
 )
+from app.core.clients.proxy import stream_responses
 from app.core.clients.proxy_websocket import NativeUpstreamWebSocket
 from app.core.clients.stream_errors import StreamEventTooLargeError, StreamIdleTimeoutError
+from app.core.openai.requests import ResponsesRequest
+from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
 
 _HELPER_PROTOCOL_PREAMBLE = r"""
 import json
@@ -70,6 +78,79 @@ def _write_helper(path: Path, source: str) -> None:
         )
     path.write_text(source, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def test_native_transport_error_preserves_typed_detail_without_public_leak() -> None:
+    error = _transport_error_from_event(
+        {
+            "message": "native upstream response body failed",
+            "failure_phase": "body_read",
+            "failure_detail": "h2:INTERNAL_ERROR",
+            "retryable_same_contract": False,
+            "is_tls_verification_failure": False,
+        }
+    )
+
+    routed = _native_transport_error("request", "proxy-1", error)
+
+    assert error.failure_detail == "h2:INTERNAL_ERROR"
+    assert routed.failure_detail == "h2:INTERNAL_ERROR"
+    assert "h2:INTERNAL_ERROR" not in str(routed)
+
+
+@pytest.mark.asyncio
+async def test_stream_responses_logs_typed_detail_without_public_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = tmp_path / "native-helper"
+    _write_helper(
+        helper,
+        """#!/usr/bin/env python3
+import json
+import sys
+
+for line in sys.stdin:
+    command = json.loads(line)
+    print(json.dumps({
+        "type": "error",
+        "request_id": command["request_id"],
+        "message": "native upstream response body failed",
+        "failure_phase": "body_read",
+        "failure_detail": "h2:INTERNAL_ERROR",
+        "retryable_same_contract": False,
+        "is_tls_verification_failure": False,
+    }), flush=True)
+""",
+    )
+    recorded: dict[str, object] = {}
+
+    def capture_log(**kwargs: object) -> None:
+        recorded.update(kwargs)
+
+    monkeypatch.setattr(proxy_module, "_maybe_log_upstream_request_complete", capture_log)
+    client = SubprocessNativeEgressClient(helper)
+    try:
+        events = [
+            event
+            async for event in stream_responses(
+                ResponsesRequest(model="gpt-6.3-astra", instructions="", input="failure probe", stream=True),
+                {},
+                "test-access-token",
+                "upstream-account",
+                session=cast(aiohttp.ClientSession, object()),
+                upstream_stream_transport_override="http",
+                native_egress_client=client,
+                codex_lb_account_id="local-account-1",
+                suppress_live_usage=True,
+            )
+        ]
+    finally:
+        await client.aclose()
+
+    assert recorded["failure_detail"] == "h2:INTERNAL_ERROR"
+    assert recorded["failure_phase"] == "body_read"
+    assert "upstream_error" in "".join(events)
+    assert "h2:INTERNAL_ERROR" not in "".join(events)
 
 
 def test_native_websocket_protocol_event_preserves_protocol_error_type() -> None:
@@ -153,6 +234,68 @@ async def test_subprocess_native_egress_reuses_process_and_streams_response(tmp_
 
     await client.aclose()
     assert process.returncode is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routed", [False, True], ids=["direct", "routed"])
+async def test_stream_responses_scopes_native_client_to_local_account(tmp_path: Path, routed: bool) -> None:
+    scope_path = tmp_path / "client-scope"
+    helper = tmp_path / "native-helper"
+    _write_helper(
+        helper,
+        f"""#!/usr/bin/env python3
+import base64
+import json
+import sys
+from pathlib import Path
+
+scope_path = Path({str(scope_path)!r})
+for line in sys.stdin:
+    command = json.loads(line)
+    request_id = command["request_id"]
+    scope_path.write_text(command.get("client_scope") or "")
+    print(json.dumps({{
+        "type": "head", "request_id": request_id, "status": 200,
+        "http_version": "HTTP/2.0", "headers": [["content-type", "text/event-stream"]],
+    }}), flush=True)
+    event = 'data: {{"type":"response.completed","response":{{"id":"resp_scope"}}}}\\n\\n'.encode()
+    print(json.dumps({{
+        "type": "responses_event", "request_id": request_id,
+        "text": event.decode(), "more": False,
+        "event_type": "response.completed", "python_normalization": False,
+        "stream_complete": True,
+    }}), flush=True)
+    print(json.dumps({{"type": "end", "request_id": request_id}}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    try:
+        events = [
+            event
+            async for event in stream_responses(
+                ResponsesRequest(model="gpt-6.3-astra", instructions="", input="scope probe", stream=True),
+                {},
+                "test-access-token",
+                "upstream-account",
+                session=cast(aiohttp.ClientSession, object()),
+                route=ResolvedUpstreamRoute(
+                    mode="account_bound",
+                    pool_id="scope-test",
+                    endpoint=ResolvedProxyEndpoint("scope-proxy", "http", "127.0.0.1", 18080),
+                )
+                if routed
+                else None,
+                upstream_stream_transport_override="http",
+                native_egress_client=client,
+                codex_lb_account_id="local-account-1",
+                suppress_live_usage=True,
+            )
+        ]
+        assert any("response.completed" in event for event in events), repr(events)
+        assert scope_path.read_text() == "local-account-1"
+        assert scope_path.read_text() != "test-access-token"
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio

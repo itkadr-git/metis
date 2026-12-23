@@ -39,17 +39,17 @@ export function StatsGrid({ stats }: StatsGridProps) {
         return (
           <div
             key={stat.label}
-            className="animate-fade-in-up card-hover rounded-xl border bg-card p-4"
+            className="animate-fade-in-up card-hover flex min-w-0 flex-col rounded-xl border bg-card p-4 [overflow-wrap:anywhere]"
             style={{ animationDelay: `${index * 75}ms` }}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex min-h-9 items-center justify-between gap-1">
               <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{stat.label}</span>
-              <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg", accent)}>
+              <div className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg", accent)}>
                 <Icon className="h-4 w-4" aria-hidden="true" />
               </div>
             </div>
             <div className="mt-1">
-              <div data-testid="stat-value-row" className="flex items-baseline gap-2">
+              <div data-testid="stat-value-row" className="flex flex-wrap items-baseline gap-x-2">
                 <p className="text-[1.625rem] font-semibold tracking-[-0.02em]">{stat.value}</p>
                 {stat.comparison ? (
                   <p className={cn("text-xs font-medium", COMPARISON_STYLES[stat.comparison.tone])}>
@@ -62,7 +62,7 @@ export function StatsGrid({ stats }: StatsGridProps) {
               ) : null}
             </div>
             {stat.trend.length > 0 ? (
-              <div className="mt-1">
+              <div className="mt-auto pt-1">
                 <Suspense fallback={<div style={{ height: 40 }} />}>
                   <SparklineChart data={stat.trend} color={stat.trendColor} index={index} />
                 </Suspense>

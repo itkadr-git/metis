@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRightLeft, ArrowUpCircle, Tag } from "lucide-react";
+import { ArrowRightLeft, ArrowUpCircle, ChevronUp, Tag } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -9,6 +9,7 @@ import { DEFAULT_OVERVIEW_TIMEFRAME } from "@/features/dashboard/schemas";
 import { getServiceReadiness } from "@/features/health/api";
 import { getRuntimeVersion } from "@/features/runtime/api";
 import { getSettings } from "@/features/settings/api";
+import { ROUTING_STRATEGY_LABEL_KEYS, type RoutingStrategy } from "@/features/settings/routing-labels";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { formatTimeLong } from "@/utils/formatters";
 
@@ -20,29 +21,6 @@ export const STATUS_BAR_DEFAULT_HEIGHT_PX = 40;
 export interface StatusBarProps {
   onHeightChange?: (height: number) => void;
 }
-
-type RoutingStrategy =
-  | "usage_weighted"
-  | "round_robin"
-  | "capacity_weighted"
-  | "weekly_first"
-  | "relative_availability"
-  | "fill_first"
-  | "single_account"
-  | "sequential_drain"
-  | "reset_drain";
-
-const ROUTING_STRATEGY_LABEL_KEYS: Record<RoutingStrategy, string> = {
-  usage_weighted: "settings.routing.strategy.usageWeighted",
-  round_robin: "settings.routing.strategy.roundRobin",
-  capacity_weighted: "settings.routing.strategy.capacityWeighted",
-  weekly_first: "settings.routing.strategy.weeklyFirst",
-  relative_availability: "settings.routing.strategy.relativeAvailability",
-  fill_first: "settings.routing.strategy.fillFirst",
-  single_account: "settings.routing.strategy.singleAccount",
-  sequential_drain: "settings.routing.strategy.sequentialDrain",
-  reset_drain: "settings.routing.strategy.resetDrain",
-};
 
 const EARLY_RESET_STRATEGIES: ReadonlySet<RoutingStrategy> = new Set([
   "usage_weighted",
@@ -94,6 +72,7 @@ function getRoutingLabel(
 export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
   const { t } = useTranslation();
   const footerRef = useRef<HTMLElement>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const readinessQuery = useQuery({
     queryKey: ["health", "ready"],
     queryFn: getServiceReadiness,
@@ -177,10 +156,10 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
   return (
     <footer
       ref={footerRef}
-      className="fixed bottom-0 left-0 right-0 z-50 border-t border-white/[0.08] bg-background/50 px-4 py-2 shadow-[0_-1px_12px_rgba(0,0,0,0.06)] backdrop-blur-xl backdrop-saturate-[1.8] supports-[backdrop-filter]:bg-background/40 dark:shadow-[0_-1px_12px_rgba(0,0,0,0.25)]"
+      className="fixed bottom-0 left-[var(--metis-nav,0px)] right-0 z-20 border-t bg-card/95 px-4 py-2 backdrop-blur-md sm:px-6"
     >
-      <div className="mx-auto flex w-full max-w-[1500px] items-center gap-4 text-xs text-muted-foreground">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
+      <div className="mx-auto flex w-full max-w-[1500px] items-center gap-2 text-xs text-muted-foreground sm:gap-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
           <span className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
@@ -203,9 +182,10 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
               }`}
             />
             <span className="font-medium">{t("statusBar.usageSynced")}</span>{" "}
-            <span>{usageStatusLabel}</span> · {lastSync.time}
+            <span>{usageStatusLabel}</span>
+            <span className={detailsOpen ? "inline" : "hidden sm:inline"}>· {lastSync.time}</span>
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span id="status-routing" className={`${detailsOpen ? "inline-flex" : "hidden sm:inline-flex"} min-w-0 flex-wrap items-center gap-x-1.5`}>
             <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
             <span className="font-medium">{t("statusBar.routing")}</span> {routingLabel}
           </span>
@@ -226,9 +206,19 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
             ) : null}
           </span>
         </div>
+        <button
+          type="button"
+          aria-label={t("common.actions.details")}
+          aria-expanded={detailsOpen}
+          aria-controls="status-routing"
+          className="ml-auto grid size-8 shrink-0 place-items-center rounded-lg border sm:hidden"
+          onClick={() => setDetailsOpen((open) => !open)}
+        >
+          <ChevronUp aria-hidden="true" className={`size-4 ${detailsOpen ? "rotate-180" : ""}`} />
+        </button>
         <a
           aria-label={t("statusBar.repositoryLabel")}
-          className="ml-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/70 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/70 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:ml-auto"
           href={GITHUB_REPOSITORY_URL}
           rel="noreferrer"
           target="_blank"

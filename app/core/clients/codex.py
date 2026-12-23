@@ -55,6 +55,7 @@ class CodexTransportError(RuntimeError):
         failure_phase: str | None = None,
         is_tls_verification_failure: bool = False,
         is_dispatch_timeout: bool = False,
+        failure_detail: str | None = None,
         handshake_headers: Mapping[str, str] | None = None,
         handshake_message: str | None = None,
         route: ResolvedUpstreamRoute | None = None,
@@ -67,6 +68,7 @@ class CodexTransportError(RuntimeError):
         self.failure_phase = failure_phase
         self.is_tls_verification_failure = is_tls_verification_failure
         self.is_dispatch_timeout = is_dispatch_timeout
+        self.failure_detail = failure_detail
         # Handshake response metadata preserved across the sanitizing
         # boundary so callers can classify edge-level rejections (for
         # example Cloudflare browser challenges) that the sanitized message
@@ -249,6 +251,7 @@ class CodexClient:
         *,
         route: ResolvedUpstreamRoute,
         native_sse: NativeSseOptions | None = None,
+        client_scope: str | None = None,
         **kwargs: Any,
     ) -> CodexRequestResult:
         if route is None:
@@ -282,6 +285,7 @@ class CodexClient:
                                 connect_timeout_seconds=native_request.connect_timeout_seconds,
                                 response_head_timeout_seconds=native_request.response_head_timeout_seconds,
                                 proxy_url=endpoint.proxy_url,
+                                client_scope=client_scope,
                                 sse=native_sse,
                             )
                         )
@@ -1000,6 +1004,7 @@ def _native_transport_error(
             failure_phase=exc.failure_phase,
             is_tls_verification_failure=exc.is_tls_verification_failure,
             is_dispatch_timeout=exc.is_dispatch_timeout,
+            failure_detail=exc.failure_detail,
             handshake_headers=dict(exc.headers) if exc.headers else None,
             handshake_message=(exc.body.decode("utf-8", errors="replace") if exc.body else None),
         )
@@ -1024,6 +1029,7 @@ def _without_same_contract_retry(
         failure_phase=exc.failure_phase,
         is_tls_verification_failure=exc.is_tls_verification_failure,
         is_dispatch_timeout=exc.is_dispatch_timeout,
+        failure_detail=exc.failure_detail,
         handshake_headers=exc.handshake_headers,
         handshake_message=exc.handshake_message,
         route=route if route is not None else exc.route,

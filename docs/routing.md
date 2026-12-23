@@ -145,6 +145,24 @@ metadata included, is measured against 67,108,864 bytes (64 MiB). Setting
 the previous blanket image bypass. Source-routed Chat requests keep their
 source.
 
+### Inline GIFs on Codex subscriptions
+
+Send an `input_image` with `image_url` set to `data:image/gif;base64,...`.
+Codex receives a still PNG of the first frame, including transparency. This
+also applies to images in replayed history, tool results, compact input and
+subscription-backed Chat Completions. The normal PNG routing rules apply.
+To show a different frame, send it separately as a still image.
+
+Both the GIF and the converted PNG must fit 5,000,000 bytes each. A request
+can include up to 32 GIF references, with separate totals of 20,000,000 bytes
+for GIF and PNG data. The pixel limit is 8,294,400 per frame and 16,588,800
+across distinct conversions. An unreadable first frame returns `invalid_image`;
+exceeding a limit returns `payload_too_large`. Both errors have status 400
+before reservation. Replace or resize the image and retry on the same connection.
+See the [Codex inline GIF contract](../openspec/specs/codex-inline-gif/spec.md).
+
+### Resending history
+
 Clients resending full history need not retain response headers to reuse a
 connection. Inferred locality uses complete initial user input and instructions,
 scoped to the API key. It remains a connection preference: the full history is

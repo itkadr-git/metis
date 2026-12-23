@@ -4,10 +4,14 @@ import { AuthSessionSchema } from "../src/features/auth/schemas";
 import { DashboardProjectionsSchema } from "../src/features/dashboard/schemas";
 import {
   createAccountSummary,
+  createApiKey,
+  createApiKeyTrends,
+  createApiKeyUsage7Day,
   createDashboardAuthSession,
   createDashboardOverview,
   createDashboardProjections,
   createDashboardSettings,
+  createModelSource,
   createRequestLogEntry,
   createRequestLogFilterOptions,
   createRequestLogsResponse,
@@ -46,6 +50,13 @@ async function installMobileContainmentFixtures(page: Page, accounts = [
     "/api/settings/telemetry": createTelemetryConsent({ state: "enabled", source: "persisted", active: true }),
     "/api/settings": createDashboardSettings(),
     "/api/accounts": { accounts },
+    "/api/autologin": { accounts: [] },
+    "/api/autologin/settings": {
+      provider: "cdkfast",
+      onlinesimKeySet: false,
+      onlinesimCountry: "27",
+      links: { free: 0, used: 0, in_use: 0 },
+    },
   };
 
   await page.route("**/api/**", async (route) => {
@@ -280,6 +291,211 @@ test("dashboard usage donuts stay within supported viewports", async ({ page }) 
   }
 });
 
+test("storage denial still lets an operator open and resize the workspace", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Access denied", "SecurityError"); },
+    });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/dashboard", { waitUntil: "networkidle" });
+  expect(errors).toEqual([]);
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(page.getByRole("complementary")).toHaveAttribute("data-navigation", "rail");
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Accounts", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Add account", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add account" }).getByRole("button", { name: /Automatic sign-in/ }).click();
+  await expect(page.getByRole("textbox", { name: "Account batch" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Russian request log warns before retrying an unconfirmed image", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  const request = createRequestLogEntry({
+    requestId: "req_image_unconfirmed",
+    model: "gpt-image-2",
+    status: "cancelled",
+    errorCode: "client_disconnected",
+    errorMessage: "Downstream client disconnected before response.completed",
+    failureDetail: "client_disconnected_before_terminal_event",
+    imageOutcomeUnknown: true,
+  });
+  await page.route(/\/api\/request-logs(?:\?.*)?$/, (route) => route.fulfill({
+    json: createRequestLogsResponse([request], 1, false),
+  }));
+  await page.goto("/dashboard?lang=ru-RU", { waitUntil: "networkidle" });
+  const row = page.getByRole("row").filter({ hasText: "gpt-image-2" });
+  const hint = "Результат неизвестен. Перед повтором проверьте изображение и расход.";
+  for (const width of [1440, 390, 320]) {
+    await resizeViewportAndSettle(page, { width, height: 800 });
+    await expect(row.getByText("Отменено")).toBeVisible();
+    await expect(row.getByText(hint)).toBeVisible();
+    await row.getByRole("button", { name: "Подробности" }).click();
+    const dialog = page.getByRole("dialog", { name: "Подробности запроса" });
+    await expect(dialog.getByText(hint)).toBeVisible();
+    await expect(dialog.getByText("client_disconnected", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("req_image_unconfirmed", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+});
+
+test("Russian workspace keeps filters, access indicators and content inside the viewport", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await page.route("**/api/dashboard-auth/session", (route) => route.fulfill({
+    json: createDashboardAuthSession({ breakGlassSession: true }),
+  }));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/dashboard?lang=ru-RU&overviewTimeframe=30d", { waitUntil: "networkidle" });
+  const layout = page.getByRole("complementary", { name: "Навигация" });
+  const sidebar = page.locator("aside[data-navigation]");
+  const period = page.getByRole("combobox", { name: "Период обзора" });
+  await expect(layout).toHaveAttribute("data-navigation", "sidebar");
+  await expect(period).toHaveText("30 дн.");
+  await expect(page.getByTestId("emergency-session-pill")).toBeVisible();
+  const original = page.url();
+  const mainWidth = () => page.getByRole("main").evaluate((el) => el.clientWidth);
+  const initialWidth = await mainWidth();
+  await page.getByRole("button", { name: "Свернуть боковую панель" }).press("Enter");
+  await expect(layout).toHaveAttribute("data-navigation", "rail");
+  await expect.poll(mainWidth).toBeGreaterThan(initialWidth);
+  await expect(layout.getByRole("link", { name: "Обзор" })).toHaveAttribute("aria-current", "page");
+  await page.reload();
+  await expect(layout).toHaveAttribute("data-navigation", "rail");
+  await page.getByRole("button", { name: "Развернуть боковую панель" }).click();
+  await expect(page.getByTestId("donut-legend-list").first()).toBeVisible();
+  for (const width of [1440, 1280, 1024, 960, 720, 390, 320]) {
+    await resizeViewportAndSettle(page, { width, height: width === 320 ? 568 : 844 });
+    const measurements = await page.evaluate(() => ({
+      contentWidth: document.documentElement.scrollWidth,
+      footer: document.querySelector("footer")!.offsetHeight,
+      legends: Array.from(document.querySelectorAll('[data-testid="donut-legend-list"]'), (el) => el.clientWidth),
+    }));
+    expect(measurements.contentWidth, `document at ${width}px`).toBeLessThanOrEqual(width);
+    expect(measurements.footer).toBeLessThanOrEqual(80);
+    for (const legendWidth of measurements.legends) expect(legendWidth).toBeGreaterThanOrEqual(120);
+    const cards = page.getByTestId("dashboard-account-cards");
+    await expect.poll(() => cards.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  const status = page.getByRole("contentinfo");
+  const details = status.getByRole("button", { name: "Подробности" });
+  await expect(status.getByText("Маршрутизация:")).toBeHidden();
+  await details.click();
+  await expect(status.getByText("Маршрутизация:")).toBeVisible();
+  await details.click();
+  await page.getByRole("button", { name: "Открыть меню" }).click();
+  await expect(page.getByTestId("emergency-session-pill-mobile")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await resizeViewportAndSettle(page, { width: 1024, height: 768 });
+  await page.getByRole("button", { name: "Перенести меню наверх" }).click();
+  await expect(sidebar).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Обзор", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1024);
+  await page.getByRole("button", { name: "Перенести меню вбок" }).click();
+  await expect(layout).toHaveAttribute("data-navigation", "sidebar");
+  await expect(page).toHaveURL(original);
+  await expect(period).toHaveText("30 дн.");
+  await page.getByRole("button", { name: "Язык", exact: true }).click();
+  await page.getByRole("menuitem", { name: "English" }).click();
+  await expect(page.getByRole("combobox", { name: "Overview timeframe" })).toHaveText("30d");
+  await expect(page.getByTestId("emergency-session-pill")).toHaveText("Emergency session");
+});
+
+test("Russian navigation reaches every section on the running gateway", async ({ page }) => {
+  test.setTimeout(60_000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
+  await acceptTelemetryConsentIfShown(page);
+  await page.getByRole("button", { name: "Language", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Русский" }).click();
+  const menu = page.getByRole("complementary", { name: "Навигация" });
+  const pages = [
+    ["Учётные записи", "accounts", "Учётные записи"],
+    ["API", "apis", "API"],
+    ["Отчёты", "reports", "Отчёт о расходах"],
+    ["Настройки", "settings", "Настройки"],
+    ["Автоматизации", "automations", "Автоматизации"],
+    ["Обзор", "dashboard", "Обзор"],
+  ] as const;
+  for (const [label, route, title] of pages) {
+    if (route === "automations") {
+      await menu.getByRole("button", { name: "Дополнительно" }).click();
+      await page.getByRole("menuitem", { name: label }).click();
+    } else {
+      await menu.getByRole("link", { name: label, exact: true }).click();
+    }
+    await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe(`/${route}`);
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+    for (const width of [1440, 1024, 720, 390, 320]) {
+      await resizeViewportAndSettle(page, { width, height: 844 });
+      const contentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect.soft(contentWidth, `${route} at ${width}px`).toBeLessThanOrEqual(width);
+      if (route === "accounts") {
+        const signIn = page.getByTestId("provider-accounts-grok-device");
+        await expect(signIn).toHaveText("Войти в Grok");
+        const right = await signIn.evaluate((button) => button.getBoundingClientRect().right);
+        expect.soft(right, `Grok button at ${width}px`).toBeLessThanOrEqual(width);
+      }
+    }
+    if (route === "accounts") {
+      await page.getByTestId("provider-accounts-grok-device").click();
+      await expect(page.getByRole("dialog", { name: "Вход в Grok по коду устройства" })).toBeVisible();
+      await expect(page.getByTestId("grok-device-start")).toBeEnabled();
+      await page.keyboard.press("Escape");
+    }
+    await resizeViewportAndSettle(page, { width: 1440, height: 900 });
+  }
+  expect(errors).toEqual([]);
+});
+
+test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    await resizeViewportAndSettle(page, size);
+    await page.goto("/accounts", { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Add account" }).click();
+    const chooser = page.getByRole("dialog", { name: "Add account" });
+    await chooser.getByRole("button", { name: /Automatic sign-in/ }).click();
+
+    const consoleDialog = page.getByRole("dialog", { name: "Automatic sign-in" });
+    await expect(consoleDialog).toBeVisible();
+    await expect(consoleDialog.getByRole("textbox", { name: "Account batch" })).toBeVisible();
+    const scroller = consoleDialog.getByTestId("autologin-dialog-scroll");
+    await expect(scroller).toHaveCSS("overflow-y", "auto");
+    const geometry = await consoleDialog.evaluate((dialog) => {
+      const bounds = dialog.getBoundingClientRect();
+      return {
+        left: bounds.left,
+        right: bounds.right,
+        viewportWidth: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+      };
+    });
+    expect(geometry.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth);
+    expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewportWidth);
+
+    if (size.width === 390) {
+      await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    }
+
+    await consoleDialog.getByRole("button", { name: "Close" }).click();
+    await expect(consoleDialog).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Accounts", exact: true })).toBeVisible();
+  }
+});
+
 test("desktop route navigation resets new pages without overriding query, history, or hash scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openLongSettingsPage(page, 1400);
@@ -335,6 +551,58 @@ test("mobile top-level navigation opens the destination heading at the top", asy
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeInViewport();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("the API key editor keeps source review and Save reachable on compact screens", async ({ page }) => {
+  const key = createApiKey({ sourceAssignmentScopeEnabled: true, assignedSourceIds: ["src_vllm"] });
+  const sources = [createModelSource(), createModelSource({ id: "src_grok_subscription", name: "Grok" })];
+  await installMobileContainmentFixtures(page);
+  await page.route("**/api/model-sources/", (route) => route.fulfill({ json: { sources } }));
+  await page.route("**/api/api-keys/", (route) => route.fulfill({ json: [key] }));
+  await page.route("**/api/api-keys/*/trends", (route) => route.fulfill({ json: createApiKeyTrends() }));
+  await page.route("**/api/api-keys/*/usage-7d", (route) => route.fulfill({ json: createApiKeyUsage7Day() }));
+  await page.route("**/api/models", (route) => route.fulfill({ json: { models: [] } }));
+  await page.route("**/api/api-keys/key_1", (route) => route.fulfill({
+    status: 409, json: { error: { code: "source_policy_changed", message: "Policy changed" } },
+  }));
+  await page.goto("/apis");
+  for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await page.getByRole("button", { name: "Actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit API key" });
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    const controls = [dialog, dialog.getByRole("heading", { name: "Edit API key" }),
+      dialog.getByRole("button", { name: "Close" }), save];
+    await dialog.getByRole("button", { name: "1 selected", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Grok/ }).click();
+    await page.keyboard.press("Escape");
+    const preview = dialog.getByText(/^Added assignments: Grok/);
+    await preview.scrollIntoViewIfNeeded();
+    await expect(preview).toBeInViewport();
+    for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+    const lastField = dialog.getByRole("spinbutton", { name: "Weekly cost limit ($)" });
+    const scrollRegion = dialog.getByTestId("api-key-edit-scroll-region");
+    await expect(scrollRegion).toHaveCSS("overflow-y", "auto");
+    await lastField.scrollIntoViewIfNeeded();
+    await expect(lastField).toBeInViewport({ ratio: 1 });
+    if (size.width < 640) {
+      expect(await scrollRegion.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    }
+    for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+    await save.click();
+    const review = dialog.getByRole("button", { name: "Review updated policy" });
+    await review.scrollIntoViewIfNeeded();
+    await expect(review).toBeInViewport({ ratio: 1 });
+    await expect(save).toBeDisabled();
+    for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("alert")).toContainText("Source policy changed");
+    await expect(page.locator("[data-sonner-toast][data-type='error']")).toHaveCount(0);
+    await review.click();
+    await expect(save).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
 });
 
 test("the API key create dialog stays inside supported viewports", async ({ page }) => {

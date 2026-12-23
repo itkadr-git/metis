@@ -4,7 +4,7 @@
 Governs how dashboard reports are assembled from permanent time-bucketed aggregates plus the not-yet-folded raw complement, so historical totals, filter dimensions, and distinct conversation counts survive raw request-log retention and stay correct for any requested timezone. Long report windows previously scanned raw rows until they timed out and every filter change re-ran the full report; this capability bounds that work by preferring folded history, keeping filter options and report caching lightweight, and limiting exact speed metrics to short windows with explicit disclosure.
 ## Requirements
 ### Requirement: Permanent report aggregates
-The system SHALL preserve request counts, error and cancellation counts, token totals, cost, first activity, active accounts and distinct normalized conversations in permanent time buckets, including account, API key, model and User-Agent filter dimensions. Report days SHALL respect the requested timezone. Folded history and raw complement SHALL be read in one snapshot without overlap. Partial storage buckets SHALL use raw data; retained history at sub-hour boundaries has the same bounded edge limitation as existing hourly statistics.
+Permanent buckets SHALL preserve counts of requests, errors and cancellations, token totals, cost, first activity, active accounts and distinct normalized conversations by account, API key, model and User-Agent. Reports SHALL use the requested timezone and read folded history and its raw complement in one snapshot without overlap. Partial buckets SHALL use raw data, subject to the same sub-hour retention limits as hourly statistics.
 
 #### Scenario: Historical and live data coexist
 - **GIVEN** a fold watermark inside the report window
@@ -32,7 +32,7 @@ Exact speed medians SHALL only run for date windows of at most seven days. Longe
 - **AND** the page SHALL state that speed metrics require a window of seven days or less
 
 ### Requirement: Bounded report caching
-Successful reports and options SHALL be cached for at most 60 seconds per normalized filter key within an application process, with bounded entry count and coalesced concurrent requests. Failures and cancelled loads SHALL NOT be cached. Browser report queries SHALL have a five-minute freshness interval, no periodic polling and no automatic retry. An explicit refresh control SHALL remain available. Reports SHALL expose their server generation time and the page SHALL show that time so an open, unpolled report does not imply live data.
+Each process SHALL cache successful reports and options for at most 60 seconds per normalized filter key, bound entry count and coalesce concurrent requests. It SHALL NOT cache failures or cancelled loads. Browser queries SHALL stay fresh for five minutes without polling or automatic retries. Reports SHALL expose their server generation time. The page SHALL show that time and provide a refresh control.
 
 #### Scenario: Concurrent identical reports
 - **WHEN** concurrent requests use the same report filters
@@ -47,3 +47,17 @@ Successful reports and options SHALL be cached for at most 60 seconds per normal
 #### Scenario: Failed computation
 - **WHEN** a computation fails or is cancelled
 - **THEN** the next request SHALL be able to compute a fresh result
+
+### Requirement: Permanent measured cache sample
+
+The report fold and its raw complement SHALL sum measured requests, their input and their cached input under the existing dimensions. Only successful normal requests with an unambiguous nonnegative cached count no greater than known input qualify. Missing counters MUST NOT enter either token sum. Historical buckets without these measures SHALL contribute to the successful-request population but not to the measured sample.
+
+#### Scenario: Retention and old buckets
+
+- **WHEN** a report combines a historical bucket without coverage data, recent folded traffic whose raw logs were pruned and an unfurled tail
+- **THEN** measured counts and token sums survive exactly once, and previous totals and filters still apply
+
+#### Scenario: Large prefix diagnostic
+
+- **WHEN** one successful request with over 5000 input tokens reports a cached count and another omits it
+- **THEN** only the measured request contributes to the thread cache ratio, and both remain in thread traffic

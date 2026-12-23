@@ -13,6 +13,7 @@ import type {
   ApiKeyCreateRequest,
   ApiKeyUpdateRequest,
 } from "@/features/api-keys/schemas";
+import { isSourcePolicyConflict } from "@/features/api-keys/source-policy";
 import { getApiKeyTrends, getApiKeyUsage7Day } from "@/features/apis/api";
 
 export type ApiKeyQueryOptions = {
@@ -20,19 +21,23 @@ export type ApiKeyQueryOptions = {
   enabled?: boolean;
 };
 
-export function useApiKeys({ enabled = true }: ApiKeyQueryOptions = {}) {
+type KeyListOptions = ApiKeyQueryOptions & {
+  refreshOnMount?: boolean;
+  updateNotice?: (updated: Awaited<ReturnType<typeof updateApiKey>>) => string;
+};
+
+export function useApiKeys({ enabled = true, refreshOnMount, updateNotice }: KeyListOptions = {}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
 
-  const { data, error, isFetching, isLoading, isPending, isSuccess, refetch } = useQuery({
+  const apiKeysQuery = useQuery({
     queryKey: ["api-keys", "list"],
     queryFn: listApiKeys,
-    select: (data) => data,
     enabled,
+    ...(refreshOnMount ? { refetchOnMount: "always" as const, staleTime: 0 } : {}),
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
-  const apiKeysQuery = { data, error, isFetching, isLoading, isPending, isSuccess, refetch };
 
   const createMutation = useMutation({
     mutationFn: (payload: ApiKeyCreateRequest) => createApiKey(payload),
@@ -49,12 +54,13 @@ export function useApiKeys({ enabled = true }: ApiKeyQueryOptions = {}) {
   const updateMutation = useMutation({
     mutationFn: ({ keyId, payload }: { keyId: string; payload: ApiKeyUpdateRequest }) =>
       updateApiKey(keyId, payload),
-    onSuccess: () => {
-      toast.success(t("apiKeys.toasts.updated"));
+    onSuccess: (updated) => {
+      toast.success(updateNotice?.(updated) ?? t("apiKeys.toasts.updated"));
       void queryClient.invalidateQueries({ queryKey: ["api-keys", "list"] });
       void queryClient.invalidateQueries({ queryKey: ["api-keys", "trends"] });
     },
     onError: (error: Error) => {
+      if (isSourcePolicyConflict(error)) return;
       toast.error(error.message || t("apiKeys.toasts.updateFailed"));
     },
   });

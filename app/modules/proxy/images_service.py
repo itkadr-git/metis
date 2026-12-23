@@ -15,7 +15,7 @@ import binascii
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from typing import Final, cast
 
 from app.core.errors import OpenAIErrorEnvelope, openai_error
@@ -32,6 +32,7 @@ from app.core.openai.requests import ResponsesRequest
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
+from app.modules.proxy.image_results import stream_image_format
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +44,6 @@ _IMAGE_GENERATION_INSTRUCTIONS: Final[str] = (
     "tool exactly once and return only that tool call. Do not produce any "
     "additional text output. Mirror the user's request verbatim into the tool's "
     "prompt argument."
-)
-
-#: Instruction tail appended to edit prompts so the host model knows that any
-#: trailing input_image acts as a mask (since OpenAI's Images Edits API has a
-#: distinct ``mask`` slot but the Responses image_generation tool does not).
-_IMAGE_EDIT_MASK_HINT: Final[str] = (
-    "\n\n(The final attached image is a transparent mask: only modify the regions where the mask is non-transparent.)"
 )
 
 #: SSE event types we *consume* from the upstream Responses stream.
@@ -104,7 +98,7 @@ def image_data_url(image_bytes: bytes, mime_type: str | None) -> str:
 
 
 def images_generation_to_responses_request(payload: V1ImagesGenerationsRequest, *, host_model: str) -> ResponsesRequest:
-    return _image_tool_request(payload, host_model, payload.prompt)
+    return _image_tool_request(payload, host_model)
 
 
 def images_edit_to_responses_request(
@@ -117,18 +111,15 @@ def images_edit_to_responses_request(
     if not images:
         raise ValueError("/v1/images/edits requires at least one image part")
     attached: list[dict[str, JsonValue]] = [{"type": "input_image", "image_url": url} for url in images]
-    prompt = payload.prompt
-    if mask is not None:
-        attached.append({"type": "input_image", "image_url": mask})
-        prompt += _IMAGE_EDIT_MASK_HINT
-    return _image_tool_request(payload, host_model, prompt, attached)
+    return _image_tool_request(payload, host_model, attached=attached, mask=mask)
 
 
 def _image_tool_request(
     payload: V1ImagesGenerationsRequest | V1ImagesEditsForm,
     host_model: str,
-    prompt: str,
+    *,
     attached: list[dict[str, JsonValue]] | None = None,
+    mask: str | None = None,
 ) -> ResponsesRequest:
     """Only the compatibility adapter needs a forced, streaming Responses tool call."""
     assert payload.model is not None, "payload.model must be resolved before translation"
@@ -145,21 +136,25 @@ def _image_tool_request(
     }
     if attached:
         tool["action"] = "edit"
+        if mask is not None:
+            tool["input_image_mask"] = {"image_url": mask}
         if payload.input_fidelity is not None:
             tool["input_fidelity"] = payload.input_fidelity
     if payload.stream and payload.partial_images is not None and payload.partial_images > 0:
         tool["partial_images"] = payload.partial_images
-    return ResponsesRequest.model_validate(
+    request = ResponsesRequest.model_validate(
         {
             "model": host_model,
             "instructions": _IMAGE_GENERATION_INSTRUCTIONS,
-            "input": _build_user_message_input(prompt, attached_images=attached),
+            "input": _build_user_message_input(payload.prompt, attached_images=attached),
             "tools": [tool],
             "tool_choice": {"type": "image_generation"},
             "stream": True,
             "store": False,
         }
     )
+    request._codex_lb_image_log_model = payload.model
+    return request
 
 
 def validate_image_payload(payload: V1ImagesGenerationsRequest | V1ImagesEditsForm) -> None:
@@ -183,6 +178,19 @@ def validate_image_payload(payload: V1ImagesGenerationsRequest | V1ImagesEditsFo
 # ---------------------------------------------------------------------------
 # Non-streaming response translation
 # ---------------------------------------------------------------------------
+
+
+_MAX_PENDING_IMAGES: Final = 16
+_MAX_PENDING_RESULT_BYTES: Final = 64 * 1024 * 1024
+
+
+def _image_budget_error(items: Collection[Mapping[str, JsonValue]]) -> str | None:
+    if len(items) > _MAX_PENDING_IMAGES:
+        return "Too many upstream images"
+    total = sum(len(data) for item in items if isinstance(data := item.get("result"), str))
+    if total > _MAX_PENDING_RESULT_BYTES:
+        return "Upstream image results exceed the size limit"
+    return None
 
 
 def _select_image_items(output: list[JsonValue]) -> list[Mapping[str, JsonValue]]:
@@ -253,13 +261,15 @@ def _extract_image_usage(response: Mapping[str, JsonValue]) -> V1ImageUsage | No
     )
 
 
-def images_response_from_responses(response: Mapping[str, JsonValue]) -> V1ImageResponse | OpenAIErrorEnvelope:
+async def images_response_from_responses(response: Mapping[str, JsonValue]) -> V1ImageResponse | OpenAIErrorEnvelope:
     """Build the public Images response from a completed Responses payload.
 
     Returns an :class:`OpenAIErrorEnvelope` (TypedDict) when the upstream
     response indicates the image generation failed; otherwise returns a
     :class:`V1ImageResponse`.
     """
+    if response.get("status") not in (None, "completed") or response.get("error") is not None:
+        return openai_error("invalid_response", "Upstream image response was incomplete", error_type="server_error")
     output_value = response.get("output")
     if not isinstance(output_value, list):
         return openai_error(
@@ -295,11 +305,20 @@ def images_response_from_responses(response: Mapping[str, JsonValue]) -> V1Image
                 error_type="server_error",
             )
 
+    if budget_error := _image_budget_error(items):
+        return openai_error("invalid_response", budget_error, error_type="server_error")
     data_entries: list[V1ImageData] = []
+    output_format = None
     for item in items:
+        if item.get("status") not in (None, "completed") or item.get("error") is not None:
+            return openai_error("invalid_response", "Upstream image item was incomplete", error_type="server_error")
         result = item.get("result")
         if not isinstance(result, str) or not result:
-            continue
+            return openai_error("image_generation_failed", "Upstream returned no image data", error_type="server_error")
+        actual = await stream_image_format(result)
+        if actual is None or (output_format is not None and output_format != actual):
+            return openai_error("invalid_response", "Invalid upstream image results", error_type="server_error")
+        output_format = actual
         revised_prompt = item.get("revised_prompt")
         data_entries.append(
             V1ImageData(
@@ -308,18 +327,11 @@ def images_response_from_responses(response: Mapping[str, JsonValue]) -> V1Image
             )
         )
 
-    if not data_entries:
-        return openai_error(
-            "image_generation_failed",
-            "Upstream image_generation_call items contained no image data",
-            error_type="server_error",
-        )
-
-    usage = _extract_image_usage(response)
     return V1ImageResponse(
         created=int(time.time()),
         data=data_entries,
-        usage=usage,
+        output_format=output_format,
+        usage=_extract_image_usage(response),
     )
 
 
@@ -346,6 +358,26 @@ def _stash_image_usage_tokens(captured: dict[str, object], usage: V1ImageUsage) 
     cached = usage.cached_tokens
     if cached is not None:
         captured["image_cached_input_tokens"] = cached
+
+
+def capture_image_metadata(captured: dict[str, object], payload: Mapping[str, JsonValue]) -> V1ImageUsage | None:
+    response = payload.get("response")
+    if not is_json_mapping(response):
+        return None
+    response_id = response.get("id")
+    if isinstance(response_id, str) and response_id:
+        captured.setdefault("response_id", response_id)
+    if payload.get("type") not in (
+        _UPSTREAM_RESPONSE_COMPLETED_EVENT,
+        _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
+        _UPSTREAM_RESPONSE_FAILED_EVENT,
+        _UPSTREAM_ERROR_EVENT,
+    ):
+        return None
+    usage = _extract_image_usage(response)
+    if usage is not None:
+        _stash_image_usage_tokens(captured, usage)
+    return usage
 
 
 def _build_partial_image_event(payload: Mapping[str, JsonValue], *, event_type: str) -> dict[str, JsonValue] | None:
@@ -463,6 +495,61 @@ def _error_event_to_error_event(payload: Mapping[str, JsonValue]) -> dict[str, J
     return _build_error_event("upstream_error", "Upstream image generation failed")
 
 
+async def _validate_frame(event: dict[str, JsonValue]) -> bool:
+    data = event.get("b64_json")
+    if not isinstance(data, str):
+        return False
+    actual_format = await stream_image_format(data)
+    if actual_format is None:
+        return False
+    event["output_format"] = actual_format
+    return True
+
+
+def _stage_image(
+    pending: dict[str | int, Mapping[str, JsonValue]],
+    item: Mapping[str, JsonValue],
+    output_index: JsonValue,
+) -> dict[str, JsonValue] | None:
+    if item.get("status") == "failed" or is_json_mapping(item.get("error")):
+        return _failed_image_item_error_event(item)
+    if item.get("status") not in (None, "completed"):
+        return _build_error_event("image_generation_failed", "Upstream image item was incomplete")
+    item_id = item.get("id")
+    index = output_index if type(output_index) is int else len(pending)
+    key = item_id if isinstance(item_id, str) and item_id else index
+    previous = pending.get(key)
+    pending[key] = {**previous, **item} if previous is not None else item
+    if budget_error := _image_budget_error(pending.values()):
+        return _build_error_event("image_generation_failed", budget_error)
+    return None
+
+
+async def _confirmed_images(
+    pending: dict[str | int, Mapping[str, JsonValue]],
+    response: Mapping[str, JsonValue],
+    event_type: str,
+) -> tuple[list[dict[str, JsonValue]], dict[str, JsonValue] | None]:
+    if response.get("status") not in (None, "completed") or is_json_mapping(response.get("error")):
+        return [], _response_failed_to_error_event({"response": response})
+    output = response.get("output")
+    if isinstance(output, list):
+        for index, item in enumerate(output):
+            if is_json_mapping(item) and item.get("type") == "image_generation_call":
+                error = _stage_image(pending, item, index)
+                if error is not None:
+                    return [], error
+    if not pending:
+        return [], _build_error_event("image_generation_failed", "Upstream stream completed without an image result")
+    events: list[dict[str, JsonValue]] = []
+    for item in pending.values():
+        event = _build_completed_event(item, event_type=event_type)
+        if event is None or not await _validate_frame(event):
+            return [], _build_error_event("invalid_response", "Upstream returned an unreadable image")
+        events.append(event)
+    return events, None
+
+
 async def translate_responses_stream_to_images_stream(
     upstream: AsyncIterator[str],
     *,
@@ -471,10 +558,9 @@ async def translate_responses_stream_to_images_stream(
 ) -> AsyncIterator[str]:
     """Convert a Responses SSE event stream into an OpenAI Images SSE stream.
 
-    Yields formatted SSE event blocks (terminated by ``\\n\\n``) suitable
-    for streaming directly to the client. Always emits exactly one terminal
-    event (``image_generation.completed`` / ``image_edit.completed`` or
-    ``error``) followed by ``data: [DONE]``.
+    Deliver decodable previews immediately. A terminal response confirms the
+    final images and their usage. Emit either those results or one error,
+    followed by a single ``data: [DONE]``.
 
     The ``is_edit`` flag selects the canonical OpenAI event prefix:
     ``/v1/images/generations`` callers leave it ``False`` and receive
@@ -483,173 +569,67 @@ async def translate_responses_stream_to_images_stream(
     ``image_edit.partial_image`` / ``image_edit.completed`` so SDKs that
     listen for the edit-specific event names see the stream.
 
-    When ``captured`` is provided, the translator stores the upstream
-    Responses ``id`` (under the ``response_id`` key) the first time it sees
-    one, so route handlers can correlate the resulting request log with the
-    public effective model after the stream completes.
+    When ``captured`` is provided, the translator stores the first upstream
+    response ID, terminal image usage and stream outcome for the caller.
     """
     partial_event_type = _EDIT_PARTIAL_EVENT if is_edit else _GENERATION_PARTIAL_EVENT
     completed_event_type = _EDIT_COMPLETED_EVENT if is_edit else _GENERATION_COMPLETED_EVENT
-    terminal_emitted = False
-    completion_pending = True
-    # The Responses backend emits ``response.output_item.done`` for each
-    # ``image_generation_call`` *before* the final ``response.completed``
-    # event that carries ``tool_usage``. We buffer prepared completed
-    # events so we can attach ``usage`` once ``response.completed``
-    # arrives, and we keep them in arrival order so multi-image responses
-    # do not silently drop earlier completions. If the upstream stream
-    # ends without a ``response.completed`` we still flush whatever we
-    # have buffered (without ``usage``).
-    pending_completed_events: list[dict[str, JsonValue]] = []
-
+    pending: dict[str | int, Mapping[str, JsonValue]] = {}
+    error: dict[str, JsonValue] | None = None
+    outcome = "truncated"
     async for line in upstream:
-        if not line:
-            continue
-        stripped = line.strip()
-        if stripped == "data: [DONE]":
-            # We emit our own [DONE] after a terminal event below.
-            continue
+        if line.strip() == "data: [DONE]":
+            break
         payload = parse_sse_data_json(line)
         if payload is None:
             continue
         event_type = payload.get("type")
-        if not isinstance(event_type, str):
-            continue
-
-        # Capture the upstream Responses id once so the route handler can
-        # rewrite the request log with the public effective model after the
-        # stream completes.
-        if captured is not None and "response_id" not in captured:
-            response_value = payload.get("response")
-            if is_json_mapping(response_value):
-                response_id = response_value.get("id")
-                if isinstance(response_id, str) and response_id:
-                    captured["response_id"] = response_id
+        response = payload.get("response")
+        usage = capture_image_metadata(captured if captured is not None else {}, payload)
 
         if event_type == _UPSTREAM_PARTIAL_IMAGE_EVENT:
-            event = _build_partial_image_event(payload, event_type=partial_event_type)
-            if event is not None:
-                yield format_sse_event(event)
+            preview = _build_partial_image_event(payload, event_type=partial_event_type)
+            if preview is not None and await _validate_frame(preview):
+                yield format_sse_event(preview)
             continue
-
         if event_type == _UPSTREAM_OUTPUT_ITEM_DONE_EVENT:
             item = payload.get("item")
-            if not is_json_mapping(item):
-                continue
-            if item.get("type") != "image_generation_call":
-                continue
-            status = item.get("status")
-            if isinstance(status, str) and status == "failed":
-                if captured is not None:
-                    captured["image_stream_outcome"] = "image_error"
-                yield format_sse_event(_failed_image_item_error_event(item))
-                terminal_emitted = True
-                completion_pending = False
-                break
-            event = _build_completed_event(item, event_type=completed_event_type)
-            if event is not None:
-                # Buffer every completion (NOT a single overwrite-on-update
-                # variable) so multi-image responses do not silently drop
-                # earlier images. Flushing is deferred until the trailing
-                # ``response.completed`` arrives so we can attach
-                # ``tool_usage.image_gen`` as ``usage`` to the final event,
-                # matching the canonical OpenAI Images streaming shape.
-                pending_completed_events.append(event)
+            if error is None and is_json_mapping(item) and item.get("type") == "image_generation_call":
+                error = _stage_image(pending, item, payload.get("output_index"))
+                if error is not None:
+                    pending.clear()
+            continue
+        if event_type not in (
+            _UPSTREAM_RESPONSE_COMPLETED_EVENT,
+            _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
+            _UPSTREAM_RESPONSE_FAILED_EVENT,
+            _UPSTREAM_ERROR_EVENT,
+        ):
             continue
 
-        if event_type == _UPSTREAM_RESPONSE_COMPLETED_EVENT:
-            response_obj = payload.get("response")
-            usage = _extract_image_usage(response_obj) if is_json_mapping(response_obj) else None
-            # Stash the usage tokens on ``captured`` so the route handler
-            # can post-hoc record them against the API key (the
-            # standard stream settlement only sees ``response.usage``,
-            # which is typically empty for the image_generation tool
-            # path).
-            if captured is not None and usage is not None:
-                _stash_image_usage_tokens(captured, usage)
-            if pending_completed_events:
-                # Emit every buffered completion in arrival order so
-                # multi-image responses do not silently drop earlier
-                # images. Only the last completion carries ``usage``.
-                last_index = len(pending_completed_events) - 1
-                for idx, event in enumerate(pending_completed_events):
-                    if idx == last_index and usage is not None:
-                        event["usage"] = usage.model_dump(mode="json", exclude_none=True)
-                    yield format_sse_event(event)
-                pending_completed_events.clear()
-                terminal_emitted = True
-                if captured is not None:
-                    captured["image_stream_outcome"] = "success"
-            elif not terminal_emitted:
-                if captured is not None:
-                    captured["image_stream_outcome"] = "image_error"
-                yield format_sse_event(
-                    _build_error_event(
-                        "image_generation_failed",
-                        "Upstream stream completed without an image_generation_call result",
-                    )
-                )
-                terminal_emitted = True
-            completion_pending = False
-            break
-
-        if event_type == _UPSTREAM_RESPONSE_INCOMPLETE_EVENT:
-            if not terminal_emitted:
-                if captured is not None:
-                    captured["image_stream_outcome"] = "image_error"
-                yield format_sse_event(
-                    _build_error_event(
-                        "image_generation_failed",
-                        "Upstream stream ended before the image was generated",
-                    )
-                )
-                terminal_emitted = True
-            completion_pending = False
-            break
-
-        if event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
-            if captured is not None:
-                captured["image_stream_outcome"] = "image_error"
-            yield format_sse_event(_response_failed_to_error_event(payload))
-            terminal_emitted = True
-            completion_pending = False
-            break
-
+        outcome = "image_error"
         if event_type == _UPSTREAM_ERROR_EVENT:
-            if captured is not None:
-                captured["image_stream_outcome"] = "image_error"
-            yield format_sse_event(_error_event_to_error_event(payload))
-            terminal_emitted = True
-            completion_pending = False
-            break
+            error = _error_event_to_error_event(payload)
+        elif event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
+            error = _response_failed_to_error_event(payload)
+        elif event_type == _UPSTREAM_RESPONSE_INCOMPLETE_EVENT or not is_json_mapping(response):
+            error = _build_error_event("image_generation_failed", "Upstream image response was incomplete")
+        elif error is None:
+            events, error = await _confirmed_images(pending, response, completed_event_type)
+            if error is None:
+                if usage is not None:
+                    events[-1]["usage"] = usage.model_dump(mode="json", exclude_none=True)
+                for event in events:
+                    yield format_sse_event(event)
+                outcome = "success"
+        break
 
-        # All other event types (response.created, reasoning, content_part,
-        # output_text, image_generation_call.in_progress / .generating,
-        # codex.rate_limits, etc.) are intentionally dropped.
-        continue
-
-    # If the upstream stream ended without a ``response.completed`` (e.g.
-    # truncation), still flush whatever we have buffered so the client sees
-    # a terminal event before [DONE]. ``usage`` is unknown in this case so
-    # we omit it.
-    if pending_completed_events and not terminal_emitted:
-        for event in pending_completed_events:
-            yield format_sse_event(event)
-        pending_completed_events.clear()
-        terminal_emitted = True
-        if captured is not None:
-            captured["image_stream_outcome"] = "truncated_with_image"
-
-    if completion_pending and not terminal_emitted:
-        if captured is not None:
-            captured["image_stream_outcome"] = "truncated"
+    if captured is not None:
+        captured["image_stream_outcome"] = outcome
+    if outcome != "success":
         yield format_sse_event(
-            _build_error_event(
-                "image_generation_failed",
-                "Upstream stream truncated before a terminal image event",
-            )
+            error or _build_error_event("image_generation_failed", "Image stream ended before confirmation")
         )
-
     yield "data: [DONE]\n\n"
 
 
@@ -664,12 +644,12 @@ async def collect_responses_stream_for_images(
     ``response.completed`` event; ``(None, error_envelope)`` when it emits
     ``response.failed`` / ``error`` / closes early.
 
-    When ``captured`` is provided, stores the upstream Responses ``id`` the
-    first time it appears in any event, so the caller can correlate the
-    resulting request log with the public effective model.
+    When ``captured`` is provided, stores the first upstream response ID
+    and terminal image usage for the caller.
     """
     output_items: dict[int, dict[str, JsonValue]] = {}
     fallback_items: list[dict[str, JsonValue]] = []
+    budget_error: str | None = None
     final_response: dict[str, JsonValue] | None = None
     terminal_error: OpenAIErrorEnvelope | None = None
 
@@ -685,30 +665,29 @@ async def collect_responses_stream_for_images(
         if not isinstance(event_type, str):
             continue
 
-        # Capture the upstream Responses id once so the route handler can
-        # rewrite the request log with the public effective model after the
-        # stream completes.
-        if captured is not None and "response_id" not in captured:
-            response_value = payload.get("response")
-            if is_json_mapping(response_value):
-                response_id = response_value.get("id")
-                if isinstance(response_id, str) and response_id:
-                    captured["response_id"] = response_id
+        if final_response is not None:
+            continue
+        if captured is not None:
+            capture_image_metadata(captured, payload)
 
         if event_type == _UPSTREAM_OUTPUT_ITEM_DONE_EVENT:
             output_index = payload.get("output_index")
             item = payload.get("item")
-            if not is_json_mapping(item):
+            if budget_error or not is_json_mapping(item) or item.get("type") != "image_generation_call":
                 continue
-            if isinstance(output_index, int):
+            if type(output_index) is int:
                 output_items[output_index] = dict(item)
             else:
-                # Some upstream paths omit ``output_index``; preserve the
-                # arrival order so we can still surface the item.
                 fallback_items.append(dict(item))
+            budget_error = _image_budget_error((*output_items.values(), *fallback_items))
+            if budget_error:
+                output_items.clear()
+                fallback_items.clear()
             continue
 
-        if event_type == _UPSTREAM_RESPONSE_COMPLETED_EVENT and final_response is None:
+        if event_type == _UPSTREAM_RESPONSE_COMPLETED_EVENT:
+            if budget_error:
+                return None, openai_error("invalid_response", budget_error, error_type="server_error")
             response_value = payload.get("response")
             base: dict[str, JsonValue]
             if is_json_mapping(response_value):
@@ -721,15 +700,6 @@ async def collect_responses_stream_for_images(
                 merged_output.extend(fallback_items)
                 base["output"] = merged_output
             final_response = base
-            # Stash the image usage tokens so the route handler can
-            # post-hoc charge the API key. The standard stream
-            # settlement only reads ``response.usage`` which is
-            # typically empty for the image_generation tool path.
-            if captured is not None:
-                tool_usage_payload = base
-                usage = _extract_image_usage(tool_usage_payload)
-                if usage is not None:
-                    _stash_image_usage_tokens(captured, usage)
             # Don't break — keep draining so the upstream stream_responses
             # generator finalizes (which writes the request log) before we
             # return control to the caller. Once we have ``final_response``
@@ -748,13 +718,6 @@ async def collect_responses_stream_for_images(
             break
 
         if event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
-            # Once a successful ``response.completed`` is captured, ignore
-            # any trailing transport-level failure events: they cannot
-            # invalidate an already-received image result. Without this
-            # guard a late ``response.failed`` could turn a successful
-            # 200 envelope into a spurious 502.
-            if final_response is not None:
-                continue
             response_value = payload.get("response")
             error_value: JsonValue | None = None
             if is_json_mapping(response_value):
@@ -778,11 +741,6 @@ async def collect_responses_stream_for_images(
             break
 
         if event_type == _UPSTREAM_ERROR_EVENT:
-            # Same rationale as the ``response.failed`` branch above:
-            # ignore late error events once a complete response has
-            # already been captured.
-            if final_response is not None:
-                continue
             error_value = payload.get("error")
             if is_json_mapping(error_value):
                 code = error_value.get("code")
@@ -851,6 +809,7 @@ def make_not_found_error(message: str) -> OpenAIErrorEnvelope:
 
 
 __all__ = [
+    "capture_image_metadata",
     "collect_responses_stream_for_images",
     "decode_data_url",
     "image_data_url",

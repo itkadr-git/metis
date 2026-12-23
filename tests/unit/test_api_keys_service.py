@@ -121,6 +121,9 @@ class _FakeApiKeysRepository(ApiKeysRepositoryProtocol):
             row.source_assignments = self._source_assignments.get(key_id, [])
         return row
 
+    async def get_for_source_update(self, key_id: str, *, reactivate: bool) -> ApiKey | None:
+        return await self.get_by_id(key_id)
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None:
         return await self.get_by_id(key_id)
 

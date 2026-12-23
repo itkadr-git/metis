@@ -33,6 +33,9 @@ class RequestLogEntry(DashboardModel):
     source: str | None = None
     model_source_id: str | None = None
     model_source_kind: str | None = None
+    provider_account_ref: str | None = None
+    route_reason: str | None = None
+    usage_origin: str | None = None
     useragent: str | None = None
     useragent_group: str | None = None
     client_ip: str | None = None
@@ -49,6 +52,7 @@ class RequestLogEntry(DashboardModel):
     status: str
     error_code: str | None = None
     error_message: str | None = None
+    image_outcome_unknown: bool = Field(default=False, exclude_if=lambda value: not value)
     failure_phase: str | None = None
     failure_detail: str | None = None
     failure_exception_type: str | None = None
@@ -61,6 +65,7 @@ class RequestLogEntry(DashboardModel):
     output_tokens_raw: int | None = None
     reasoning_tokens: int | None = None
     cached_input_tokens: int | None = None
+    cache_reported: bool | None = None
     reasoning_effort: str | None = None
     cost_usd: float | None = None
     cost_breakdown: RequestLogCostBreakdown = Field(default_factory=RequestLogCostBreakdown)

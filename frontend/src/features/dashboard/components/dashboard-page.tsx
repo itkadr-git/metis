@@ -33,6 +33,7 @@ import { OverviewTimeframeSelect } from "@/features/dashboard/components/filters
 import { RequestFilters } from "@/features/dashboard/components/filters/request-filters";
 import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
 import { RequestActivityHeatmap } from "@/features/dashboard/components/request-activity-heatmap";
+import { PoolSummary } from "@/features/dashboard/components/pool-summary";
 import { StatsGrid } from "@/features/dashboard/components/stats-grid";
 import { UsageDonuts } from "@/features/dashboard/components/usage-donuts";
 import { WeeklyCreditsPaceCard } from "@/features/dashboard/components/weekly-credits-pace-card";
@@ -476,7 +477,7 @@ export function DashboardPage() {
     null;
 
   return (
-    <div className={fullscreenAccounts ? "flex min-h-0 flex-1 flex-col gap-4" : "animate-fade-in-up space-y-8"}>
+    <div className={fullscreenAccounts ? "flex min-h-0 flex-1 flex-col gap-4" : "animate-fade-in-up space-y-5"}>
       {/* Page header */}
       <div className={cn("flex-wrap items-start justify-between gap-3", fullscreenAccounts && view ? "hidden" : "flex shrink-0")}>
         <div>
@@ -528,7 +529,7 @@ export function DashboardPage() {
       ) : !view ? (
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <div role="alert">
-            <AlertMessage variant="error">{displayedDashboardLoadError ?? "Request failed"}</AlertMessage>
+            <AlertMessage variant="error">{displayedDashboardLoadError ?? t("common.errors.unknown")}</AlertMessage>
           </div>
           <Button
             type="button"
@@ -540,7 +541,7 @@ export function DashboardPage() {
               const retryTimeframe = dashboardTimeframe;
               setRetainedDashboardLoadError({
                 timeframe: retryTimeframe,
-                message: displayedDashboardLoadError ?? "Request failed",
+                message: displayedDashboardLoadError ?? t("common.errors.unknown"),
               });
               setOverviewRetryTimeframe(retryTimeframe);
               void dashboardQuery.refetch().finally(() => {
@@ -557,6 +558,7 @@ export function DashboardPage() {
         <>
           {!fullscreenAccounts ? (
             <>
+              {overview?.summary.pool ? <PoolSummary pool={overview.summary.pool} /> : null}
               <StatsGrid stats={view.stats} />
 
               {view.weeklyCreditPace || dashboardDisplayMode === "requestHeatmap" ? (

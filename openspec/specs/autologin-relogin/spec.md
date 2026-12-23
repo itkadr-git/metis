@@ -1,0 +1,177 @@
+## Purpose
+
+Define bounded automatic reauthentication planning and queue draining for internal browser sign-in.
+
+## Requirements
+
+### Requirement: Identity-to-record mapping
+
+The scheduler core SHALL map each `reauth_required` Metis account to at most one internal autologin record per tick, preferring the onboarding marker account ID and otherwise a unique case-insensitive registry-email match among records without a marker. Unmatched and ambiguous accounts SHALL be skipped with counted reasons, and accounts without `reauth_required` status SHALL never be considered for enqueueing.
+
+#### Scenario: Onboarding marker binds the record
+
+- **WHEN** a reauth-required account's ID equals an autologin record's onboarding marker account ID
+- **THEN** that record is the only mapping candidate for the account
+
+#### Scenario: Email fallback for unowned records
+
+- **WHEN** no record carries a marker for the account and exactly one unowned record holds the same email case-insensitively
+- **THEN** that record is mapped
+
+#### Scenario: Missing identity
+
+- **WHEN** a reauth-required account has no matching autologin record
+- **THEN** the tick enqueues nothing for it and counts it as unmapped
+
+#### Scenario: Ambiguous identity
+
+- **WHEN** several records carry the same marker account ID or several unowned records share the account email
+- **THEN** the tick enqueues nothing for the account and counts the match as ambiguous
+
+#### Scenario: Non-reauth accounts are ignored
+
+- **WHEN** a listed account is active, rate limited, quota exceeded, paused, or deactivated
+- **THEN** the tick does not enqueue any record for it
+
+### Requirement: Enqueue-only eligibility with claim-gate respect
+
+The scheduler core SHALL write only to the existing durable autologin queue and SHALL NOT claim attempts, heartbeat, finish attempts, or start a browser. Within one tick it SHALL enqueue a mapped record only when the record has complete sign-in credentials, no halt flag, a failure count below the claim failure budget, no active attempt, no cooldown remaining from its last attempt, and no existing queue entry; duplicate suppression SHALL keep one queue entry per record.
+
+#### Scenario: Eligible record joins the queue
+
+- **WHEN** a reauth-required account maps to a record with complete credentials and no gate blocking it
+- **THEN** the record is appended to the existing autologin queue
+
+#### Scenario: Cooldown defers re-enqueue
+
+- **WHEN** the mapped record's last attempt is within the claim retry gap
+- **THEN** the tick does not enqueue it and counts it as cooling down
+
+#### Scenario: Duplicate suppression
+
+- **WHEN** the mapped record already has a queue entry or an active attempt
+- **THEN** the tick does not enqueue it again and counts the skip
+
+#### Scenario: Scheduler never drives attempts
+
+- **WHEN** any tick runs against the autologin store
+- **THEN** no attempt claim, heartbeat, or finish call is made and no browser process is started
+
+### Requirement: Bounded per-tick work
+
+Each tick SHALL examine at most a fixed number of Metis accounts and SHALL write at most a fixed number of queue entries. Truncation SHALL be reported in the tick result, and work beyond a budget SHALL remain available to later ticks. A truncated scan SHALL advance a deterministic cursor so that successive ticks examine the remaining accounts instead of repeatedly selecting the same prefix. The cursor MAY reset on scheduler restart.
+
+#### Scenario: Scan budget truncates deterministically
+
+- **WHEN** the listed accounts exceed the scan budget
+- **THEN** the tick examines the first accounts in a deterministic order, reports the truncation, and counts the accounts it did not examine
+
+#### Scenario: Later tick reaches the deferred account
+
+- **GIVEN** an eligible reauthentication account is beyond the first bounded scan prefix
+- **WHEN** a later scheduler tick runs with the same account ordering
+- **THEN** the scan cursor reaches that account and its mapped record remains eligible for enqueueing
+
+#### Scenario: Enqueue budget bounds queue writes
+
+- **WHEN** more eligible records remain than the enqueue budget
+- **THEN** the tick writes only that many entries and counts the rest as deferred
+
+### Requirement: No secret disclosure
+
+The tick result and scheduler logs SHALL contain only autologin record numbers, counts, and skip reasons; they SHALL NOT contain emails, passwords, TOTP secrets, refresh tokens, or any credential material.
+
+#### Scenario: Report without secrets
+
+- **WHEN** a tick maps accounts holding stored credentials
+- **THEN** the tick result and every log line contain no credential or email values
+
+### Requirement: Queue-draining attempt launcher
+
+The supervisor SHALL claim at most one queued record per drain through `LocalAutologinStore.claim_attempt` with `manual=False`. Each drain SHALL inspect at most 25 candidates in queue order. A truncated all-blocked scan SHALL resume with the first deferred candidate on the next eligible drain. Only a successful claim removes an item. The supervisor MUST preserve the single-attempt, cooldown, halt and failure gates.
+
+#### Scenario: Oldest queued record is claimed first
+
+- **WHEN** the queue holds more than one eligible record
+- **THEN** the drain claims the oldest queued record and leaves the rest queued in order
+
+#### Scenario: Gate-bounced entries stay queued
+
+- **WHEN** the first queued entries are bounced by a claim gate (halt, exhausted failure budget, or incomplete credentials) while a later entry passes
+- **THEN** the drain keeps the bounced entries queued in order, starts the passing record's worker, and reports the bounced record numbers
+
+#### Scenario: Drain is suppressed while an attempt is active
+
+- **WHEN** any sign-in attempt is currently active
+- **THEN** the drain claims nothing, starts nothing, and leaves the queue unchanged until the active attempt ends
+
+#### Scenario: Bounded candidate scan
+
+- **WHEN** more queue entries than the fixed per-drain candidate budget are bounced
+- **THEN** the drain examines only that fixed number of entries and leaves the rest untouched for the next drain
+
+#### Scenario: Drained attempts use the automatic claim gates
+
+- **WHEN** the drain claims a record whose halt flag or failure budget would stop an automatic attempt
+- **THEN** the record is bounced exactly as a manual=False claim requires and no worker is started for it
+
+#### Scenario: The first page is blocked
+
+- **GIVEN** 25 blocked entries followed by an eligible entry
+- **WHEN** two eligible drains run
+- **THEN** the second reaches the deferred entry even after removal of an earlier blocked record
+- **AND** the durable order of blocked records is preserved
+
+#### Scenario: Timing gates and cancellation
+
+- **WHEN** automatic claims are attempted before and at the 90-second global interval or 30-minute per-record interval
+- **THEN** the earlier claim is denied and the boundary claim is eligible if all other gates pass
+- **AND** a global wait never changes the next eligible record
+
+#### Scenario: A pending worker is cancelled before startup
+
+- **WHEN** the owner cancels an attempt before the worker coroutine first runs
+- **THEN** its lease is released, the cancellation consumes no failure and a late outcome cannot settle a replacement
+
+#### Scenario: An unreadable credential file belongs to one record
+
+- **WHEN** a single record's stored credentials cannot be decrypted
+- **THEN** the scheduler and drain skip that record without disclosing its contents or preventing a healthy record from starting
+
+### Requirement: Single owned relogin loop
+
+While the internal autologin backend is enabled, the application lifespan SHALL run the scheduler tick and the bounded queue drain as one owned loop task with a fixed cadence and SHALL NOT start a second loop for either work item. When no internal browser factory is configured, the lifespan SHALL start no loop at all.
+
+#### Scenario: Internal backend starts one owned loop
+
+- **WHEN** the application starts with the internal autologin backend enabled
+- **THEN** exactly one owned task runs the scheduler tick and the bounded queue drain
+
+#### Scenario: Repeated start calls create no second loop
+
+- **WHEN** the loop start is invoked again while the owned loop task is alive
+- **THEN** no second loop task is created
+
+#### Scenario: Half-configured internal backend starts no loop
+
+- **WHEN** the internal backend is enabled but no internal browser factory is configured
+- **THEN** no relogin loop task is created and queue drains are rejected
+
+### Requirement: Shutdown and backend gating
+
+On shutdown the application SHALL cancel and await the relogin loop, the SMS autopilot loop, and every attempt worker, and SHALL reject new starts afterward. When the internal backend is not enabled, the lifespan SHALL NOT create the relogin loop or modify the autologin queue, and the manual start path SHALL keep claiming with `manual=True`.
+
+#### Scenario: Shutdown cancels and awaits owned tasks
+
+- **WHEN** the application shuts down
+- **THEN** the relogin loop, the SMS autopilot loop, and every attempt worker are cancelled and awaited, and new starts are rejected
+
+#### Scenario: Other backends stay dormant
+
+- **WHEN** the application starts with any other autologin backend
+- **THEN** no relogin loop task is created and the autologin queue is modified only by explicit operator actions
+
+#### Scenario: Manual start behavior is unchanged
+
+- **WHEN** an operator starts a sign-in attempt for a record
+- **THEN** the claim uses `manual=True` (resetting the failure budget and halt flag) and the SMS autopilot keeps its single-owner loop

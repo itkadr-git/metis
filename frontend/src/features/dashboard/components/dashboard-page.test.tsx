@@ -335,6 +335,21 @@ describe("DashboardPage", () => {
     expect(useConversationsMock).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: view === "conversations" }));
   });
 
+  it("puts pool availability and subscription alerts before traffic metrics", () => {
+    window.history.pushState({}, "", "/dashboard");
+    const overview = mockReadyDashboard();
+    overview.summary.pool = {
+      totalAccounts: 6, activeAccounts: 4, routableAccounts: 4, reauthRequiredAccounts: 1,
+      expiredSubscriptionAccounts: 1, capacityCreditsPrimary: 900, capacityCreditsSecondary: 30_240,
+      capacityCreditsMonthly: 0,
+    };
+    renderWithProviders(<DashboardPage />);
+    const pool = screen.getByRole("region", { name: "Pool status" });
+    expect(pool).toHaveTextContent("Reauthentication required");
+    expect(pool).toHaveTextContent("Subscription expired");
+    expect(pool.compareDocumentPosition(screen.getByTestId("stats-grid")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("keeps the page-wide skeleton while overview data is unavailable", () => {
     mockReadyDashboard();
     useDashboardMock.mockReturnValue({

@@ -409,6 +409,7 @@ class V1ImageResponse(BaseModel):
 
     created: int
     data: list[V1ImageData]
+    output_format: str | None = None
     usage: V1ImageUsage | None = None
 
 

@@ -19393,7 +19393,9 @@ async def test_stream_with_retry_uses_remaining_attempts_after_repeated_account_
     monkeypatch.setattr(service, "_stream_once", fake_stream_once)
     monkeypatch.setattr(service, "_handle_stream_error", AsyncMock())
 
-    payload = ResponsesRequest.model_validate({"model": "gpt-5.6-sol", "instructions": "hi", "input": [], "stream": True})
+    payload = ResponsesRequest.model_validate(
+        {"model": "gpt-5.6-sol", "instructions": "hi", "input": [], "stream": True}
+    )
     chunks = [
         chunk
         async for chunk in service._stream_with_retry(
@@ -66050,7 +66052,9 @@ def test_websocket_response_create_elides_hosted_screenshot_and_preserves_user_i
     }
     items = [call, output, user] if historical else [user, call, output]
 
-    prepared, size = proxy_module._prepare_websocket_response_create_payload({"model": "gpt-5.6-sol", "input": items})
+    prepared, size = proxy_module._prepare_websocket_response_create_payload(
+        cast(dict[str, Any], {"model": "gpt-5.6-sol", "input": items})
+    )
 
     prepared_items = prepared["input"]
     assert isinstance(prepared_items, list)

@@ -409,7 +409,7 @@ def _unprivileged_netns_available() -> bool:
     if shutil.which("unshare") is None or shutil.which("ip") is None:
         return False
     probe = subprocess.run(
-        ["unshare", "--map-root-user", "--net", "true"],
+        ["unshare", "--map-root-user", "--net", "--", sys.executable, "-c", "pass"],
         capture_output=True,
         check=False,
         stdin=subprocess.DEVNULL,

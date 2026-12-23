@@ -101,10 +101,20 @@ interaction away.
   do not fire network requests when an operator merely opens `/settings`; the
   requests fire on the first expand. This trims first-paint work for the
   common path and must not be flagged as a data-loading regression.
-- **Arrays stay in `app-header.tsx`.** `CORE_NAV_ITEMS` and
-  `ADVANCED_NAV_ITEMS` are flat `as const` arrays in the header component (no
-  separate nav-items module); the CI simplicity budget manifest
-  (`.github/simplicity-budgets.toml`, `[core_nav]`) points at this file.
+- **One route list.** `layout/nav-items.ts` defines `CORE_NAV_ITEMS` and
+  `ADVANCED_NAV_ITEMS` for desktop, mobile, the route guard and the core-nav
+  simplicity budget. A session without `accounts:read` does not subscribe to
+  account list updates for a badge.
+- **Layout belongs to the browser.** `metis-navigation` stores `sidebar`,
+  `rail` or `top`. Unknown values and unavailable storage start with the
+  sidebar. The drawer below 64rem is temporary. Changing modes leaves the
+  routed page mounted; the skip link focuses its main landmark directly so
+  settings deep links keep their fragment.
+- **Russian operators.** `ru` and regional Russian preferences use the same
+  `codex-lb-language` setting as other locales. Displayed durations use the
+  translated unit; API timeframe values remain `1d`, `7d`, `30d`. The Russian
+  catalog tests compare all English keys, numbered slots and interpolation
+  variables, including `one`, `few`, `many` and `other` forms.
 - **No new routes.** `/automations` deep links stay as-is. The legacy
   `/firewall` compatibility route redirects to `/settings?advanced=1#firewall`
   so Advanced expands and the firewall section is in view; plain `/settings`
@@ -150,3 +160,9 @@ The product-boundary regression renders the real `/dashboard` App route with the
 ## Import multiple auth files
 
 Sequential imports reuse the existing single-file request and refresh hook. A batch of A, B, C that fails on B retains B and C for retry and never resubmits A. Selection and submission are disabled while a request is in flight. The API and OAuth flows remain unchanged.
+
+## Source assignment review
+
+The key editor uses [conditional assignments](../api-keys/spec.md) when changing sources. Selecting the first source on an unrestricted key narrows access to the selected set. Removing the last one and explicitly accepting the change lifts the restriction for sources that allow implicit access. A managed Grok source requires explicit assignment. When the saved policy has changed since the draft was opened, review the latest assignments before deciding again.
+
+The edit form uses one scrolling body for both columns. On compact screens the columns stack; independent height limits would add up to more than the viewport. The header and action bar stay outside the scroll region, including when a policy conflict replaces the editable fields.

@@ -6,6 +6,10 @@ This capability implements OpenAI-compatible behavior for `POST /v1/responses`, 
 
 See `openspec/specs/responses-api-compat/spec.md` for normative requirements.
 
+## Inline GIF input
+
+[Codex inline GIF conversion](../codex-inline-gif/context.md) runs before admission. The bridge applies its existing PNG rules to the resulting first frame; the byte-preservation contract for directly supplied JPEG, PNG and WebP files still applies.
+
 ## Idle Codex upstream loss
 
 After a completed response, an idle physical upstream can lose the context
@@ -425,6 +429,25 @@ advisory, then forwards the original security denial. For example, an ordinary
 account rejects a security task and the only authorized account returns 401
 both before and after refresh: the client gets the advisory and original
 denial, not the replacement's internal selection failure.
+
+## First-event account entitlement failures
+
+[Model replay limits](spec.md#requirement-first-event-account-entitlement-failures-follow-model-replay-limits)
+cover both collected `/v1/responses` requests and native HTTP streams. An HTTP
+200 can open a stream whose very first event rejects the selected model. For
+example, an account's catalog still lists `gpt-6.3-astra`, but its first event
+is `error` with `invalid_request_error` and the exact unsupported-model
+sentence. When another permitted account advertises that same model, a fresh
+request can move there. A local ID synthesized by the SDK adapter is not
+proof that the provider accepted the turn.
+
+A loose text match would also replay unrelated input mistakes. Comparing the
+full sentence to the requested slug keeps those errors on the original turn.
+A real response ID, prior output or an owner-bound continuation makes replay
+unsafe. If a replacement needs an authorization refresh, that refresh belongs
+to the same attempt; its failure is useful to the client and the first model
+error is now stale. Usage belongs to the logical request, so a failed move
+releases the reservation and a successful one settles only the final usage.
 
 ## Known Client Integrations (Reference)
 

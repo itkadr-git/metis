@@ -9,6 +9,25 @@ import App from "@/App";
 import { renderWithProviders } from "@/test/utils";
 
 describe("accounts flow integration", () => {
+  it("redirects the legacy autologin URL to the Accounts console", async () => {
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "cdkfast",
+        onlinesimKeySet: false,
+        onlinesimCountry: "27",
+        links: { free: 0, used: 0, in_use: 0 },
+      })),
+    );
+    window.history.pushState({}, "", "/autologin");
+    renderWithProviders(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Accounts" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Automatic sign-in" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/accounts");
+    expect(new URLSearchParams(window.location.search).get("autologin")).toBe("1");
+  });
+
   it("saves subscription metadata and reloads the matching seller link", async () => {
     const accounts = createDefaultAccounts();
     server.use(

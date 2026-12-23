@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from typing import Final
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     ReasoningLevel,
     UpstreamModel,
@@ -12,6 +14,13 @@ from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
+
+# Public exact id prefix of a ``grok_subscription`` source model: model rows
+# store ``grok/<slug>`` as the client-visible id, and the upstream Grok model
+# id it maps to lives under ``upstream_model`` in ``raw_metadata_json``
+# (mandatory, enforced by the model-source create/update validation).
+GROK_MODEL_ID_PREFIX: Final[str] = "grok/"
+GROK_UPSTREAM_MODEL_METADATA_KEY: Final[str] = "upstream_model"
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
 # validation normalizes it, but accept both here so operator opt-in covers
@@ -27,14 +36,14 @@ def source_models_to_upstream_models(sources: list[ModelSource]) -> list[Upstrea
         if source.kind != MODEL_SOURCE_KIND_OPENAI_COMPATIBLE:
             continue
         for source_model in source.models:
-            if not source_model.is_enabled:
+            if not source_model.is_enabled or source_model.model.startswith(GROK_MODEL_ID_PREFIX):
                 continue
             models.append(_to_upstream_model(source, source_model))
     return models
 
 
 def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> UpstreamModel:
-    raw = _raw_metadata(source_model)
+    raw = {} if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION else _raw_metadata(source_model)
     # Operator-side request override config is applied server-side at forwarding
     # time (see source_model_request_overrides); it must never reach the
     # client-visible catalog payloads built from UpstreamModel.raw.
@@ -262,31 +271,37 @@ def source_model_cost_usd(
     *,
     input_tokens: int,
     output_tokens: int,
-    cached_input_tokens: int = 0,
+    cached_input_tokens: int | None = 0,
+    require_complete_rates: bool = False,
 ) -> float | None:
-    """Price usage against the source's per-model rates.
+    """Price usage at the source's rates, inheriting the input rate for cache reads.
 
-    Returns ``None`` when the source has no catalog entry for the model or
-    the entry declares no pricing, so callers can fall back to their default
-    cost handling. Mirrors the subscription pricing semantics: cached input
-    tokens are billed at the cached rate and subtracted from billable input.
+    Settlement permits partial rates. A complete valuation must cover each
+    consumed category and cannot assume a cache split when rates differ.
     """
-    entry = next(
-        (candidate for candidate in source.models if candidate.model == model and candidate.is_enabled),
-        None,
-    )
+    entry = _enabled_source_model(source, model)
     if entry is None:
         return None
-    if entry.input_per_1m is None and entry.cached_input_per_1m is None and entry.output_per_1m is None:
-        return None
-    input_rate = entry.input_per_1m or 0.0
+    input_rate = entry.input_per_1m
     cached_rate = entry.cached_input_per_1m if entry.cached_input_per_1m is not None else input_rate
-    output_rate = entry.output_per_1m or 0.0
+    output_rate = entry.output_per_1m
+    if input_rate is None and cached_rate is None and output_rate is None:
+        return None
+    if cached_input_tokens is None:
+        if input_tokens > 0 and cached_rate != input_rate:
+            return None
+        cached_input_tokens = 0
     billable_input = max(0, input_tokens - cached_input_tokens)
+    if require_complete_rates and (
+        (billable_input > 0 and input_rate is None)
+        or (cached_input_tokens > 0 and cached_rate is None)
+        or (output_tokens > 0 and output_rate is None)
+    ):
+        return None
     return (
-        (billable_input / 1_000_000) * input_rate
-        + (cached_input_tokens / 1_000_000) * cached_rate
-        + (output_tokens / 1_000_000) * output_rate
+        (billable_input / 1_000_000) * (input_rate or 0.0)
+        + (cached_input_tokens / 1_000_000) * (cached_rate or 0.0)
+        + (output_tokens / 1_000_000) * (output_rate or 0.0)
     )
 
 
@@ -319,3 +334,36 @@ def source_model_supports_vision(source: ModelSource, model: str) -> bool:
 
     entry = _enabled_source_model(source, model)
     return entry is not None and bool(entry.supports_vision)
+
+
+def grok_mapping_id(entry: ModelSourceModel) -> str | None:
+    try:
+        value = _raw_metadata(entry).get(GROK_UPSTREAM_MODEL_METADATA_KEY)
+    except ValueError:
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def grok_source_models_to_upstream_models(sources: list[ModelSource], *, confirmed: set[str]) -> list[UpstreamModel]:
+    """Project public names only when the corresponding upstream ID is confirmed."""
+    return [
+        _to_upstream_model(source, entry)
+        for source in sources
+        if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION and source.is_enabled and source.supports_responses
+        for entry in source.models
+        if entry.is_enabled
+        and entry.supports_streaming
+        and entry.model.startswith(GROK_MODEL_ID_PREFIX)
+        and grok_mapping_id(entry) in confirmed
+    ]
+
+
+def grok_source_upstream_model_id(source: ModelSource, model: str) -> str | None:
+    """The upstream Grok model id a public ``grok/<slug>`` source model maps to.
+
+    Reads ``upstream_model`` from the enabled model row's raw metadata. The
+    create/update validation makes the key mandatory, but a row without a
+    usable string value maps to ``None`` so callers fail closed.
+    """
+    entry = _enabled_source_model(source, model)
+    return grok_mapping_id(entry) if entry is not None else None

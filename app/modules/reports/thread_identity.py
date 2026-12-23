@@ -34,13 +34,12 @@ from datetime import datetime
 from sqlalchemy import Select, Subquery, and_, case, distinct, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.usage.logs import SUCCESS_STATUS
 from app.db.models import RequestLog
 from app.modules.accounts.usage_time_rollup import (
     _requested_at_epoch_bucket_expr,
     normalized_thread_key_expr,
 )
-from app.modules.reports.filters import _normal_traffic_clause
+from app.modules.reports.filters import _measured_cache_clause, _normal_traffic_clause
 
 # Raw per-request scans cost roughly 100k rows per production day; seven days
 # is the same ceiling the speed medians already use (MAX_SPEED_REPORT_DAYS).
@@ -94,12 +93,9 @@ def _scoped(session: AsyncSession, start_at: datetime, end_at: datetime) -> Subq
             keyed.label("keyed"),
             thread_key.label("thread_key"),
             RequestLog.account_id.label("account_id"),
-            RequestLog.status.label("status"),
-            # Left nullable on purpose: an unknown prefix size cannot prove a
-            # turn continued, and NULL > 5000 correctly drops the row from the
-            # cache sample.
+            # Preserve the input size for turn detection even when cache usage is unknown.
             RequestLog.input_tokens.label("input_tokens"),
-            func.coalesce(RequestLog.cached_input_tokens, 0).label("cached_input_tokens"),
+            case((_measured_cache_clause(), RequestLog.cached_input_tokens)).label("cached_input_tokens"),
             RequestLog.requested_at.label("requested_at"),
             # Whole-second epochs are enough for a ten-minute turn gap, and the
             # shared bucket helper keeps the dialect split in one place.
@@ -123,7 +119,6 @@ def _turns(scoped: Subquery) -> Subquery:
         scoped.c.keyed,
         scoped.c.thread_key,
         scoped.c.account_id,
-        scoped.c.status,
         scoped.c.input_tokens,
         scoped.c.cached_input_tokens,
         scoped.c.requested_epoch,
@@ -168,7 +163,7 @@ def per_request_stmt(scoped: Subquery) -> Select:
         # the only thing separating two threads and it stays mandatory.
         or_(turns.c.keyed == 1, prefix_continues),
     )
-    is_cache_sample = and_(turns.c.status == SUCCESS_STATUS, turns.c.input_tokens > CACHE_MIN_INPUT_TOKENS)
+    is_cache_sample = and_(turns.c.cached_input_tokens.is_not(None), turns.c.input_tokens > CACHE_MIN_INPUT_TOKENS)
     return select(
         turns.c.keyed,
         func.count().label("requests"),

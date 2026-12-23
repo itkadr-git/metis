@@ -2,7 +2,7 @@ import type { Permission } from "@/features/auth/schemas";
 
 export type NavItem = { to: string; labelKey: string; requires: Permission };
 
-// Single source of truth for the header navigation. `requires` mirrors the
+// Shared by the sidebar, top menu and mobile drawer. `requires` mirrors the
 // permission the backend route matrix demands for the page's reads; items the
 // session cannot use are filtered at render and their routes are guarded.
 // Budgeted by .github/simplicity-budgets.toml: add metadata here, never items.

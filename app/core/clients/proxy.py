@@ -118,6 +118,7 @@ from app.core.types import JsonObject, JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.core.usage.live_hub import publish_live_usage
 from app.core.usage.live_snapshots import EVENT_MARKER, parse_rate_limit_event_text, parse_rate_limit_headers
+from app.core.utils.image_privacy import image_safe_error, image_safe_error_event, image_safe_trace
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.proxy_env import resolve_http_proxy_from_env
 from app.core.utils.request_id import get_request_id
@@ -842,7 +843,7 @@ class _CodexSSEResponse:
         self._response = response
         self.status = _codex_response_status(response)
         self.headers = _codex_response_headers(response)
-        self.content = _CodexSSEContent(response)
+        self.content: SSEContentProtocol = _CodexSSEContent(response)
 
     async def json(self, *, content_type: str | None = None) -> JsonValue:
         return cast(JsonValue, await _codex_response_json(self._response, content_type=content_type))
@@ -1611,7 +1612,7 @@ def _maybe_log_upstream_request_payload(
         get_request_id(),
         kind,
         _summarize_upstream_target(url),
-        payload_json,
+        image_safe_trace(payload_json),
     )
 
 
@@ -2268,7 +2269,7 @@ def _error_event_from_response_body(
         fallback_message += f" {resp.reason}"
     if data is None:
         message = (text or "").strip() or fallback_message
-        return response_failed_event("upstream_error", message, response_id=get_request_id())
+        return response_failed_event("upstream_error", image_safe_error(message), response_id=get_request_id())
 
     if is_json_mapping(data):
         payload_data = cast(dict[str, JsonValue], data)
@@ -2277,7 +2278,7 @@ def _error_event_from_response_body(
             payload = error.model_dump(exclude_none=True)
             event = response_failed_event(
                 _normalize_error_code(payload.get("code"), payload.get("type")),
-                payload.get("message", fallback_message),
+                image_safe_error(payload.get("message", fallback_message)),
                 error_type=payload.get("type") or "server_error",
                 response_id=get_request_id(),
                 error_param=payload.get("param"),
@@ -2286,7 +2287,7 @@ def _error_event_from_response_body(
             return event
         message = _extract_upstream_message(payload_data)
         if message:
-            return response_failed_event("upstream_error", message, response_id=get_request_id())
+            return response_failed_event("upstream_error", image_safe_error(message), response_id=get_request_id())
     return response_failed_event("upstream_error", fallback_message, response_id=get_request_id())
 
 
@@ -2306,7 +2307,7 @@ def _error_payload_from_response_body(
         fallback_message += f" {resp.reason}"
     if data is None:
         message = (text or "").strip() or fallback_message
-        return openai_error("upstream_error", message)
+        return openai_error("upstream_error", image_safe_error(message))
 
     if is_json_mapping(data):
         payload_data = cast(dict[str, JsonValue], data)
@@ -2315,7 +2316,7 @@ def _error_payload_from_response_body(
             return {"error": _openai_error_detail(error)}
         message = _extract_upstream_message(payload_data)
         if message:
-            return openai_error("upstream_error", message)
+            return openai_error("upstream_error", image_safe_error(message))
     return openai_error("upstream_error", fallback_message)
 
 
@@ -2344,7 +2345,7 @@ async def _error_payload_from_response(
 def _openai_error_detail(error: OpenAIError) -> OpenAIErrorDetail:
     detail: OpenAIErrorDetail = {}
     if error.message is not None:
-        detail["message"] = error.message
+        detail["message"] = image_safe_error(error.message)
     if error.type is not None:
         detail["type"] = error.type
     if error.code is not None:
@@ -4141,6 +4142,7 @@ async def stream_responses(
     max_stream_bytes: int | None = None,
 ) -> AsyncGenerator[str, None]:
     effective_allow_direct_egress = allow_direct_egress or (route is None and session is not None)
+    image_request = _payload_uses_image_generation_tool({"tools": payload.tools})
     # aclosing() at every hop lets a consumer's aclose() reach the upstream
     # response teardown synchronously instead of via the asyncgen finalizer.
     async with (
@@ -4179,7 +4181,7 @@ async def stream_responses(
                     account_id=codex_lb_account_id,
                     chatgpt_account_id=account_id,
                 )
-            yield event_block
+            yield image_safe_error_event(event_block) if image_request else event_block
 
 
 async def _stream_responses_with_session(
@@ -4410,6 +4412,8 @@ async def _stream_responses_with_session(
                     request_kwargs["native_sse"] = NativeSseOptions(
                         effective_idle_timeout, max_sse_event_bytes, interpret_responses=True
                     )
+                if codex_lb_account_id or account_id:
+                    request_kwargs["client_scope"] = codex_lb_account_id or account_id
                 request_with_metadata = getattr(active_codex_client, "request_with_route_metadata", None)
                 if callable(request_with_metadata):
                     try:
@@ -4568,6 +4572,7 @@ async def _stream_responses_with_session(
                             connect_timeout_seconds=current_timeout.sock_connect,
                             response_head_timeout_seconds=current_timeout.sock_read,
                             proxy_url=resolve_http_proxy_from_env(url),
+                            client_scope=codex_lb_account_id or account_id,
                             sse=(
                                 NativeSseOptions(effective_idle_timeout, max_sse_event_bytes, interpret_responses=True)
                                 if not non_streaming_http
@@ -4942,7 +4947,7 @@ async def _stream_responses_with_session(
         )
         response_error_message = cast(str, error_message)
         failure_phase = exc.failure_phase or "upstream"
-        failure_detail = "transport_error"
+        failure_detail = exc.failure_detail or "transport_error"
         failure_exception_type = type(exc).__name__
         retryable_same_contract = exc.retryable_same_contract and not exc.is_tls_verification_failure
         if routed_error_code == PROCESS_NETWORK_UNAVAILABLE_CODE and retryable_same_contract:
@@ -4976,7 +4981,7 @@ async def _stream_responses_with_session(
         error_code = native_error_code
         error_message = native_error_message
         failure_phase = exc.failure_phase
-        failure_detail = "native_transport_error"
+        failure_detail = exc.failure_detail or "native_transport_error"
         failure_exception_type = type(exc).__name__
         if raise_for_status and retryable_same_contract:
             raise ProxyResponseError(
@@ -5501,6 +5506,7 @@ class _CompactCommandTransport:
                             connect_timeout_seconds=effective_connect_timeout,
                             response_head_timeout_seconds=compact_timeout_seconds,
                             proxy_url=resolve_http_proxy_from_env(url),
+                            client_scope=self.account_id,
                             sse=sse_options,
                         )
                     )
@@ -5540,6 +5546,7 @@ class _CompactCommandTransport:
                     "timeout": timeout,
                     "buffer_response": False,
                     "native_sse": sse_options,
+                    "client_scope": self.account_id,
                 }
                 request_with_metadata = getattr(active_codex_client, "request_with_route_metadata", None)
                 if callable(request_with_metadata):
@@ -5918,9 +5925,9 @@ async def _codex_error_payload_from_response(response: Any, *, body: bytes | Non
             return {"error": _openai_error_detail(error)}
         message = _extract_upstream_message(payload_data)
         if message:
-            return openai_error("upstream_error", message)
+            return openai_error("upstream_error", image_safe_error(message))
     message = (text or "").strip() or f"Upstream error: HTTP {status}"
-    return openai_error("upstream_error", message)
+    return openai_error("upstream_error", image_safe_error(message))
 
 
 async def thread_goal_request(
@@ -6136,7 +6143,7 @@ async def thread_goal_request(
 
 
 # 8,294,400 RGBA pixels need about 42 MiB as base64; leave room for PNG and JSON overhead.
-_NATIVE_IMAGE_MAX_BYTES = 64 * 1024 * 1024
+MAX_NATIVE_IMAGE_BYTES = 64 * 1024 * 1024
 
 
 async def _read_native_image_body(response: Any) -> bytes:
@@ -6145,7 +6152,7 @@ async def _read_native_image_body(response: Any) -> bytes:
     body = bytearray()
     try:
         async for chunk in _CodexSSEContent(response).iter_chunked(_IMAGE_INLINE_CHUNK_SIZE):
-            if len(body) + len(chunk) > _NATIVE_IMAGE_MAX_BYTES:
+            if len(body) + len(chunk) > MAX_NATIVE_IMAGE_BYTES:
                 raise ProxyResponseError(
                     error_status,
                     openai_error("upstream_response_too_large", "Native image response exceeds size limit"),

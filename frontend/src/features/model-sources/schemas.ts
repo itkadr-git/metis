@@ -1,5 +1,36 @@
 import { z } from "zod";
 
+// Mirrors app/core/openai/model_registry.py: the only operator-configurable
+// model source kinds. An ``openai_compatible`` source points at an arbitrary
+// upstream endpoint with a source API key; a ``grok_subscription`` source is
+// created against the fixed public endpoint below, without a source API key
+// (Grok credentials live in provider accounts), and lists models as
+// ``grok/<public-id>`` rows whose raw metadata carries ``upstream_model``.
+export const MODEL_SOURCE_KIND_OPENAI_COMPATIBLE = "openai_compatible";
+export const MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription";
+
+export const MODEL_SOURCE_KINDS = [
+  MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+  MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+] as const;
+
+export const ModelSourceKindSchema = z.enum(MODEL_SOURCE_KINDS);
+
+export type ModelSourceKind = z.infer<typeof ModelSourceKindSchema>;
+
+export function isModelSourceKind(value: string): value is ModelSourceKind {
+  return (MODEL_SOURCE_KINDS as readonly string[]).includes(value);
+}
+
+// Fixed public Grok subscription endpoint (the subscription quota lives on
+// the CLI chat-proxy host): operators configure the kind, never the URL.
+export const GROK_SUBSCRIPTION_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
+
+// Public exact id prefix of ``grok_subscription`` source models; the upstream
+// Grok model id a public id maps to travels under this raw metadata key.
+export const GROK_MODEL_ID_PREFIX = "grok/";
+export const GROK_UPSTREAM_MODEL_METADATA_KEY = "upstream_model";
+
 export const ModelSourceModelSchema = z.object({
   id: z.number(),
   sourceId: z.string(),
@@ -23,6 +54,8 @@ export const ModelSourceModelSchema = z.object({
 export const ModelSourceSchema = z.object({
   id: z.string(),
   name: z.string(),
+  // Kept a plain string: the dashboard renders whatever kind the backend
+  // persisted instead of failing to parse the whole list on an unknown kind.
   kind: z.string(),
   baseUrl: z.string(),
   isEnabled: z.boolean(),
@@ -61,6 +94,9 @@ export const ModelSourceModelInputSchema = z.object({
 });
 
 export const ModelSourceCreateRequestSchema = z.object({
+  // Defaults to the existing OpenAI-compatible endpoint source, matching the
+  // backend create contract; ``grok_subscription`` is the only other kind.
+  kind: ModelSourceKindSchema.default(MODEL_SOURCE_KIND_OPENAI_COMPATIBLE),
   name: z.string().min(1).max(128),
   baseUrl: z.string().min(1).max(2048),
   apiKey: z.string().min(1).nullable().optional(),
@@ -76,6 +112,9 @@ export const ModelSourceCreateRequestSchema = z.object({
 });
 
 export const ModelSourceUpdateRequestSchema = z.object({
+  // ``kind`` is immutable server-side (same value is accepted, anything else
+  // rejected); the dashboard never sends it on update.
+  kind: ModelSourceKindSchema.optional(),
   name: z.string().min(1).max(128).optional(),
   baseUrl: z.string().min(1).max(2048).optional(),
   apiKey: z.string().min(1).nullable().optional(),

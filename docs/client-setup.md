@@ -10,7 +10,46 @@ Images use a separate compatibility route: `gpt-image-*` models may be absent
 from that catalog even when `POST /v1/images/generations` and
 `POST /v1/images/edits` are available. Do not use catalog absence alone to
 diagnose missing image support. See the
-[Images API example and troubleshooting notes](https://github.com/Soju06/codex-lb/blob/main/openspec/specs/images-api-compat/context.md#model-discovery-and-direct-api-example).
+[Images API example and troubleshooting notes](../openspec/specs/images-api-compat/context.md#model-discovery-and-direct-api-example).
+
+For a regional edit, send a still PNG `mask` alongside the first `image` file in
+`POST /v1/images/edits`. The mask must match the first image's dimensions and
+contain a fully transparent area (alpha zero) to edit. Opaque areas mark what to
+keep. Additional images are references. On `/backend-api/codex/images/edits`,
+send the mask separately as `"mask": {"image_url": "data:image/png;base64,..."}`.
+A malformed mask returns HTTP 400 before quota reservation. See the
+[masked edit contract](../openspec/specs/images-api-compat/context.md#masked-edits).
+
+For a JSON generation or edit, use the response's top-level `output_format`
+(`png`, `webp` or `jpeg`) when saving `data[0].b64_json`. Metis detects the
+format from the file. If the returned file is unreadable, a 502 response with
+`x-should-retry: false` tells compatible clients to stop automatic retries.
+Check usage before sending another request. See the
+[JSON result contract](../openspec/specs/images-api-compat/context.md#json-image-results).
+
+Save the image locally when the response arrives. Images are delivered inline;
+a request or image ID is for diagnostics. Reopen the saved file to view it again.
+Submitting a new POST starts a new operation. The optional operator archive can
+contain image data and requires separate dashboard permissions. See
+[private image delivery](../openspec/specs/images-api-compat/context.md#private-image-delivery).
+
+For streaming generation or edits, send `stream=true` and `partial_images=1`
+to request a preview. Use `image_generation.partial_image` or
+`image_edit.partial_image` for display only. Save `b64_json` from the
+corresponding `.completed` event, using the returned `output_format`.
+An `error` event ends the operation even if a preview arrived. Treat a
+connection ending without a result as interrupted. See the
+[streaming contract](../openspec/specs/images-api-compat/context.md#streaming-image-delivery).
+
+On [client cancellation](../openspec/specs/images-api-compat/context.md#client-cancellation),
+Metis closes the provider stream and frees the account slot. If the provider
+already reported image usage, it is charged once, even when the final write
+failed. Otherwise the key reservation is released. With the Responses adapter,
+Metis frees the account slot and queues usage accounting before sending `[DONE]`.
+The request log and quota display can update shortly afterward. When the
+connection closes before confirmation, the request log can flag the image
+[result as unknown](../openspec/specs/images-api-compat/context.md#unconfirmed-outcomes).
+Check the output and usage for that request ID before submitting another request.
 
 The examples use `gpt-6-astra` for complex reasoning and coding, following [OpenAI's model guidance](https://developers.openai.com/api/docs/guides/latest-model). `gpt-5.6-terra` and `gpt-5.6-luna` remain alternative examples. Confirm that your live model catalog includes each selected model before using these configs.
 
@@ -69,6 +108,16 @@ these keys into existing `[features]` and provider
 tables rather than duplicating the tables, then fully quit and reopen the
 Codex app. See the [model discovery context](https://github.com/Soju06/codex-lb/blob/main/openspec/specs/model-catalog-compat/context.md#codex-client-discovery)
 for the client-side conditions and verification scope.
+
+### When a listed model is rejected
+
+If a subscription rejects the selected model as the first event of a Responses
+stream, deterministic failover can try one other account permitted by your key
+for the same model. Once the provider accepts the turn, or when the request
+depends on an account's conversation history, the original error is returned.
+If the second account also fails, check its reported error and the account's
+model access in the dashboard. See [first-event account entitlement failures](../openspec/specs/responses-api-compat/context.md#first-event-account-entitlement-failures).
+
 ### Native web search
 
 `supports_standalone_web_search = true` declares that the custom provider supports

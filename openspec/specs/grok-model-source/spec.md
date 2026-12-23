@@ -1,0 +1,127 @@
+## Purpose
+
+Define per-account Grok model discovery, managed source provisioning and access boundaries for a subscription source.
+
+## Requirements
+
+### Requirement: Grok model discovery is bounded and scoped to the authorized account
+
+The gateway SHALL use the service route or explicitly allowed direct egress to read a bounded catalog from the fixed endpoint, reject redirects, errors, invalid or empty lists, and deduplicate supported IDs. It SHALL track attempts and last successful inventory separately per provider and account. Stale results MUST NOT replace newer observations. Managed inference SHALL require a current grant with confirmed model support.
+
+#### Scenario: Different account catalogs
+
+- **WHEN** two active accounts return disjoint sets of supported models
+- **THEN** each managed model may use only the account with matching support, and deleting an account removes its derived rows
+
+#### Scenario: A late observation loses
+
+- **WHEN** an earlier refresh finishes after a newer refresh or a credential replacement
+- **THEN** the stale result cannot change the active inventory or provision its models
+
+#### Scenario: Partial provider failure
+
+- **WHEN** a later refresh fails or returns invalid data
+- **THEN** the last successful model snapshot remains and the failed attempt is distinguishable from a successful empty inventory
+
+### Requirement: Grok source provisioning is idempotent and preserves operator policy
+
+Successful discovery SHALL provision at most one managed Grok source using the pinned endpoint and public `grok/<slug>` IDs mapped to observed upstream IDs. It MUST NOT assign keys, overwrite operator metadata, enable a disabled source or guess among conflicting manual sources. A managed source SHALL require explicit client-key assignment. A retry MUST NOT create duplicates.
+
+#### Scenario: Two simultaneous authorizations
+
+- **WHEN** two accounts complete setup together
+- **THEN** there is one managed source with unique mappings and no added key assignments
+
+#### Scenario: Existing configuration
+
+- **WHEN** discovery encounters a manually configured or disabled source
+- **THEN** the operator sees its setup state and the configuration is preserved
+
+#### Scenario: A key without an explicit assignment
+
+- **WHEN** an unassigned key requests an automatically provisioned Grok model
+- **THEN** selection refuses the request without dispatch to any provider
+
+### Requirement: Operators can preview Grok source reconciliation without writing
+
+`POST /api/provider-accounts/grok/auth/sync/preview` SHALL require dashboard admin and write access. For a saved account it SHALL return a safe plan based on the current grant and source configuration. A preview MUST NOT change accounts, attempts, inventories, mappings, assignments or access policy. Only a ready plan SHALL carry a comparison revision. A stale account, source selection or catalog generation MUST NOT produce an actionable plan.
+
+#### Scenario: An existing account has no source
+
+- **WHEN** an active stored Grok account with no source successfully reads its catalog
+- **THEN** the preview proposes creation of the managed source with the observed public names, and repeated previews leave the database untouched
+
+#### Scenario: A configured source has operator mappings
+
+- **WHEN** an observed ID already has a custom name, price or disabled mapping
+- **THEN** the preview retains it and proposes only missing models without a public name collision
+- **AND** it distinguishes disabled mappings, names not confirmed for this account and public name conflicts
+
+#### Scenario: Source choice is required
+
+- **WHEN** multiple sources exist and no choice was made
+- **THEN** the preview returns the candidates without choosing one or calling the provider
+- **AND** choosing a compatible source previews only that source and preserves the other candidates
+
+#### Scenario: An unsafe proposal is withheld
+
+- **WHEN** the account or chosen source is inactive, the endpoint configuration is invalid, discovery fails, or current facts change during discovery
+- **THEN** the response reports the corresponding safe status without a revision or a writable plan
+- **AND** it includes no credentials, raw metadata or provider error body
+
+### Requirement: Operators can apply a reviewed Grok catalog atomically
+
+`POST /api/provider-accounts/grok/auth/sync/apply` SHALL require dashboard admin and write access and a matching account, source and preview revision. It SHALL recheck discovery and current configuration, commit the observation, source selection and missing mappings together, and preserve existing settings and key assignments. A stale or conflicting plan MUST yield `409 grok_preview_changed` without publishing changes.
+
+#### Scenario: Confirm a new or existing source
+
+- **WHEN** an operator confirms a current plan
+- **THEN** the gateway creates the proposed source or selects the existing row by ID, preserves custom and disabled mappings and returns current setup
+- **AND** replay or concurrent application of that revision creates no duplicate rows
+
+#### Scenario: The plan changed or persistence failed
+
+- **WHEN** the grant, discovery, prior attempt, source configuration or owner changed after preview, or a write fails
+- **THEN** the gateway publishes no partial plan and requires fresh review after a conflict
+
+### Requirement: The selected Grok source owns the pool
+
+The gateway SHALL persist one reviewed source choice per provider across requests. Grok setup, sync, discovery and Responses routing SHALL use this choice. Managed access MUST require explicit assignment to that ID and current per-account support. Disabling or deleting the choice MUST NOT grant another source its traffic. Existing manual configurations without a binding SHALL retain legacy routing until explicit adoption.
+
+#### Scenario: A manual source is selected from two candidates
+
+- **WHEN** an operator adopts the second candidate and the first also claims the same public name
+- **THEN** only an explicitly assigned key for the second source can list and use the managed model, and the original source IDs and assignments remain intact
+- **AND** subsequent account syncs use the selected source
+
+#### Scenario: A selected source is disabled or removed
+
+- **WHEN** the confirmed source is disabled or deleted
+- **THEN** neither discovery nor dispatch can silently switch to another source or a Codex account
+
+### Requirement: Managed Grok discovery preserves explicit tool support
+
+A newly provisioned Grok mapping SHALL initialize the combined tools and parallel calls flag only from explicit boolean evidence of parallel function support. Missing, malformed or contradictory declarations MUST NOT opt a model into parallel calls. Repeated discovery MUST preserve an operator's existing mapping.
+
+#### Scenario: An assigned client discovers an explicitly capable model
+
+- **WHEN** a new model advertises parallel function calls and its managed source is assigned to a key
+- **THEN** the source, client list, detail and native catalog agree on the enabled capability
+- **AND** an unassigned key cannot discover or use it
+
+#### Scenario: Missing evidence and reviewed configuration
+
+- **WHEN** a catalog omits the capability, supplies a string or contradicts parallel support with an explicit tool refusal
+- **THEN** new mappings default to disabled tool advertisement
+- **AND** synchronizing an existing mapping preserves its operator settings
+
+### Requirement: The managed Grok path works from authorization to client accounting
+
+The gateway SHALL support an explicitly assigned key using the model discovered after a successful device flow, without a manually inserted source. It SHALL retain one source across repeat polls and login renewal, distinguish keys in accounting and cache scope, and reject disabled or revoked access before inference.
+
+#### Scenario: Two clients use the same public name
+
+- **WHEN** assigned clients submit full history and a matching function result over JSON and streaming Responses
+- **THEN** each request uses one provider stream and one matching public-model usage record on its own key
+- **AND** a WebSocket refusal directs the client to HTTP without invoking either provider
+- **AND** revoking one assignment leaves the other client eligible until the source itself is disabled

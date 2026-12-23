@@ -711,7 +711,7 @@ def test_compaction_does_not_create_database_when_source_disappears_before_open(
 
     monkeypatch.setattr(compact, "_path_matches_identity", remove_source_after_identity_check)
 
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(RuntimeError, match="source path changed before compaction"):
         compact.execute_sqlite_compaction(_database_url(source), confirm_stopped=True)
 
     assert not source.exists()
@@ -729,10 +729,10 @@ def test_compaction_rejects_source_swap_during_existing_open(tmp_path: Path, mon
     real_existing_sqlite_connection = compact._existing_sqlite_connection
 
     @contextmanager
-    def swap_source_while_opening(path: Path):
+    def swap_source_while_opening(path: Path, *, expected_identity: tuple[int, int]):
         source.replace(original)
         replacement.replace(source)
-        with real_existing_sqlite_connection(path) as connection:
+        with real_existing_sqlite_connection(path, expected_identity=expected_identity) as connection:
             source.replace(displaced_replacement)
             original.replace(source)
             yield connection

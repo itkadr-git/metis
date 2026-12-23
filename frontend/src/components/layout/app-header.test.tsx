@@ -43,6 +43,7 @@ function renderHeader(initialEntry = "/dashboard", onLogout = vi.fn()) {
 
 describe("AppHeader", () => {
   beforeEach(() => {
+    window.localStorage.removeItem("metis-navigation");
     useAuthStore.setState({
       permissions: ADMIN_PERMISSIONS,
       user: null,
@@ -127,7 +128,76 @@ describe("AppHeader", () => {
     });
   });
 
-  it("renders core destinations as top-level links and keeps Automations out of the pill bar", async () => {
+  it("keeps the active page and its accessible name when the sidebar is collapsed or moved", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderHeader("/settings/access#people");
+    const sidebar = screen.getByRole("complementary", { name: "Navigation" });
+    expect(sidebar).toHaveAttribute("data-navigation", "sidebar");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    screen.getByRole("button", { name: "Collapse sidebar" }).focus();
+    await user.keyboard("{Enter}");
+    expect(sidebar).toHaveAttribute("data-navigation", "rail");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Metis" })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getByTestId("location")).toHaveTextContent("/settings/access#people");
+    unmount();
+    renderHeader("/reports");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    await user.click(screen.getByRole("button", { name: "Move navigation to top" }));
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("button", { name: "Move navigation to sidebar" }));
+    expect(screen.getByRole("complementary")).toHaveAttribute("data-navigation", "sidebar");
+  });
+
+  it("keeps the navigation usable when the browser denies storage access", async () => {
+    const user = userEvent.setup();
+    const blocked = () => { throw new DOMException("Storage disabled", "SecurityError"); };
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
+    try {
+      renderHeader();
+      await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+      expect(screen.getByRole("complementary")).toHaveAttribute("data-navigation", "rail");
+      await user.click(screen.getByRole("link", { name: "Reports" }));
+      expect(screen.getByTestId("location")).toHaveTextContent("/reports");
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it("moves keyboard focus to the current page without replacing its fragment", async () => {
+    const user = userEvent.setup();
+    renderHeader("/settings#access");
+    render(<main id="main-content" tabIndex={-1} />);
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    skip.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("main")).toHaveFocus();
+    expect(screen.getByTestId("location")).toHaveTextContent("/settings#access");
+  });
+
+  it("keeps account data private in every navigation mode", async () => {
+    const user = userEvent.setup();
+    const accountRead = vi.fn();
+    server.use(http.get("/api/accounts", () => {
+      accountRead();
+      return HttpResponse.json({ accounts: [] });
+    }));
+    useAuthStore.setState({ permissions: ["dashboard:read:all"] });
+    renderHeader();
+    await user.click(screen.getByRole("button", { name: "Move navigation to top" }));
+    expect(screen.queryByRole("link", { name: /Accounts/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open menu" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Accounts/i })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(accountRead).not.toHaveBeenCalled();
+  });
+
+  it("renders core destinations as direct links with Automations under Advanced", async () => {
     renderHeader();
 
     expect(await screen.findByRole("link", { name: /Dashboard/i })).toBeInTheDocument();
@@ -146,6 +216,7 @@ describe("AppHeader", () => {
     await user.click(screen.getByRole("button", { name: "Advanced" }));
 
     expect(await screen.findByRole("menuitem", { name: "Automations" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Automatic sign-in" })).not.toBeInTheDocument();
   });
 
   it("marks the Advanced trigger active only while an advanced route is current", () => {

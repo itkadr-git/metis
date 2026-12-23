@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { AccountAdditionalQuotaSchema, AccountSummarySchema } from "@/features/accounts/schemas";
 import type { AccountSummary } from "@/features/accounts/schemas";
+import { ProviderAccountRefSchema } from "@/features/provider-accounts/schemas";
 
 export { AccountAdditionalQuotaSchema, AccountSummarySchema };
 export type { AccountSummary };
@@ -164,12 +165,26 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+const DashboardPoolSummarySchema = z.object({
+  totalAccounts: z.number().int().nonnegative(),
+  activeAccounts: z.number().int().nonnegative(),
+  routableAccounts: z.number().int().nonnegative(),
+  reauthRequiredAccounts: z.number().int().nonnegative(),
+  expiredSubscriptionAccounts: z.number().int().nonnegative(),
+  capacityCreditsPrimary: z.number().nonnegative(),
+  capacityCreditsSecondary: z.number().nonnegative(),
+  capacityCreditsMonthly: z.number().nonnegative(),
+});
+
+export type DashboardPoolSummary = z.infer<typeof DashboardPoolSummarySchema>;
+
 export const DashboardOverviewSchema = z.object({
   snapshot: ReadSnapshotSchema.optional(),
   lastSyncAt: z.iso.datetime({ offset: true }).nullable(),
   timeframe: DashboardOverviewTimeframeSchema,
   accounts: z.array(AccountSummarySchema),
   summary: z.object({
+    pool: DashboardPoolSummarySchema.nullish(),
     primaryWindow: UsageSummaryWindowSchema,
     secondaryWindow: UsageSummaryWindowSchema.nullable(),
     cost: UsageCostSchema,
@@ -226,6 +241,9 @@ export const RequestLogSchema = z.object({
   source: z.string().nullable().optional().default(null),
   modelSourceId: z.string().nullable().optional(),
   modelSourceKind: z.string().nullable().optional(),
+  providerAccountRef: ProviderAccountRefSchema.nullish(),
+  routeReason: z.enum(["rotation", "preferred", "preferred_busy", "preferred_unavailable", "owner"]).nullish(),
+  usageOrigin: z.enum(["provider", "estimated", "unavailable"]).nullish(),
   transport: z.string().nullable().optional().default(null),
   upstreamTransport: z.string().nullable().optional(),
   upstreamProxyRouteMode: z.string().nullable().optional(),
@@ -246,6 +264,7 @@ export const RequestLogSchema = z.object({
   status: z.string(),
   errorCode: z.string().nullable(),
   errorMessage: z.string().nullable(),
+  imageOutcomeUnknown: z.boolean().optional(),
   failurePhase: z.string().nullable().optional().default(null),
   failureDetail: z.string().nullable().optional().default(null),
   failureExceptionType: z.string().nullable().optional().default(null),
@@ -258,6 +277,7 @@ export const RequestLogSchema = z.object({
   outputTokensRaw: z.number().nullable().optional().default(null),
   reasoningTokens: z.number().nullable().optional(),
   cachedInputTokens: z.number().nullable(),
+  cacheReported: z.boolean().nullish(),
   reasoningEffort: z.string().nullable(),
   costUsd: z.number().nullable(),
   costBreakdown: RequestLogCostBreakdownSchema.nullable().optional().default(null),

@@ -834,7 +834,9 @@ describe("OrganisationSettingsGroup", () => {
       // empty state says that rather than promising a refusal it would not do.
       expect(empty).toHaveTextContent("Everyone arriving through company login is admitted as Admin.");
       // The suggestion comes from who was actually refused.
-      expect(within(empty).getByRole("textbox", { name: "Value to match" })).toHaveValue("example.com");
+      await waitFor(() =>
+        expect(within(empty).getByRole("textbox", { name: "Value to match" })).toHaveValue("example.com"),
+      );
       // Adding the first rule starts re-evaluating the accounts this method made.
       expect(empty).toHaveTextContent("accounts this login method created are checked again");
     });

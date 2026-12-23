@@ -451,7 +451,7 @@ async def test_image_read_failure_preserves_id_and_rejection_status(
                 pytest.fail("read beyond response limit")
             raise aiohttp.ClientPayloadError("truncated")
 
-    monkeypatch.setattr(proxy_module, "_NATIVE_IMAGE_MAX_BYTES", 4)
+    monkeypatch.setattr(proxy_module, "MAX_NATIVE_IMAGE_BYTES", 4)
     response = MagicMock(
         status=status, status_code=status, headers={"X-Codex-ImageGen-Request-Id": "req-image"}, content=Body()
     )

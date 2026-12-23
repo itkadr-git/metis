@@ -35,6 +35,13 @@ TIERS: Final[tuple[Tier, ...]] = ("T0", "T1", "T2", "T3", "T4")
 # "may this value differ between two replicas / must it exist before the DB?".
 SETTING_TIERS: Final[dict[str, Tier]] = {
     "data_dir": "T0",
+    "autologin_api_base_url": "T1",
+    "autologin_api_token": "T2",
+    "autologin_api_token_file": "T1",
+    "autologin_backend": "T4",
+    "autologin_browser_image": "T1",
+    "autologin_browser_network": "T1",
+    "autologin_browser_host_data_root": "T1",
     "database_url": "T0",
     "database_pool_size": "T1",
     "database_max_overflow": "T1",

@@ -1,0 +1,419 @@
+## ADDED Requirements
+
+### Requirement: Device authorization uses the public xAI endpoints and Grok CLI identity
+
+The Grok device flow SHALL start at xAI's device authorization endpoint
+(`https://auth.x.ai/oauth2/device/code`) as a form-encoded POST carrying the
+public Grok CLI client id and the Grok CLI scope set (`openid profile email
+offline_access grok-cli:access api:access`), and SHALL return the device
+code, user code, verification URL, poll interval and expiry from the
+response.
+
+#### Scenario: Device authorization offer is parsed
+
+- **GIVEN** the xAI device endpoint returns the full device authorization
+  payload
+- **WHEN** the device authorization is requested
+- **THEN** the returned offer carries the device code, the user code, the
+  verification URL, the interval and the expiry from the response
+
+#### Scenario: Server error descriptions are never surfaced
+
+- **GIVEN** the device endpoint returns an error whose `error_description`
+  embeds credential-like text
+- **WHEN** the request fails
+- **THEN** the raised error carries a fixed message and the embedded text
+  appears neither in the message nor in the logs
+
+### Requirement: Device offer defaults and required fields follow RFC 8628
+
+When the device response omits `interval` or `expires_in`, the RFC 8628
+defaults (5 and 600 seconds) SHALL apply. A response missing the device
+code, user code or verification URL SHALL fail as `invalid_response`.
+
+#### Scenario: Missing interval and expiry fall back to the RFC defaults
+
+- **GIVEN** the device endpoint returns `device_code`, `user_code` and
+  `verification_uri` without `interval` or `expires_in`
+- **WHEN** the device authorization is requested
+- **THEN** the offer reports a 5-second interval and a 600-second expiry
+
+#### Scenario: Missing required fields are rejected
+
+- **GIVEN** a device response without the verification URL
+- **WHEN** the device authorization is requested
+- **THEN** it fails as `invalid_response` with a fixed message
+
+### Requirement: Token polling returns a typed pending outcome for pending and slow down
+
+Polling the token endpoint (`https://auth.x.ai/oauth2/token`) with the
+`urn:ietf:params:oauth:grant-type:device_code` grant SHALL return a typed
+pending outcome for `authorization_pending` and `slow_down`, preserving the
+difference so callers can widen the interval, and SHALL stop with an error
+for `access_denied` and `expired_token`.
+
+#### Scenario: Pending polls keep going, denial stops the flow
+
+- **GIVEN** a poll that answers `authorization_pending`, then `slow_down`,
+  then `access_denied`
+- **WHEN** each response is processed in order
+- **THEN** the first two return pending outcomes with `slow_down` false then
+  true, and the third raises an error whose code is `access_denied`
+
+#### Scenario: Expired device code is a terminal error
+
+- **GIVEN** a poll that answers `expired_token`
+- **WHEN** the response is processed
+- **THEN** the poll raises an error whose code is `expired_token` with a
+  fixed message
+
+### Requirement: Poll intervals widen on slow down and tokenless successes fail
+
+The next poll interval SHALL widen by five seconds per observed `slow_down`
+response. A non-error poll response without an access token SHALL fail as
+`invalid_response`.
+
+#### Scenario: Interval widens per slow down
+
+- **GIVEN** a base interval and a count of observed `slow_down` responses
+- **WHEN** the next interval is computed
+- **THEN** it equals the base interval plus five seconds per `slow_down`
+
+#### Scenario: Success response without an access token is rejected
+
+- **GIVEN** a poll response without an `error` and without an access token
+- **WHEN** the response is processed
+- **THEN** the poll fails as `invalid_response` with a fixed message
+
+### Requirement: Refresh preserves the refresh token when the response omits it
+
+Refreshing xAI tokens SHALL POST the `refresh_token` grant with the stored
+refresh token, SHALL require an access token in the response, and SHALL
+return the previous refresh token whenever the response omits one.
+
+#### Scenario: Rotation is honored when the server rotates
+
+- **GIVEN** a refresh response carrying a new refresh token
+- **WHEN** the tokens are refreshed
+- **THEN** the result carries the new access and refresh tokens
+
+#### Scenario: Preservation when the server omits the refresh token
+
+- **GIVEN** a refresh response carrying only an access token
+- **WHEN** the tokens are refreshed
+- **THEN** the result keeps the refresh token that was sent
+
+### Requirement: Rejected refreshes surface allowlisted codes with fixed messages
+
+A rejected refresh token (`invalid_grant`) SHALL surface as its allowlisted
+error code with a fixed message, and a refresh call without a stored refresh
+token SHALL fail before any network I/O.
+
+#### Scenario: Invalid grant keeps its code and a fixed message
+
+- **GIVEN** a refresh response with error `invalid_grant`
+- **WHEN** the tokens are refreshed
+- **THEN** the error code is `invalid_grant` and the message is fixed
+
+#### Scenario: Empty refresh token fails fast
+
+- **GIVEN** an empty stored refresh token
+- **WHEN** a refresh is requested
+- **THEN** it raises before any HTTP call
+
+### Requirement: Token expiry is computed from expires_in in naive UTC
+
+A token result SHALL expose `expires_at` as the naive-UTC instant
+`now + expires_in` for a positive `expires_in`, and `None` when the server
+omits or zeroes it. The caller's clock (`now`) MAY be injected for
+determinism.
+
+#### Scenario: Expiry follows the server lifetime from the injected clock
+
+- **GIVEN** a token response with `expires_in` of 3600 seconds and `now`
+  fixed to a known UTC instant
+- **WHEN** the tokens are parsed
+- **THEN** `expires_at` equals that instant plus 3600 seconds, expressed in
+  naive UTC
+
+### Requirement: All exchanges stay behind the egress opt-in guard
+
+Every xAI OAuth exchange SHALL be performed either through a resolved
+upstream route or, only with `allow_direct_egress=True`, through the shared
+pooled aiohttp session. Calling any exchange without a route and without the
+opt-in SHALL fail fast before any network I/O.
+
+#### Scenario: Direct egress without opt-in fails fast
+
+- **GIVEN** no route and no `allow_direct_egress` opt-in
+- **WHEN** any xAI OAuth exchange is called
+- **THEN** it raises before contacting the network
+
+### Requirement: Errors are fixed and credential-safe
+
+Transport failures (connection, proxy, TLS, read, timeout) SHALL map to the
+fixed `transport_error` code and message on both the direct and routed
+paths, and logs SHALL record only the exception class name and request id.
+
+#### Scenario: Transport failure carries no proxy credentials
+
+- **GIVEN** a direct-egress POST whose proxy raises with an exception text
+  embedding the proxy URL and credentials
+- **WHEN** the failure is mapped
+- **THEN** the raised error has the `transport_error` code, its message is
+  the fixed egress message, and neither the proxy URL nor the credentials
+  appear in the message or the logs
+
+### Requirement: Unknown OAuth errors reduce to status codes and fixed messages
+
+OAuth error codes SHALL be matched against an allowlist of fixed messages,
+with unknown failures reduced to a status-derived code and a generic fixed
+message. Server-provided `error_description` text, URLs and tokens SHALL
+never appear in messages, logs or tracebacks.
+
+#### Scenario: Unknown future error code stays generic
+
+- **GIVEN** an error response with an unrecognized error code and HTTP 418
+- **WHEN** the failure is mapped
+- **THEN** the error code is `http_418` and the message is the generic fixed
+  message
+
+### Requirement: Account claims are extracted without exposing the token
+
+The client SHALL decode an xAI JWT payload without signature verification
+and return the subject, email, name and expiry claims as typed values with a
+naive-UTC expiry.
+
+#### Scenario: Claims are read from a well-formed token
+
+- **GIVEN** a well-formed JWT with `sub`, `email`, `name` and `exp`
+- **WHEN** the claims helper runs
+- **THEN** it yields the identity claims with a naive-UTC expiry
+
+#### Scenario: Malformed tokens yield empty claims
+
+- **GIVEN** malformed inputs (empty string, missing payload, non-JSON
+  payload, wrong claim types)
+- **WHEN** the claims helper runs over each input
+- **THEN** every input yields empty claims
+
+### Requirement: The token itself is never echoed
+
+The xAI token SHALL never appear in any returned claims value, log line or
+error message produced by the client.
+
+#### Scenario: Claims never contain the token
+
+- **GIVEN** a well-formed JWT
+- **WHEN** the claims helper runs
+- **THEN** no returned field equals the token
+
+### Requirement: The dashboard starts a Grok device onboarding flow
+
+The Grok provider surface SHALL expose `POST
+/api/provider-accounts/grok/auth/start` behind the dashboard session,
+dashboard admin access, dashboard write access, and preset admin. The route
+SHALL open one xAI device authorization, register bounded process-local flow
+state, and answer the verification URL, user code, poll interval, offer
+lifetime, and an opaque flow id. The device code SHALL stay server-side: no
+response, log line, or audit detail carries it.
+
+#### Scenario: Start answers the operator offer
+
+- **GIVEN** a dashboard principal with admin and write access
+- **WHEN** the start route is called
+- **THEN** the answer carries the verification URL, user code, interval,
+  lifetime, and an opaque flow id distinct from the device code
+
+#### Scenario: The device code never leaves the server
+
+- **GIVEN** a started flow
+- **WHEN** the response body, captured logs, and audit rows are inspected
+- **THEN** none of them contains the device code
+
+### Requirement: Poll and status run one bounded provider poll per call
+
+`POST /api/provider-accounts/grok/auth/poll` and `GET
+/api/provider-accounts/grok/auth/status` SHALL run at most one xAI
+token-endpoint exchange per request and SHALL report `pending` for
+`authorization_pending` and `slow_down`, widening the reported interval by
+five seconds per observed `slow_down`. An unknown flow id SHALL answer the
+`grok_flow_not_found` envelope, and a blank flow id SHALL answer the generic
+`validation_error` envelope.
+
+#### Scenario: Pending polls report an interval that widens on slow down
+
+- **GIVEN** a pending flow whose provider answers `authorization_pending`
+  and then `slow_down`
+- **WHEN** each poll is answered
+- **THEN** the first reports the base interval and the second reports the
+  base interval widened by five seconds, both with a pending status
+
+#### Scenario: Concurrent callers share one exchange and outcome
+
+- **GIVEN** two concurrent poll requests for one pending flow
+- **WHEN** the first provider exchange succeeds
+- **THEN** the second request observes the stored outcome without another provider exchange, write or audit event
+
+#### Scenario: Unknown and blank flow ids answer safe envelopes
+
+- **GIVEN** a poll or status naming a flow id this process never issued, or
+  a blank one
+- **WHEN** the request is answered
+- **THEN** the unknown id answers `grok_flow_not_found` (404) and the blank
+  id answers `validation_error` (422)
+
+### Requirement: Transport failures stay retryable pending
+
+A transport failure during a poll SHALL keep the flow `pending` with the
+client's fixed transport message so the operator can retry the same flow,
+and a later poll of that flow SHALL still be able to complete it.
+
+#### Scenario: A retryable failure does not kill the flow
+
+- **GIVEN** a pending flow whose poll fails with the fixed transport error
+- **WHEN** the poll is answered and the same flow is polled again after the
+  provider recovers
+- **THEN** the first answer is `pending` with the fixed transport message,
+  and the later poll completes the flow normally
+
+### Requirement: Success persists tokens once and answers identity only
+
+On a token response carrying a provider subject and a refresh token, the
+service SHALL derive the account key from the stable provider subject,
+persist the access, refresh, and id tokens through the existing encrypted
+onboarding path, and answer only the stored account's identity and lifecycle
+view with `created` and the previous state. A response without a usable
+subject or without a refresh token SHALL fail the flow safely with a fixed
+message and write nothing.
+
+#### Scenario: First success lands one encrypted active record
+
+- **GIVEN** a pending flow whose provider poll returns access, refresh, and
+  id tokens for a subject
+- **WHEN** the poll succeeds
+- **THEN** the store holds exactly one `grok` record keyed by the subject
+  carrying ciphertext that decrypts to the three token values, and the
+  answer reports the account view, `created`, and no previous state
+
+#### Scenario: Shape failures after success write nothing
+
+- **GIVEN** token responses without a subject or without a refresh token
+- **WHEN** each poll completes
+- **THEN** each flow turns terminal `error` with its fixed safe message and
+  no store row is written
+
+### Requirement: Success is idempotent on repeated polls
+
+Repeated polls of a `success` flow SHALL re-report the stored outcome --
+status, account view facts, `created`, and previous state -- without a
+provider call, a store write, or a second audit event.
+
+#### Scenario: Repeated success polls are idempotent
+
+- **GIVEN** a flow already turned `success`
+- **WHEN** the same flow is polled again
+- **THEN** the answer re-reports the stored success and account view with no
+  additional provider call, store write, or audit event
+
+### Requirement: Duplicate subjects refuse through the existing onboarding
+
+A subject already onboarded on the `grok` provider under a different account
+key SHALL turn the flow terminal `error` with the existing duplicate-identity
+refusal naming only the provider and the two account keys, leaving the
+existing record and credentials untouched and writing nothing new.
+
+#### Scenario: A manually onboarded subject blocks the device flow
+
+- **GIVEN** a `grok` record onboarded manually under another account key
+  carrying the subject
+- **WHEN** a device flow completes for the same subject
+- **THEN** the flow answers terminal `error` with the duplicate-identity
+  message, the manual record is unchanged, and no new record is written
+
+### Requirement: Terminal failures are safe and idempotent
+
+`expired_token` SHALL turn the flow `expired`, `access_denied` SHALL turn it
+`denied`, and every other allowlisted provider failure SHALL turn it
+`error`, each answering only a fixed credential-safe message. Repeated polls
+of a terminal flow SHALL re-report the stored outcome with no provider call.
+A pending flow past its device-code deadline SHALL turn `expired` lazily. An
+unexpected internal failure SHALL collapse to one fixed message logged with
+the exception class name only.
+
+#### Scenario: Provider terminal outcomes stay safe on repeats
+
+- **GIVEN** flows whose provider polls answer `expired_token`,
+  `access_denied`, and an unknown status-derived failure
+- **WHEN** each poll is answered and then repeated
+- **THEN** the statuses are `expired`, `denied`, and `error` with fixed
+  safe messages, the repeats re-report them with no provider call, and no
+  store row or audit event exists for them
+
+### Requirement: Flow state is in-memory, bounded, and restart-safe by design
+
+Grok device-onboarding flow state SHALL stay process-local memory, separate
+from the OpenAI OAuth flow state, holding no database row: a restart loses
+pending flows and unknown flow ids answer `grok_flow_not_found`. The store
+SHALL be bounded by count and expiry: pending flows past their deadline turn
+`expired` lazily, terminal flows are retained only up to a small cap pruned
+oldest-first, and a start beyond the pending cap SHALL answer the
+`grok_flow_limit_reached` envelope.
+
+#### Scenario: The pending cap refuses further starts
+
+- **GIVEN** the pending-flow cap already reached
+- **WHEN** another start is requested
+- **THEN** the answer is `grok_flow_limit_reached` (409) and no additional
+  flow state is created
+
+#### Scenario: Expiry and terminal pruning keep the store bounded
+
+- **GIVEN** a pending flow past its deadline and more terminal flows than
+  the retention cap
+- **WHEN** the store is consulted
+- **THEN** the stale pending flow reports `expired` without a provider
+  call, and the oldest terminal flows beyond the cap are pruned so their
+  ids answer `grok_flow_not_found`
+
+### Requirement: The surface audits successful onboarding once and stays out of serving
+
+A completed device onboarding SHALL write exactly one
+`grok_provider_account_onboarded` audit event -- once per flow even when
+success is re-polled -- carrying the dashboard actor, a `provider_account`
+target of the provider key and account key, and identity/lifecycle details
+only. Request routing, account selection, model sources, and token-refresh
+scheduling remain separate capabilities.
+
+#### Scenario: Success is audited once without credentials
+
+- **GIVEN** a device flow completed successfully
+- **WHEN** the audit rows are read after the success poll and after a
+  repeated poll
+- **THEN** exactly one event exists with the provider/account target and
+  identity/lifecycle details, and no token, device code, user code, or
+  verification URL appears in any audit detail
+
+### Requirement: Accounts UI drives the Grok device flow safely
+
+The provider accounts section SHALL offer Grok device authorization beside
+manual onboarding. It SHALL show only the verification URL, user code and
+expiry, follow server poll intervals including `slow_down`, refresh accounts
+on success, and support a fresh start after a terminal outcome. Closing or
+unmounting SHALL cancel timers and invalidate late responses. Neither the flow
+id nor credentials SHALL be rendered or logged.
+
+#### Scenario: Pending, slow down and success
+
+- **WHEN** the provider answers pending, then slow_down, then success
+- **THEN** the UI follows the updated intervals, closes on success and refreshes the account list
+
+#### Scenario: Late response after unmount
+
+- **WHEN** a poll resolves after its owning section unmounted
+- **THEN** it produces no success callback, toast or state update
+
+#### Scenario: Terminal denial can restart
+
+- **WHEN** authorization is denied
+- **THEN** the UI shows the safe error and can start a new flow without reusing the old flow id

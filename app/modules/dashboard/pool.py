@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from app.core.crypto import TokenEncryptor
+from app.core.utils.time import naive_utc_to_epoch
+from app.db.models import Account, AccountStatus
+from app.modules.accounts.schemas import AccountSummary
+from app.modules.dashboard.schemas import DashboardPoolSummary
+from app.modules.proxy.account_eligibility import (
+    ROUTABLE_STATUSES,
+    account_access_token_expires_at,
+    reauth_account_is_routing_blocked,
+)
+
+
+def build_pool_summary(
+    accounts: list[Account],
+    summaries: list[AccountSummary],
+    *,
+    now: datetime,
+    encryptor: TokenEncryptor,
+) -> DashboardPoolSummary:
+    by_id = {summary.account_id: summary for summary in summaries}
+    today = now.date()
+    now_epoch = naive_utc_to_epoch(now)
+    active = routable = reauth = expired = 0
+    primary = secondary = monthly = 0.0
+
+    for account in accounts:
+        status = account.status
+        active += status == AccountStatus.ACTIVE
+        reauth += status == AccountStatus.REAUTH_REQUIRED
+        expired += account.subscription_expires_on is not None and account.subscription_expires_on < today
+        if status not in ROUTABLE_STATUSES:
+            continue
+        if status == AccountStatus.REAUTH_REQUIRED and reauth_account_is_routing_blocked(
+            status,
+            account.deactivation_reason,
+            account_access_token_expires_at(account, encryptor),
+            now=now_epoch,
+        ):
+            continue
+
+        routable += 1
+        summary = by_id[account.id]
+        if summary.plan_type == "free" or summary.window_minutes_monthly is not None:
+            monthly += summary.capacity_credits_monthly or 0.0
+            continue
+        if summary.window_minutes_primary is not None or summary.window_minutes_secondary is None:
+            primary += summary.capacity_credits_primary or 0.0
+        secondary += summary.capacity_credits_secondary or 0.0
+
+    return DashboardPoolSummary(
+        total_accounts=len(accounts),
+        active_accounts=active,
+        routable_accounts=routable,
+        reauth_required_accounts=reauth,
+        expired_subscription_accounts=expired,
+        capacity_credits_primary=primary,
+        capacity_credits_secondary=secondary,
+        capacity_credits_monthly=monthly,
+    )

@@ -546,9 +546,15 @@ def _reset_global_state() -> None:
         # Thread anchors are process-global by design (one live thread keeps
         # one derived prompt_cache_key), so a body reused by the next test
         # would otherwise resolve to the previous test's key and account.
+        from app.modules.model_sources.grok_ownership import GROK_STATE_INDEX
+        from app.modules.model_sources.grok_tools import clear_grok_tool_baselines
+        from app.modules.proxy.grok_session import GROK_HISTORY_INDEX
         from app.modules.proxy.thread_anchors import reset_thread_anchor_index
 
         reset_thread_anchor_index()
+        GROK_HISTORY_INDEX.clear()
+        GROK_STATE_INDEX.clear()
+        clear_grok_tool_baselines()
     except Exception:
         pass
     try:

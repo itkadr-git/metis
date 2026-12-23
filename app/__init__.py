@@ -1,4 +1,4 @@
-__version__ = "1.25.0-beta.9"  # x-release-please-version
+__version__ = "1.27.0-rc.1"  # x-release-please-version
 __all__ = ["app", "__version__"]
 
 

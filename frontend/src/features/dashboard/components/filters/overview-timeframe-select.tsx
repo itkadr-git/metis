@@ -36,9 +36,11 @@ export function OverviewTimeframeSelect({
         <SelectValue placeholder={t("dashboard.filters.overview")} />
       </SelectTrigger>
       <SelectContent align="end">
-        <SelectItem value="1d">1d</SelectItem>
-        <SelectItem value="7d">7d</SelectItem>
-        <SelectItem value="30d">30d</SelectItem>
+        {OVERVIEW_TIMEFRAME_VALUES.map((period) => (
+          <SelectItem key={period} value={period}>
+            {t("formatters.duration.days", { count: Number.parseInt(period, 10) })}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
   );

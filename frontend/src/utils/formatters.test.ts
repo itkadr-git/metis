@@ -118,6 +118,21 @@ describe("formatters", () => {
     expect(formatWindowLabel("secondary", null)).toBe("7d");
   });
 
+  it("formats Russian window lengths and their defaults without changing compact units", async () => {
+    await i18n.changeLanguage("ru");
+    try {
+      expect(formatWindowMinutes(30)).toBe("30 мин");
+      expect(formatWindowMinutes(300)).toBe("5 ч");
+      expect(formatWindowMinutes(10_080)).toBe("7 дн.");
+      expect(formatWindowLabel("primary", null)).toBe("5 ч");
+      expect(formatWindowLabel("secondary", null)).toBe("7 дн.");
+      expect(formatCompactNumber(10_200)).toBe("10.2K");
+      expect(formatCurrency(12)).toBe("$12.00");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
   it("formats token meta strings", () => {
     expect(formatCachedTokensMeta(1000, 250)).toBe("Cached: 250 (25%)");
     expect(formatCachedTokensMeta(0, 250)).toBe("Cached: --");

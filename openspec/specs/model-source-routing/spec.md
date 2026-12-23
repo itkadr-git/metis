@@ -67,19 +67,12 @@ forwarded to the source verbatim.
   set
 - **THEN** the proxy returns `model_not_found`
 
-### Requirement: Embeddings requests are accounted like other source routes
+### Requirement: Embeddings usage settles limited keys fail-closed
 
 Embeddings responses MUST be inspected for prompt and total token usage. When
 the caller's API key requires usage for settlement and the source response
 reports none, the proxy MUST fail closed with `usage_unavailable` rather than
-serving unmetered traffic. Every embeddings attempt that is dispatched to a
-model source MUST produce a request-log entry, with `success` on a forwarded
-response and `error` on a forwarding, usage, or settlement failure. That entry
-MUST carry the upstream status code when a source returned an HTTP response,
-and MUST record the upstream status as absent when the attempt failed before
-any response was received. A request rejected before source selection succeeds
-is not a dispatched attempt: it MUST NOT produce a request-log entry, because
-no source was contacted and no reservation was consumed.
+serving unmetered traffic.
 
 #### Scenario: missing usage fails closed for a limited key
 
@@ -88,6 +81,15 @@ no source was contacted and no reservation was consumed.
   object
 - **THEN** the proxy returns an error envelope using code `usage_unavailable`
 - **AND** records an error request log
+
+### Requirement: Embeddings attempts write one request-log row
+
+Every embeddings attempt dispatched to a model source MUST produce one
+request-log entry, `success` on a forwarded response and `error` on a
+forwarding, usage, or settlement failure, carrying the upstream status code
+when the source returned an HTTP response and recording it absent when the
+attempt failed earlier. A request rejected before source selection succeeds
+MUST NOT produce a request-log entry.
 
 #### Scenario: forwarding error propagates the upstream status
 
@@ -201,3 +203,588 @@ retirement evidence.
 
 - **WHEN** same-scope durable rows record the token and only one has a live owner
 - **THEN** the bridge preserves the live owner even if the retired row is newer
+
+### Requirement: Grok subscription sources serve JSON and streaming Responses
+
+Both HTTP Responses routes SHALL match `grok/<slug>` only to an enabled `grok_subscription` source with the exact ID, streaming support and key permission. Managed sources MUST require explicit assignment and current account support. Both formats SHALL use one Grok stream and the public model in responses, policy, usage and logs. Other shapes retain their gates and discovery uses the separate Grok projection.
+
+#### Scenario: An enabled assigned Grok source serves a streaming request
+
+- **GIVEN** an enabled `grok_subscription` source declaring streaming Responses support for `grok/grok-code-fast-1`, and a key assigned to it
+- **WHEN** the client posts `stream: true` to either Responses route
+- **THEN** the client receives SSE and the upstream model ID is substituted only on the provider wire
+
+#### Scenario: Explicit JSON and transport defaults
+
+- **WHEN** an authorized client requests `stream: false` on either route or omits `stream` on `/v1/responses`
+- **THEN** it receives one JSON response, never generic forwarding or a second call
+- **AND** omitting `stream` on `/backend-api/codex/responses` selects SSE
+
+#### Scenario: A disabled Grok source is refused without a subscription fallback
+
+- **GIVEN** a disabled Grok source or model
+- **WHEN** a client requests its `grok/<slug>` model
+- **THEN** the proxy answers `503 model_source_disabled` naming the Grok subscription model source and never dispatches the request to a ChatGPT account
+
+#### Scenario: Streaming support is mandatory on the upstream
+
+- **WHEN** an assigned Grok model lacks streaming support and a client requests JSON or SSE
+- **THEN** the proxy returns `503 model_source_streaming_disabled` before reserving usage or acquiring an account
+
+#### Scenario: Non-Responses shapes stay gated to OpenAI-compatible sources
+
+- **GIVEN** an enabled `grok_subscription` source
+- **WHEN** a chat completions, audio transcription, embeddings, decisions, or system one request names one of its `grok/<slug>` models
+- **THEN** no Grok source is selected for that request
+
+#### Scenario: A different source cannot claim a Grok name
+
+- **GIVEN** another source also declares the same `grok/<slug>` ID
+- **WHEN** a key assigned only to that other source requests Responses
+- **THEN** it cannot discover or dispatch the Grok model through that source
+
+### Requirement: Unsupported Grok shapes are refused before account selection
+
+A reserved `grok/` candidate MUST never reach a ChatGPT account. For either response format the proxy SHALL refuse a `previous_response_id`, an uploaded file reference, a terminal compaction trigger or an opaque turn-state token before any account selection.
+
+#### Scenario: A non-streaming request is refused
+
+- **GIVEN** a JSON request with a previous response ID
+- **WHEN** the client posts it with `stream: false`
+- **THEN** the gateway rejects the continuity reference with `400 model_source_continuity_unsupported`, without reserving usage or selecting an account
+
+#### Scenario: Continuity-bearing shapes are refused
+
+- **GIVEN** a Grok-owned request carrying a `previous_response_id`, an `input_file` reference, or an opaque turn-state token
+- **WHEN** the client posts it
+- **THEN** the proxy answers `400 model_source_continuity_unsupported`
+
+#### Scenario: A compaction trigger is refused
+
+- **GIVEN** a Grok-owned request whose input ends with a compaction trigger
+- **WHEN** the client posts it
+- **THEN** the proxy answers `400 compaction_unsupported`
+
+### Requirement: Grok reasoning state must resolve to one eligible owner
+
+An authenticated Grok Responses request replaying opaque reasoning state MUST use only the credential generation that issued every supplied block in the same key, permission, source and model scope. Only successfully settled outputs may establish ownership. The worker MUST bound ownership lifetime and capacity, keep state out of diagnostics and forbid spillover even with soft affinity disabled.
+
+#### Scenario: An eligible owner serves a continuation
+
+- **WHEN** a caller sends a previously issued `reasoning.encrypted_content` block in full history on either HTTP route
+- **THEN** the gateway uses its original eligible grant for JSON or SSE regardless of soft preferences
+- **AND** ordinary stateless turns can still use other free accounts
+
+#### Scenario: State is unknown, out of scope or ambiguous
+
+- **WHEN** a reference was never successfully issued here, was evicted, expired, belongs to another access scope, or conflicts with another owner
+- **THEN** the gateway rejects it with `400 model_source_continuity_unsupported` before reserving usage or selecting an account
+
+#### Scenario: The owner is busy or unavailable
+
+- **WHEN** the original grant is busy, paused, cooled, replaced or no longer supports the mapped model
+- **THEN** a busy owner yields `503 model_source_busy` and an ineligible owner yields `503 grok_owner_unavailable`
+- **AND** the request releases its reservation without contacting a different account
+
+### Requirement: Grok rejects unsupported remote input state before selection
+
+Both Grok Responses routes SHALL reject unsupported references to stored items and hosted tool state before account selection or usage reservation. Ordinary function declaration parameters and textual function outputs MUST remain data.
+
+#### Scenario: A stateless continuation attempts to use a hosted object
+
+- **WHEN** the input contains an item reference, a hosted container, a vector store reference or remote MCP state
+- **THEN** the gateway returns `400 model_source_continuity_unsupported` without dispatching to any account
+
+### Requirement: Grok JSON completion requires a usable terminal response
+
+JSON SHALL preserve the completed or incomplete SSE terminal's ID, status, output including function calls, and reported usage. The gateway MUST bound output reconstruction and MUST NOT accept a failure, pending acknowledgement, malformed response or truncated stream as a successful answer. One dispatch SHALL own the relay, lease, reservation and request row through cancellation or completion.
+
+#### Scenario: Equivalent completed and incomplete answers
+
+- **WHEN** the same events are served as SSE and JSON, including indexed items with empty terminal output
+- **THEN** both formats expose the same final output in index order and identical public model, status and usage
+- **AND** each request uses one upstream call and one successful settlement for the reported usage
+
+#### Scenario: The stream ends without an answer
+
+- **WHEN** an opened stream ends without a terminal, reports `response.failed` or `error`, or supplies an unusable success envelope
+- **THEN** JSON returns a fixed 502 error with `model_source_stream_truncated`, `model_source_response_failed` or `model_source_response_invalid` respectively, without provider error text
+- **AND** the attempt writes one error row, releases its reservation and never retries
+
+#### Scenario: Invalid output cannot consume a key reservation
+
+- **WHEN** a terminal contains unencodable JSON, incompatible status, an invalid output type or excessive reconstructed items
+- **THEN** the gateway rejects the answer before charging the key
+- **AND** an application failure retains reported token counts and timings in the request row without exposing provider diagnostics to clients
+
+#### Scenario: Usage missing or client disconnected
+
+- **WHEN** a limited key's JSON response lacks usable usage
+- **THEN** the gateway returns `502 usage_unavailable` and releases the reservation
+- **AND** a disconnect while waiting for an answer with no reported usage releases the reservation and lease without a charge or account demotion
+
+### Requirement: Grok tool choices survive capability filtering
+
+Both Grok HTTP Responses routes SHALL preserve `tool_choice: none` on the wire, even if filtering drops all tool definitions. Forced choices and allowed sets MUST remain restricted to effective declared tools. An impossible choice MUST return `400 grok_tool_choice_unavailable` with `param: tool_choice` before source admission, reservation or account selection. Filtering MUST NOT add search tools based on an unknown plan.
+
+#### Scenario: An unsupported search declaration is removed
+
+- **WHEN** a caller disables tool execution and all declared tools are unsupported
+- **THEN** the gateway omits the unsupported tools, parallel-call flag and associated includes while retaining the prohibition
+
+#### Scenario: The permitted subset is empty
+
+- **WHEN** the selected function is missing or filtering removes the last permitted choice
+- **THEN** the request fails locally without invoking an alternate tool or exposing submitted data
+
+#### Scenario: A provider returns a call despite the prohibition
+
+- **WHEN** a disabled tool is invoked in a provider item, argument event or terminal output
+- **THEN** the gateway rejects the exchange without forwarding the call or charging a successful turn
+
+### Requirement: Grok tool change diagnostics preserve conversation identity
+
+Grok SHALL distinguish unchanged, reordered and changed effective tool declarations within a scoped conversation. Only a successful turn may establish a comparison baseline. Diagnostic events MUST omit client and account identifiers, cache keys, tool and instruction content. An observation MUST NOT change wire order, select an account or override provider cache counters.
+
+#### Scenario: The client changes a function schema between turns
+
+- **WHEN** an authenticated conversation repeats a declaration, changes only field order, then changes a parameter type
+- **THEN** diagnostics distinguish the three changes while the same conversation keeps its isolated cache key
+
+### Requirement: Grok stateless tool history uses exact call identifiers
+
+For JSON and SSE on both HTTP Responses routes, Grok SHALL validate normalized `function_call` and `function_call_output` items by exact nonblank `call_id` within each submitted history. Each call MUST have one later result. The gateway SHALL preserve chronological input, string or list results, instructions and function declarations through source projection. Model access and continuity checks precede pairing.
+
+#### Scenario: Two parallel calls return in reverse order
+
+- **GIVEN** a client sends prior messages and two function calls A and B
+- **WHEN** B's result is supplied before A's result, with IDs distinct from the output item IDs
+- **THEN** the provider receives both pairs in the supplied order with their original identifiers, arguments and results
+- **AND** the client gets one final response, with one upstream attempt and one usage settlement for that turn
+
+#### Scenario: Invalid or ambiguous history
+
+- **WHEN** an output has an unknown, missing, blank, non-string, repeated or forward-referenced ID, a call ID is repeated, or a call lacks its output
+- **THEN** the gateway returns `400 invalid_tool_call_history` with type `invalid_request_error` and an input field reference before admission, reservation or account selection
+- **AND** the error omits submitted IDs and content, including when a key enforces Grok or the input came from converted messages
+
+#### Scenario: Remote conversation state
+
+- **WHEN** a caller supplies a remote `conversation` reference for a Grok model
+- **THEN** the gateway returns `400 model_source_continuity_unsupported` before dispatch and requests full conversation input
+
+#### Scenario: Per-source overrides preserve the validated history
+
+- **WHEN** Grok model overrides attempt to replace input, instructions, tool choices, function declarations or parallel-call settings, or inject messages or continuity references
+- **THEN** the submitted normalized history and tool configuration govern the exchange, including omitted fields
+- **AND** other source options still merge according to normal source policy
+
+### Requirement: Grok streams expose completed function calls exactly once
+
+Grok SSE SHALL expose an identified, completed function call through one `response.output_item.added` and one `response.output_item.done` before the final response, including when a provider only sends the completed item or completed response. Existing argument events and interleaving MUST retain their original associations. The adapter MUST NOT start a tool from an incomplete or failed response, generate a call identifier or retry the request.
+
+#### Scenario: An upstream omits a function lifecycle boundary
+
+- **WHEN** a provider sends a complete function call only at item completion or in `response.completed`
+- **THEN** the client sees the missing item boundaries with matching index, item ID, call ID, name and arguments, followed by one final answer
+
+#### Scenario: The source already streamed its calls
+
+- **WHEN** two functions were already streamed with their argument deltas and final items
+- **THEN** the final output does not replay either function or duplicate any deltas
+
+#### Scenario: An argument fragment lacks a usable stream identity
+
+- **WHEN** a provider identifies an argument event only by output index or only by item ID
+- **THEN** a previously opened function supplies the matching stream identity for that event
+- **AND** unbound or contradictory argument fragments are withheld; after a gap, affected calls resume with complete arguments, never a partial suffix
+
+#### Scenario: An incomplete or failed response contains a function
+
+- **WHEN** a terminal reports failure or incomplete generation with a function in its output
+- **THEN** the gateway does not synthesize a call from that terminal
+
+### Requirement: Ungoverned Grok-owned misses are refused with their own verdict
+
+After the ordinary selection and the disabled-source denial both miss a
+Grok-owned request, the route SHALL distinguish the remaining misses instead
+of falling through: nobody declares the model (`404 model_not_found`), a
+source declares it outside the key's source scope (`403
+model_source_not_assigned`), or the source cannot serve the shape (`503`).
+Refusals are fixed-text and name no source identifier; a request without a
+`grok/`-prefixed candidate keeps the existing path unchanged.
+
+#### Scenario: Unknown, disabled, and unassigned Grok models never fall through
+
+- **GIVEN** a `grok/<slug>` model that no Grok source declares, that only a
+  disabled source declares, or that only a source outside the API key's
+  assignment scope declares
+- **WHEN** the client requests it over `/v1/responses`
+- **THEN** the proxy answers `404 model_not_found`, `503
+  model_source_disabled`, or `403 model_source_not_assigned` respectively,
+  and the request is never dispatched to a subscription account
+
+#### Scenario: Requests without a Grok-owned candidate are untouched
+
+- **GIVEN** a request whose model candidates carry no `grok/` prefix
+- **WHEN** the refusals run
+- **THEN** they answer nothing and spend no database query
+
+### Requirement: The WebSocket transport bounces Grok-owned models to HTTP
+
+The WebSocket source-ownership lookup SHALL treat every `grok/<slug>`
+candidate as source-owned whether or not a source declares it, so the turn
+fails with the service-level HTTP-transport bounce and the client falls back
+to HTTP, where the specific refusal answers. A WebSocket `response.create`
+for a Grok-owned model carrying a continuity anchor or an account-pinned
+input SHALL fail the create with `400 model_source_continuity_unsupported`.
+
+#### Scenario: An unknown Grok id still bounces to HTTP
+
+- **GIVEN** a `grok/<slug>` model that no configured source serves
+- **WHEN** a WebSocket turn requests that model
+- **THEN** the transport guard answers the HTTP-transport failure so the
+  client retries over HTTP, where `404 model_not_found` answers
+
+#### Scenario: A continuity-bearing create fails the turn
+
+- **GIVEN** a WebSocket `response.create` for a Grok-owned model with a
+  `previous_response_id` or an opaque turn-state token
+- **WHEN** the frame is prepared
+- **THEN** the turn fails with `400 model_source_continuity_unsupported` and
+  no account is selected
+
+### Requirement: Grok-owned dispatches keep the public model everywhere but the wire
+
+The public exact model id SHALL govern API-key policy, admission,
+reservation settlement, cost, and the request-log row of a Grok-owned
+dispatch. The upstream model id from the source model's `upstream_model`
+mapping SHALL be substituted into the relayed wire payload only, after source
+payload shaping; a source that lost its mapping SHALL fail closed before any
+account is acquired.
+
+#### Scenario: The wire payload carries the upstream id, the policy the public one
+
+- **GIVEN** a Grok source model mapping `grok/grok-code-fast-1` to
+  `grok-code-fast-1`
+- **WHEN** a request is dispatched
+- **THEN** the relayed payload names `grok-code-fast-1` while policy,
+  settlement and the request log keep `grok/grok-code-fast-1`
+
+#### Scenario: A source that lost its mapping fails before account use
+
+- **GIVEN** a Grok source model whose `upstream_model` mapping is unusable
+- **WHEN** a request is dispatched to it
+- **THEN** the proxy answers `502 invalid_upstream_response` and acquires no
+  provider account
+
+### Requirement: Grok-owned attempts write one honest request-log row
+
+Each dispatched Grok-owned attempt SHALL produce exactly one request-log row
+attributed to the model source with `grok_cli_http` as the upstream
+transport, the public model, the observed usage, and the honest upstream
+status -- on success, on a mapped pre-open error, on a truncated stream, and
+on an abandonment alike. Token values SHALL never appear in logs or error
+text.
+
+#### Scenario: A success settles the reservation from relayed usage
+
+- **GIVEN** a Grok-owned stream that ended with a success terminal carrying
+  usage
+- **WHEN** the attempt settles
+- **THEN** the row is `success` with the relayed usage and upstream status
+  `200`, and the API-key reservation finalizes at that usage
+
+#### Scenario: A truncated stream and an abandonment stay honest
+
+- **GIVEN** a stream that ended without a terminal, or a client that left
+  before the body
+- **WHEN** the attempt ends
+- **THEN** the row records `model_source_stream_truncated` as an error with
+  the reservation released, or the abandonment as `cancelled`, each exactly
+  once
+
+### Requirement: Serving a Grok-owned request acquires one pool lease
+
+The Grok-owned opener SHALL acquire one ACTIVE Grok provider account through
+the provider serving pool and settle that lease exactly once per attempt. An
+empty pool SHALL answer `503 grok_no_active_account`, and an unusable egress
+route SHALL answer `502 model_source_unreachable`, both before any relay
+traffic and with the API-key reservation released. Egress SHALL use the
+resolved service upstream-proxy route, falling back to direct egress only
+when upstream proxy routing is disabled.
+
+#### Scenario: An empty pool answers without consuming the reservation
+
+- **GIVEN** no ACTIVE Grok provider account
+- **WHEN** a Grok-owned request is dispatched
+- **THEN** the proxy answers `503 grok_no_active_account`, releases the
+  reservation, and writes one error request-log row
+
+#### Scenario: Direct egress stays an explicit degradation
+
+- **GIVEN** upstream proxy routing disabled in the dashboard settings
+- **WHEN** the opener resolves egress
+- **THEN** no route resolves and the relay is sent on the shared pooled
+  session, matching the account-serving policy
+
+### Requirement: Grok explicit conversations isolate the upstream cache key
+
+For Grok JSON and SSE Responses the gateway SHALL replace a client cache key with an opaque identity scoped to the authenticated key, effective access, source, public and mapped model and conversation. It MUST prefer explicit identity over history matching and omit the key without an authenticated tenant or eligible conversation. Source overrides MUST NOT supply the identity. Client-visible events MUST omit provider echoes of the routing key.
+
+#### Scenario: Explicit identity crosses formats
+
+- **WHEN** the same tenant continues a session on the other HTTP route or switches between JSON and SSE
+- **THEN** the provider sees the same isolated key, even if a different account handles the turn
+- **AND** changing the tenant, model, access scope or conversation selects a different key
+
+#### Scenario: Common instructions are insufficient
+
+- **WHEN** unrelated requests share instructions without an explicit conversation
+- **THEN** the gateway does not infer a shared session from those instructions
+
+### Requirement: Grok transcript matching requires scoped evidence
+
+Authenticated Grok Responses without an explicit conversation MAY reuse an isolated key only on a unique exact overlap of bounded prior-turn digests within the same access, model and full-instruction scope and affinity lifetime. A miss on eligible history MUST select a fresh key and record a reset without logging content or identifiers. The worker MUST publish only successfully settled windows and prevent stale completions from replacing newer history.
+
+#### Scenario: The caller extends and trims its conversation
+
+- **WHEN** at least four contiguous items at the end of one successful history match the beginning of the next retained window, or both windows are identical
+- **THEN** an unambiguous in-scope continuation reuses the same cache key for JSON and SSE
+- **AND** the preferred account remains subject to normal eligibility and occupancy rules
+
+#### Scenario: A summary or competing histories invalidate the evidence
+
+- **WHEN** a caller supplies a summary with no verified overlap or a window matching multiple histories
+- **THEN** the gateway records a reset and uses a separate identity
+
+#### Scenario: Two turns extend one successful history
+
+- **WHEN** a competing branch settles first or another branch is cancelled or rejected
+- **THEN** a late or unsuccessful completion cannot displace the successful branch
+
+### Requirement: Grok explicit session affinity is a bounded preference
+
+With sticky threads enabled the worker SHALL prefer a prior successful account for an explicit session within the configured cache affinity lifetime. The worker MUST bound preferences, recheck account and model eligibility, and use fair selection among remaining free candidates. Temporary occupancy MUST NOT move an established preference. Disabling soft affinity MUST preserve cache isolation and all hard continuity checks.
+
+#### Scenario: Concurrent use and recovery
+
+- **WHEN** a continuing dialogue's preferred account is busy and a free eligible alternate is available
+- **THEN** the alternate can serve this stateless turn and the next turn prefers the original account once free
+
+#### Scenario: Selection excludes ineligible accounts
+
+- **WHEN** a preference is expired, disabled or its account is ineligible
+- **THEN** the request follows normal selection without granting any new access
+- **AND** a failure or cancellation cannot establish a preference
+
+### Requirement: Grok dispatch excludes occupied accounts per worker
+
+Both Grok Responses formats SHALL claim one available provider-account identity per upstream attempt on a worker. Eligibility MUST require active, unexpired credentials outside cooldown and, for managed sources, a current grant confirming the mapped model. Selection SHALL exclude occupied identities before decryption and retain fair ordering among free candidates. An account claim is independent of the source concurrency limit.
+
+#### Scenario: Another eligible account is available
+
+- **WHEN** a Grok request is still open and another arrives for a supported model
+- **THEN** only an eligible free account may serve it, even when the requests use different models, keys, routes or formats
+
+#### Scenario: All eligible accounts are occupied
+
+- **WHEN** every otherwise eligible Grok identity is in use
+- **THEN** the gateway returns `503 model_source_busy` with `Retry-After: 1`, releases the key reservation and source admission, and records one local refusal without opening a relay or changing health
+- **AND** when no eligible identity exists at all the response remains `503 grok_no_active_account`
+
+### Requirement: Only the current Grok lease can free its account
+
+A worker SHALL release an exclusive claim on every completion, failure and cancellation, including interrupted acquisition, a failed open, transport teardown before iteration and failure of a conditional reauthorization write. A delayed or repeated release MUST NOT free a newer lease. Upstream use MUST end before the account becomes available again.
+
+#### Scenario: The caller leaves before or during a response
+
+- **WHEN** the relay closes after the client disconnects
+- **THEN** a healthy account can serve the next request, without a cooldown or leaked claim
+
+#### Scenario: Direct close during partial consumption
+
+- **WHEN** a caller closes the transport after the first frame while retaining the body iterator
+- **THEN** the account becomes available after relay teardown without waiting for garbage collection, and closing the old iterator later cannot free a subsequent claim
+
+#### Scenario: Eligibility changes while a request waits for egress
+
+- **WHEN** an account is paused, removed, requires reauthorization, expires, changes credential generation or loses the mapped model before the post-egress eligibility check
+- **THEN** the gateway MUST refuse the stale lease with `503 grok_account_changed` before opening the relay, release its claim and reservation without penalizing the account and allow a fresh request to select again
+- **AND** a store failure during initial selection or the final check SHALL return `503 model_source_lookup_unavailable` without exposing store details, opening a relay or penalizing an account
+
+#### Scenario: An old lease settles again
+
+- **WHEN** a late release arrives after the same account has been acquired again
+- **THEN** the replacement lease retains exclusive use until its own settlement
+
+### Requirement: Serving-lease health keys on the upstream outcome
+
+Lease health SHALL settle exactly once: a success terminal credits the
+account; a credential rejection moves it to `reauth_required` through the
+pool's conditional transition; rate-limit and quota failures cool it down;
+other upstream-side mapped failures cool it as transient. A client departure
+-- during the open, before the first body write, or mid-stream -- is
+release-equivalent and MUST NOT demote the account.
+
+#### Scenario: Upstream rejections map and update pool health
+
+- **GIVEN** the Grok upstream rejecting the open with a rate limit, or with
+  rejected credentials
+- **WHEN** the adapter maps the failure
+- **THEN** the client receives `429 grok_rate_limited` or `502
+  model_source_credentials_error` (never `401`/`403`), the row keeps the
+  upstream status, and the account cools down or moves to `reauth_required`
+
+#### Scenario: Client departures never demote the serving account
+
+- **GIVEN** a client that disconnects during the open, before the body, or
+  after delivered content
+- **WHEN** the attempt is abandoned
+- **THEN** the relay is released, the row records the cancellation or the
+  dispatch policy's settlement, and the account's health is unchanged
+
+### Requirement: The Grok slice serves one attempt per request
+
+The adapted stream SHALL keep the adapter's overall deadline and the source
+idle and size bounds. A failed Grok-owned attempt SHALL surface its mapped
+failure to the client; this slice SHALL NOT automatically retry the request
+on another account.
+
+#### Scenario: A truncated stream ends the attempt without a retry
+
+- **GIVEN** a relay that breaks off without a terminal after delivering
+  content
+- **WHEN** the stream ends
+- **THEN** the client receives the synthesized failure event, the row records
+  `model_source_stream_truncated`, the reservation is released, the account
+  cools down as transient, and no second relay call is made
+
+### Requirement: Grok compaction is refused on every compact surface
+
+The compact routes SHALL NOT select a `grok_subscription` source for remote
+compaction. A compact request for a Grok-owned model SHALL be answered with
+the same disabled-source, assignment, or unknown-model refusals as the
+Responses routes, or with `400 compaction_unsupported` when a live Grok
+source claims the model, and MUST NOT enter the subscription compact flow.
+
+#### Scenario: A compact request for a served Grok model is refused
+
+- **GIVEN** an enabled, assigned Grok source serving the requested
+  `grok/<slug>` model
+- **WHEN** a client posts a compact request for it
+- **THEN** the proxy answers `400 compaction_unsupported` and the
+  subscription compact flow never runs
+
+### Requirement: Grok route ownership survives catalog failures
+
+A reserved `grok/` candidate, including the effective model enforced by a key, SHALL stay within Grok routing. WebSocket SHALL decide Grok ownership before source lookup. Failed native and v1 HTTP Responses or compact source lookups SHALL return `503 model_source_lookup_unavailable` with a safe error. These failures MUST NOT select Codex accounts, call another source or charge the key.
+
+#### Scenario: Catalog failure at any HTTP lookup
+
+- **WHEN** the enabled, disabled or ownership lookup for a Grok model fails
+- **THEN** the gateway returns the fixed 503 error before admission and omits internal details
+
+#### Scenario: Grok on a fresh or reused WebSocket
+
+- **WHEN** the source database is unavailable and a Grok turn is submitted
+- **THEN** the existing HTTP-transport guard handles the turn without querying the catalog or sending it to the subscription upstream
+- **AND** ordinary non-reserved names keep their current lookup-failure policy
+
+### Requirement: Grok Chat Completions requests are refused explicitly
+
+The Chat Completions endpoint SHALL reject an effective Grok model with `400 model_source_chat_unsupported` after normal access validation and before selecting any upstream or reserving key usage. The error SHALL direct the caller to Responses.
+
+#### Scenario: Both accepted chat request shapes
+
+- **WHEN** a caller supplies messages or Responses-style input, with streaming enabled or disabled, for a direct or key-enforced Grok model
+- **THEN** the proxy returns the explicit refusal even when a generic source advertises the same name
+
+### Requirement: Grok log preserves measured cache usage
+
+For native and v1 HTTP Responses, JSON and SSE, Grok logging SHALL store a valid explicit cached input count including zero with `cacheReported=true`. It SHALL store null cached input with `cacheReported=false` for absent or invalid counts, including counts exceeding input. Historical rows without provenance SHALL retain a null flag. Logging MUST NOT change settlement or substitute an estimate for a measurement.
+
+#### Scenario: Explicit zero and omission
+
+- **WHEN** a Grok completion reports zero cached tokens and another omits the counter
+- **THEN** the request log exposes `cachedInputTokens` as zero and null respectively, with distinct presence flags
+
+### Requirement: Grok request log records the selected route
+
+Native and v1 HTTP Responses SHALL record the validated Grok attempt's local `providerAccountRef` and `routeReason` for JSON and SSE. Only principals with both conversation read and account write permissions may view or search these fields. They MUST NOT contain account keys, credentials, request data or session keys, appear in model responses, replace a Codex account ID or be inferred for older history.
+
+#### Scenario: Preference and owner
+
+- **WHEN** selection uses fair rotation, an available preference, a busy or unavailable preference's alternative, or a required owner
+- **THEN** the actual account is identified with `rotation`, `preferred`, `preferred_busy`, `preferred_unavailable` or `owner` respectively
+- **AND** a concurrent temporary alternative does not overwrite another attempt's attribution
+
+#### Scenario: Failure boundary
+
+- **WHEN** egress or the final grant check fails before opening the relay
+- **THEN** neither field is populated
+- **AND** a provider rejection after a validated selection retains the attempted reference and reason
+
+### Requirement: Grok usage origin is distinct from token counts
+
+A Grok dispatch SHALL set `usageOrigin` to `provider` for observed usage, `estimated` for successfully settled estimates and `unavailable` otherwise. It SHALL preserve the existing settlement rules and MUST NOT write estimated counts as observed usage. The dashboard SHALL distinguish these origins in request details and accept absent fields.
+
+#### Scenario: Missing usage on a limited key
+
+- **WHEN** a stream finishes without provider usage and settlement uses a successful estimate
+- **THEN** the log identifies the estimate and leaves measured counts null
+- **AND** a released attempt without observed counters reports unavailable usage
+
+### Requirement: Grok request history distinguishes missing prices from zero
+
+Grok JSON and SSE request logs SHALL use the public model's configured token rates and observed usage. Undetermined totals SHALL remain null in storage and in `costUsd` and `costBreakdown.totalUsd`. Known zero SHALL remain numeric zero. Reading history MUST NOT reprice Grok with current or OpenAI rates. The dashboard SHALL distinguish unknown, zero and sub-cent positive amounts. This distinction MUST NOT change key settlement.
+
+#### Scenario: Missing and explicit zero rates
+
+- **WHEN** a key uses an unpriced model and then uses it with explicit zero rates
+- **THEN** the first amount remains unknown and the second is zero even after rates change
+- **AND** legacy Grok zeroes without usage provenance appear as unknown
+
+#### Scenario: Incomplete observations
+
+- **WHEN** usage is absent, any consumed token category lacks a rate, or an unknown cache split affects the price
+- **THEN** the recorded total is unknown
+- **AND** an omitted cache rate inherits the input rate, allowing a total when the split does not affect cost
+
+#### Scenario: Narrow request log columns
+
+- **WHEN** a positive Grok amount below one millionth of a dollar appears in the default or a manually narrowed cost column
+- **THEN** its full formatted value remains inside the column and the operator's saved width is respected
+
+### Requirement: Grok structured terminal failures preserve their class
+
+Grok HTTP Responses SHALL classify recognized rate, quota, credential and server failures on `response.failed` or `error` before redaction. JSON, SSE and the request log SHALL share a fixed safe code. The log SHALL retain actual upstream HTTP status and observed usage. Unknown failures, policy refusals and local tool refusals MUST NOT penalize an account. Free text MUST NOT determine the health outcome.
+
+#### Scenario: An error arrives after a partial answer
+
+- **WHEN** Grok sends a recognized failure after starting an HTTP 200 event stream
+- **THEN** JSON returns the mapped error or SSE emits one failure terminal with a safe code
+- **AND** the request log records one error with upstream status 200 and no raw provider diagnostics
+- **AND** the gateway does not repeat the request or invoke a tool
+
+#### Scenario: No reliable health evidence
+
+- **WHEN** an unknown or local refusal contains text mentioning an expired token, quota or server error
+- **THEN** the gateway returns the generic safe failure and releases the account without changing its health
+
+### Requirement: Grok failure settlement preserves account and key ownership
+
+A public Grok dispatch SHALL handle the key reservation before applying a failure cooldown or conditional reauthorization. The selected account SHALL remain claimed until the health outcome is applied once. A classified terminal already observed MUST survive the consumer closing at that event. A disconnect before a failure is observed MUST NOT penalize the account.
+
+#### Scenario: Rejection at the open or in a terminal
+
+- **WHEN** a provider rate limit, quota failure, server failure or credential rejection is observed
+- **THEN** the reservation is released once before health changes and both the account claim and source admission are returned
+- **AND** an old credential rejection cannot change a newly authorized or manually paused account
+
+#### Scenario: Key release encounters a persistence failure
+
+- **WHEN** a Grok failure requires a health update and the first attempt to release the key reservation fails
+- **THEN** the gateway waits for one idempotent fallback release and applies the health update only after confirmation
+- **AND** if both writes fail it returns the account claim neutrally and leaves the reservation to tracked cleanup
+- **AND** failures during these steps do not replay inference or replace the original public failure

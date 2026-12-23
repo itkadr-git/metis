@@ -118,6 +118,7 @@ from app.modules.api_keys.service import (
 from app.modules.model_sources.selection import (
     ResponsesModelSourceOwnership,
     effective_model_for_api_key,
+    grok_owned_model_candidates,
     resolve_responses_model_source_ownership,
 )
 from app.modules.proxy._service.api_key_usage import (
@@ -527,6 +528,7 @@ from app.modules.proxy.http_bridge_forwarding import (
 from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
+from app.modules.proxy.inline_images import normalize_inline_gifs
 from app.modules.proxy.load_balancer import (
     SECURITY_WORK_AUTHORIZED_ACCOUNTS_EXHAUSTED,
     AccountLease,
@@ -3542,6 +3544,34 @@ class _WebSocketMixin:
             # parse failure keeps the source guards active instead of
             # changing that behavior here.
             source_route_excluded = False
+        grok_candidates = grok_owned_model_candidates(responses_payload.model, raw_model=raw_source_model)
+        client_turn_state = _sticky_key_from_turn_state_header(headers)
+        if grok_candidates and (
+            responses_payload.previous_response_id is not None
+            or source_route_excluded
+            or (client_turn_state is not None and not _is_synthesized_turn_state(client_turn_state))
+        ):
+            # A Grok-owned model is served statelessly over HTTP.
+            # A continuity anchor (a previous response, an opaque turn-state
+            # token) or an account-pinned input (uploaded file references, a
+            # compaction trigger) would dispatch the turn to a subscription
+            # account that rejects the ``grok/<slug>`` id outright, so fail
+            # the create with the fixed refusal instead.
+            raise ProxyResponseError(
+                400,
+                openai_error(
+                    "model_source_continuity_unsupported",
+                    (
+                        f"The Grok subscription model '{grok_candidates[0]}' is served statelessly over HTTP: "
+                        "previous responses, uploaded file references and compaction triggers are not supported. "
+                        "Send the full conversation input over HTTP."
+                    ),
+                    error_type="invalid_request_error",
+                ),
+            )
+        validate_model_access(refreshed_api_key, responses_payload.model)
+        if not grok_candidates:
+            responses_payload = await normalize_inline_gifs(responses_payload)
         normalized_payload = responses_payload.to_payload()
         stripped_client_metadata = strip_capability_metadata(normalized_payload.get("client_metadata"))
         if stripped_client_metadata is not normalized_payload.get("client_metadata"):
@@ -3619,7 +3649,6 @@ class _WebSocketMixin:
                     "client_metadata": full_resend_client_metadata,
                 }
             )
-        validate_model_access(refreshed_api_key, responses_payload.model)
         proxy._raise_for_unsupported_input_image_references(responses_payload)
         rewritten_file_account_id = await proxy._resolve_file_account_for_responses(responses_payload, headers)
         original_full_resend_payload: ResponsesRequest | None = None

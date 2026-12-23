@@ -19,7 +19,8 @@ from app.modules.dashboard.schemas import (
     DashboardProjectionsResponse,
     DashboardRequestActivityResponse,
 )
-from app.modules.model_sources.catalog import source_models_to_upstream_models
+from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX, source_models_to_upstream_models
+from app.modules.model_sources.grok_onboarding import list_grok_catalog_models
 from app.modules.model_sources.repository import ModelSourcesRepository
 from app.modules.read_snapshots.service import SnapshotReader
 
@@ -77,8 +78,6 @@ async def get_request_activity(
 async def list_models() -> dict:
     registry = get_model_registry()
     models_by_slug = registry.get_models_with_fallback()
-    if not models_by_slug:
-        return {"models": []}
     allowed_efforts = {"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 
     def _normalize_effort(value: str | None) -> str | None:
@@ -108,15 +107,14 @@ async def list_models() -> dict:
             "defaultReasoningEffort": _normalize_effort(model.default_reasoning_level),
         }
         for slug, model in models_by_slug.items()
-        if is_public_model(model, {model.slug})
+        if not slug.startswith(GROK_MODEL_ID_PREFIX) and is_public_model(model, {model.slug})
     ]
-    # The API-key "allowed models" picker must offer OpenAI-compatible source
-    # models too, or source-scoped allowlists cannot be configured in the UI.
-    seen_slugs = set(models_by_slug)
+    seen_slugs = {slug for slug in models_by_slug if not slug.startswith(GROK_MODEL_ID_PREFIX)}
     async with get_background_session() as session:
         sources = await ModelSourcesRepository(session).list_enabled_sources()
+        grok_models = await list_grok_catalog_models(session, sources)
         detach_session_objects(session)
-    for source_model in source_models_to_upstream_models(sources):
+    for source_model in source_models_to_upstream_models(sources) + grok_models:
         if source_model.slug in seen_slugs:
             continue
         seen_slugs.add(source_model.slug)

@@ -20,7 +20,7 @@ export function AccountRoutingObservation({ accountId }: { accountId: string }) 
       {query.error ? <AlertMessage variant="error">{query.error.message}</AlertMessage> : null}
       {state ? <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
         {[
-          [t("accounts.routing.health"), ["healthy", "draining", "probing"][state.healthTier] ?? state.healthTier],
+          [t("accounts.routing.health"), [t("accounts.routing.tier.healthy"), t("accounts.routing.tier.draining"), t("accounts.routing.tier.probing")][state.healthTier] ?? state.healthTier],
           [t("accounts.routing.errors"), state.recentErrors],
           [t("accounts.routing.streams"), `${state.inflightStreams} / ${state.inflightResponseCreates}`],
           [t("accounts.routing.lastSelected"), state.lastSelectedAt],

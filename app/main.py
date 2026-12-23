@@ -91,6 +91,8 @@ from app.db.session import (
     init_db,
     mark_sqlite_shutdown_clean,
 )
+from app.modules.account_providers import api as account_providers_api
+from app.modules.account_providers import grok_auth as account_providers_grok_auth
 from app.modules.accounts import api as accounts_api
 from app.modules.accounts.deletion import build_account_deletion_scheduler
 from app.modules.accounts.repository import AccountsRepository
@@ -101,8 +103,14 @@ from app.modules.api_keys.reset_scheduler import build_api_key_limit_reset_sched
 from app.modules.audit import api as audit_api
 from app.modules.auth_providers import api as auth_providers_api
 from app.modules.autologin import api as autologin_api
+from app.modules.autologin.local.supervisor import (
+    close_local_autologin_supervisor,
+    get_local_autologin_supervisor,
+)
+from app.modules.autologin.relogin import build_auto_relogin_tick
 from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
+from app.modules.backup import api as backup_api
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
 from app.modules.conversation_archive import api as conversation_archive_api
 from app.modules.dashboard import api as dashboard_api
@@ -1013,6 +1021,13 @@ async def lifespan(app: FastAPI):
                 warn_threshold_seconds=settings.event_loop_lag_warn_threshold_seconds,
             )
         )
+    if settings.autologin_backend == "internal":
+        autologin_supervisor = get_local_autologin_supervisor()
+        autologin_supervisor.start_autopilot()
+        # One owned loop for the auto-relogin scheduler tick plus the bounded
+        # queue drain; shutdown cancels and awaits it (with the SMS loop and
+        # every attempt worker) through close_local_autologin_supervisor().
+        autologin_supervisor.start_relogin_scheduler(build_auto_relogin_tick())
     startup_module._startup_complete = True
 
     async def _shutdown_lifespan() -> None:
@@ -1025,6 +1040,7 @@ async def lifespan(app: FastAPI):
         shutdown_state.close_control_plane_task_admission()
         if not drained:
             logger.warning("Drain timeout reached, proceeding with shutdown")
+        await close_local_autologin_supervisor()
 
         proxy_service = getattr(app.state, "proxy_service", None)
         recovery_settlements_drained = True
@@ -1258,6 +1274,21 @@ def create_app() -> FastAPI:
     app.include_router(proxy_api.usage_router)
     app.include_router(audit_api.router)
     app.include_router(accounts_api.router)
+    app.include_router(
+        account_providers_api.router,
+        dependencies=[Depends(accounts_api.require_preset_admin)],
+    )
+    # Grok device onboarding carries live device-flow secrets and lands
+    # accounts into the provider store, so the router also sits behind
+    # preset-admin; per-route gates add admin+write access.
+    app.include_router(
+        account_providers_grok_auth.router,
+        dependencies=[Depends(accounts_api.require_preset_admin)],
+    )
+    # Backup export/restore carry credential ciphertext and sensitive
+    # settings, so the whole router sits behind preset-admin like the other
+    # privileged surfaces; per-route gates add admin+write access.
+    app.include_router(backup_api.router, dependencies=[Depends(accounts_api.require_preset_admin)])
     app.include_router(rate_limit_reset_credits_api.router)
     app.include_router(dashboard_api.router)
     app.include_router(usage_api.router)

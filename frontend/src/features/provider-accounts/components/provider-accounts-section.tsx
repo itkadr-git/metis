@@ -1,0 +1,364 @@
+import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { KeyRound, Pause, Play, Plus, Smartphone, Trash2 } from "lucide-react";
+
+import { AlertMessage } from "@/components/alert-message";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { CopyButton } from "@/components/copy-button";
+import { EmptyState } from "@/components/empty-state";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { useDialogState } from "@/hooks/use-dialog-state";
+import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { canManageGrokAccess } from "@/features/provider-accounts/grok-access";
+import {
+  useProviderAccountMutations,
+  useProviderAccounts,
+} from "@/features/provider-accounts/hooks/use-provider-accounts";
+import {
+  PROVIDER_ACCOUNT_PROVIDERS,
+  GROK_PROVIDER_KEY,
+  type ProviderAccount,
+  type ProviderAccountState,
+} from "@/features/provider-accounts/schemas";
+import { getErrorMessageOrNull } from "@/utils/errors";
+import { formatDateTimeInline } from "@/utils/formatters";
+
+import { GrokAccessDialog } from "./grok-access-dialog";
+import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
+import { GrokSourceSetupControls } from "./grok-source-setup-controls";
+import { ProviderAccountOnboardDialog } from "./provider-account-onboard-dialog";
+import { useGrokDeviceAuth } from "@/features/provider-accounts/hooks/use-grok-device-auth";
+
+type DeleteTarget = { provider: string; accountKey: string };
+
+/**
+ * Operator-facing subset of the declared lifecycle graph: an `active` account
+ * may be paused, and a `paused` or `reauth_required` account may be resumed.
+ * `banned` and `retired` rows render no recovery control here, and an unknown
+ * state falls through to no control at all.
+ */
+const LIFECYCLE_ACTIONS: Partial<
+  Record<ProviderAccountState, { target: ProviderAccountState; labelKey: string; Icon: typeof Pause }>
+> = {
+  active: { target: "paused", labelKey: "providerAccounts.actions.pause", Icon: Pause },
+  paused: { target: "active", labelKey: "providerAccounts.actions.resume", Icon: Play },
+  reauth_required: { target: "active", labelKey: "providerAccounts.actions.resume", Icon: Play },
+};
+
+function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t"]): string {
+  const option = PROVIDER_ACCOUNT_PROVIDERS.find((item) => item.value === provider);
+  return option ? t(option.labelKey) : provider;
+}
+
+function ProviderAccountRow({
+  account,
+  canWrite,
+  deleteBusy,
+  stateBusy,
+  onDelete,
+  onSetState,
+  onReviewGrokAccess,
+}: {
+  account: ProviderAccount;
+  canWrite: boolean;
+  deleteBusy: boolean;
+  stateBusy: boolean;
+  onDelete: (target: DeleteTarget) => void;
+  onSetState: (account: ProviderAccount, target: ProviderAccountState) => void;
+  onReviewGrokAccess?: (accountKey: string) => void;
+}) {
+  const { t } = useTranslation();
+  const stateLabel = t(`providerAccounts.states.${account.state}`, { defaultValue: account.state });
+  const isGrok = account.provider === GROK_PROVIDER_KEY;
+  const lifecycleAction = Object.hasOwn(LIFECYCLE_ACTIONS, account.state)
+    ? LIFECYCLE_ACTIONS[account.state as ProviderAccountState]
+    : undefined;
+
+  return (
+    <TableRow data-testid="provider-account-row">
+      <TableCell className="whitespace-nowrap font-medium">
+        {providerLabel(account.provider, t)}
+        {canWrite && isGrok && account.providerAccountRef ? (
+          <div className="mt-1 flex items-center gap-1">
+            <span data-testid="provider-account-ref" className="font-mono text-xs" title={t("common.grokAccountRef.label")}>
+              {account.providerAccountRef.slice(0, 8)}…
+            </span>
+            <CopyButton value={account.providerAccountRef} label={t("common.grokAccountRef.copy")} iconOnly />
+          </div>
+        ) : null}
+      </TableCell>
+      <TableCell className="max-w-40 truncate">{account.displayName ?? "—"}</TableCell>
+      <TableCell className="max-w-56 truncate">{account.email ?? "—"}</TableCell>
+      <TableCell className="max-w-56 truncate font-mono text-xs">{account.accountKey}</TableCell>
+      <TableCell>
+        <Badge variant="outline">{stateLabel}</Badge>
+        {isGrok && account.state === "reauth_required" ? (
+          <p
+            data-testid="provider-account-reauth-hint"
+            className="mt-1 max-w-56 text-xs text-muted-foreground"
+          >
+            {t("providerAccounts.reauthHint")}
+          </p>
+        ) : null}
+        {isGrok && account.sourceSetup ? (
+          <GrokSourceSetupControls
+            accountKey={account.accountKey}
+            setup={account.sourceSetup}
+            canSync={canWrite && account.state === "active"}
+            stateBusy={stateBusy}
+            onReviewAccess={onReviewGrokAccess}
+          />
+        ) : null}
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+        {formatDateTimeInline(account.lastRefresh)}
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+        {formatDateTimeInline(account.createdAt)}
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+        {formatDateTimeInline(account.updatedAt)}
+      </TableCell>
+      <TableCell className="text-right">
+        {isGrok ? (
+          <div className="flex items-center justify-end gap-1">
+            {lifecycleAction ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="provider-account-state-action"
+                disabled={!canWrite || stateBusy}
+                onClick={() => onSetState(account, lifecycleAction.target)}
+              >
+                <lifecycleAction.Icon className="h-4 w-4" />
+                {t(lifecycleAction.labelKey)}
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!canWrite || deleteBusy}
+              onClick={() => onDelete({ provider: account.provider, accountKey: account.accountKey })}
+            >
+              <Trash2 className="h-4 w-4" />
+              {t("providerAccounts.delete")}
+            </Button>
+          </div>
+        ) : null}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+export function ProviderAccountsSection() {
+  const { t } = useTranslation();
+  const canRead = usePermission("conversations:read");
+  const canWrite = usePermission("accounts:write");
+  const [providerFilter, setProviderFilter] = useState<string>("all");
+  const onboardDialog = useDialogState();
+  const grokDeviceDialog = useDialogState();
+  const deleteDialog = useDialogState<DeleteTarget>();
+  const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
+  const grokAccessDialog = useDialogState<{ accountKey: string }>();
+  const canReviewGrokAccess = useAuthStore(canManageGrokAccess);
+  const reviewGrokAccess = (accountKey: string) => grokAccessDialog.show({ accountKey });
+  const grokDevice = useGrokDeviceAuth({
+    onSuccess: (accountKey) => {
+      closeGrokDeviceDialog(false);
+      if (accountKey) reviewGrokAccess(accountKey);
+    },
+  });
+  const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
+  const accounts = useMemo(() => query.data ?? [], [query.data]);
+  const error =
+    getErrorMessageOrNull(query.error) ||
+    getErrorMessageOrNull(deleteMutation.error) ||
+    getErrorMessageOrNull(stateMutation.error);
+  const pendingStateKey = stateMutation.isPending
+    ? `${stateMutation.variables?.provider}:${stateMutation.variables?.accountKey}`
+    : null;
+
+  function closeGrokDeviceDialog(nextOpen: boolean) {
+    grokDeviceDialog.onOpenChange(nextOpen);
+    if (!nextOpen) {
+      grokDevice.reset();
+    }
+  }
+
+  if (!canRead) {
+    return null;
+  }
+
+  return (
+    <section
+      data-testid="provider-accounts-section"
+      aria-label={t("providerAccounts.title")}
+      className="space-y-4 rounded-xl border bg-card p-3 sm:p-4"
+    >
+      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1 sm:flex-[1_1_20rem]">
+          <h2 className="text-lg font-semibold tracking-tight">{t("providerAccounts.title")}</h2>
+          <p className="text-sm text-muted-foreground">{t("providerAccounts.description")}</p>
+        </div>
+        <div
+          data-testid="provider-accounts-toolbar"
+          className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+        >
+          <Select value={providerFilter} onValueChange={setProviderFilter} disabled={query.isPending}>
+            <SelectTrigger
+              data-testid="provider-accounts-filter"
+              aria-label={t("providerAccounts.filter.label")}
+              className="w-full sm:w-44"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("providerAccounts.filter.all")}</SelectItem>
+              {PROVIDER_ACCOUNT_PROVIDERS.map((provider) => (
+                <SelectItem key={provider.value} value={provider.value}>
+                  {t(provider.labelKey)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            data-testid="provider-accounts-add"
+            onClick={() => onboardDialog.show()}
+            disabled={!canWrite}
+          >
+            <Plus className="h-4 w-4" />
+            {t("providerAccounts.actions.add")}
+          </Button>
+          <Button
+            data-testid="provider-accounts-grok-device"
+            variant="outline"
+            onClick={() => {
+              grokDevice.reset();
+              grokDeviceDialog.show();
+            }}
+            disabled={!canWrite}
+          >
+            <Smartphone className="h-4 w-4" />
+            {t("providerAccounts.grokDevice.action")}
+          </Button>
+        </div>
+      </div>
+
+      {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+
+      {query.isPending ? (
+        <div data-testid="provider-accounts-loading" className="space-y-2">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-2/3" />
+        </div>
+      ) : accounts.length === 0 ? (
+        <EmptyState
+          icon={KeyRound}
+          title={t("providerAccounts.table.empty")}
+          description={t("providerAccounts.table.emptyDescription")}
+        />
+      ) : (
+        <div data-testid="provider-accounts-table-wrapper" className="min-w-0 overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("providerAccounts.table.provider")}</TableHead>
+                <TableHead>{t("providerAccounts.table.displayName")}</TableHead>
+                <TableHead>{t("providerAccounts.table.email")}</TableHead>
+                <TableHead>{t("providerAccounts.table.accountKey")}</TableHead>
+                <TableHead>{t("providerAccounts.table.state")}</TableHead>
+                <TableHead>{t("providerAccounts.table.lastRefresh")}</TableHead>
+                <TableHead>{t("providerAccounts.table.createdAt")}</TableHead>
+                <TableHead>{t("providerAccounts.table.updatedAt")}</TableHead>
+                <TableHead className="text-right">{t("providerAccounts.table.actions")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {accounts.map((account) => (
+                <ProviderAccountRow
+                  key={`${account.provider}:${account.accountKey}`}
+                  account={account}
+                  canWrite={canWrite}
+                  onReviewGrokAccess={canReviewGrokAccess ? reviewGrokAccess : undefined}
+                  deleteBusy={deleteMutation.isPending}
+                  stateBusy={pendingStateKey === `${account.provider}:${account.accountKey}`}
+                  onDelete={(target) => deleteDialog.show(target)}
+                  onSetState={(rowAccount, target) => {
+                    void stateMutation
+                      .mutateAsync({
+                        provider: rowAccount.provider,
+                        accountKey: rowAccount.accountKey,
+                        state: target,
+                      })
+                      .catch(() => null);
+                  }}
+                />
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      <GrokDeviceAuthDialog
+        open={grokDeviceDialog.open}
+        state={grokDevice.state}
+        onOpenChange={closeGrokDeviceDialog}
+        onStart={grokDevice.start}
+      />
+
+      {grokAccessDialog.data && (
+        <GrokAccessDialog
+          key={grokAccessDialog.data.accountKey}
+          accountKey={grokAccessDialog.data.accountKey}
+          canManage={canReviewGrokAccess}
+          canSync={canWrite}
+          onClose={grokAccessDialog.hide}
+        />
+      )}
+
+      <ProviderAccountOnboardDialog
+        open={onboardDialog.open}
+        busy={onboardMutation.isPending}
+        error={getErrorMessageOrNull(onboardMutation.error)}
+        onOpenChange={onboardDialog.onOpenChange}
+        onOnboard={(payload) => onboardMutation.mutateAsync(payload)}
+      />
+
+      <ConfirmDialog
+        open={deleteDialog.open}
+        title={t("providerAccounts.deleteDialog.title")}
+        description={t("providerAccounts.deleteDialog.description", {
+          provider: deleteDialog.data?.provider ?? "",
+          accountKey: deleteDialog.data?.accountKey ?? "",
+        })}
+        confirmLabel={t("providerAccounts.deleteDialog.confirm")}
+        cancelLabel={t("common.cancel")}
+        onOpenChange={deleteDialog.onOpenChange}
+        onConfirm={() => {
+          if (!deleteDialog.data) {
+            return;
+          }
+          void deleteMutation.mutateAsync(deleteDialog.data).finally(() => deleteDialog.hide());
+        }}
+      />
+    </section>
+  );
+}

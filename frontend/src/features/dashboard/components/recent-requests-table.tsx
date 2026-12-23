@@ -237,6 +237,21 @@ function RequestLogTableHead({
   );
 }
 
+const MIN_VISIBLE_GROK_COST_USD = 0.000001;
+const grokCostFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+
+function formatGrokRequestCost(request: RequestLog): string | null {
+  const { costUsd, usageOrigin } = request;
+  if (costUsd == null || (costUsd === 0 && usageOrigin == null)) return null;
+  if (costUsd === 0) return formatCurrency(costUsd);
+  if (costUsd < MIN_VISIBLE_GROK_COST_USD) return `<${grokCostFormatter.format(MIN_VISIBLE_GROK_COST_USD)}`;
+  return grokCostFormatter.format(costUsd);
+}
+
 function formatRequestCostSummary(request: RequestLog | null, t: ReturnType<typeof useTranslation>["t"]): string | null {
   if (!request || request.status !== "ok") {
     return null;
@@ -334,8 +349,14 @@ export function RecentRequestsTable({
   const blurred = usePrivacyStore((s) => s.blurred);
   // User agent, client IP and the archive panel are served only with `conversations:read`.
   const canReadConversations = usePermission("conversations:read");
+  const canWriteAccounts = usePermission("accounts:write");
+  const canSeeGrokRoute = canReadConversations && canWriteAccounts;
+  const selectedGrokRef = canSeeGrokRoute ? selectedRequest?.providerAccountRef : null;
+  const selectedRouteReason = canSeeGrokRoute ? selectedRequest?.routeReason : null;
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
-  const selectedRequestCostSummary = formatRequestCostSummary(selectedRequest, t);
+  const selectedGrokRequest = selectedRequest?.modelSourceKind === "grok_subscription" ? selectedRequest : null;
+  const selectedGrokCost = selectedGrokRequest ? formatGrokRequestCost(selectedGrokRequest) : null;
+  const selectedRequestCostSummary = selectedGrokRequest ? null : formatRequestCostSummary(selectedRequest, t);
   const visibleColumns = configuredVisibleColumns ?? ALL_REQUEST_LOG_COLUMNS;
   const visibleColumnSet = useMemo(() => new Set(visibleColumns), [visibleColumns]);
   const hasConfiguredLayout =
@@ -422,6 +443,7 @@ export function RecentRequestsTable({
           <TableBody>
             {requests.map((request) => {
               const time = formatDateTimeLines(request.requestedAt, dateDisplayFormat);
+              const grokRef = canSeeGrokRoute ? request.providerAccountRef : null;
               const accountLabel = request.accountId ? (accountLabelMap.get(request.accountId) ?? request.accountId) : t("dashboard.requests.unassigned");
               const isEmailLabel = !!(request.accountId && emailLabelIds.has(request.accountId));
               const errorPreview = request.errorMessage || request.errorCode || "-";
@@ -443,11 +465,14 @@ export function RecentRequestsTable({
                     </div>
                   </TableCell> : null}
                   {isColumnVisible("account") ? <TableCell className="truncate align-top text-sm">
-                    {isEmailLabel && blurred ? (
-                      <span className="privacy-blur">{accountLabel}</span>
-                    ) : (
-                      accountLabel
-                    )}
+                    {request.accountId || !grokRef ? (
+                      isEmailLabel && blurred ? <span className="privacy-blur">{accountLabel}</span> : accountLabel
+                    ) : null}
+                    {grokRef ? (
+                      <div data-testid="request-grok-account-ref" className="font-mono text-xs" title={t("common.grokAccountRef.label")}>
+                        {grokRef.slice(0, 8)}…
+                      </div>
+                    ) : null}
                     {request.modelSourceId ? (
                       <div className="mt-1">
                         <Badge
@@ -531,9 +556,11 @@ export function RecentRequestsTable({
                   {isColumnVisible("tokens") ? <TableCell className="text-right align-top font-mono text-xs tabular-nums">
                     <div className="leading-tight">
                       <div>{formatCompactNumber(request.tokens)}</div>
-                      {request.cachedInputTokens != null && request.cachedInputTokens > 0 && (
+                      {(request.cacheReported != null || (request.cachedInputTokens ?? 0) > 0) && (
                         <div className="text-[11px] text-muted-foreground">
-                          {t("common.units.cachedShort", { count: formatCompactNumber(request.cachedInputTokens) })}
+                          {t("common.units.cachedShort", {
+                            count: request.cachedInputTokens == null ? "—" : formatCompactNumber(request.cachedInputTokens),
+                          })}
                         </div>
                       )}
                       {request.reasoningTokens != null ? (
@@ -545,10 +572,20 @@ export function RecentRequestsTable({
                       ) : null}
                     </div>
                   </TableCell> : null}
-                  {isColumnVisible("cost") ? <TableCell className="text-right align-top font-mono text-xs tabular-nums">
-                    {formatCurrency(request.costUsd)}
+                  {isColumnVisible("cost") ? <TableCell
+                    className="wrap-anywhere text-right align-top font-mono text-xs whitespace-normal tabular-nums"
+                    data-testid={request.modelSourceKind === "grok_subscription" ? "request-grok-cost" : undefined}
+                  >
+                    {request.modelSourceKind === "grok_subscription"
+                      ? formatGrokRequestCost(request) ?? "—"
+                      : formatCurrency(request.costUsd)}
                   </TableCell> : null}
                   {isColumnVisible("details") ? <TableCell className="pr-4 align-top whitespace-normal">
+                    {request.imageOutcomeUnknown === true ? (
+                      <p className="mb-2 wrap-anywhere text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+                        {t("dashboard.requestDetails.imageOutcomeUnknown")}
+                      </p>
+                    ) : null}
                     {hasError ? (
                       <div className="space-y-2">
                         {request.errorCode ? (
@@ -619,14 +656,20 @@ export function RecentRequestsTable({
                 compactCopy
               />
               <RequestDetailField
-                label={t("dashboard.requestDetails.accountId", { defaultValue: "Account ID" })}
-                value={selectedRequest?.accountId ?? "—"}
+                label={selectedGrokRef ? t("common.grokAccountRef.label") : t("dashboard.requestDetails.accountId")}
+                value={selectedGrokRef ?? selectedRequest?.accountId ?? "—"}
                 mono
-                copyValue={selectedRequest?.accountId ?? undefined}
-                copyLabel={t("dashboard.requestDetails.copyAccountId", { defaultValue: "Copy account ID" })}
+                copyValue={selectedGrokRef ?? selectedRequest?.accountId ?? undefined}
+                copyLabel={selectedGrokRef ? t("common.grokAccountRef.copy") : t("dashboard.requestDetails.copyAccountId")}
                 compactCopy
               />
               <div className="grid gap-3 sm:grid-cols-3">
+                {selectedRouteReason ? (
+                  <RequestDetailField label={t("dashboard.requestDetails.grokRouteReason")} value={t(`dashboard.requestDetails.grokRoute.${selectedRouteReason}`)} />
+                ) : null}
+                {selectedRequest?.usageOrigin ? (
+                  <RequestDetailField label={t("dashboard.requestDetails.tokenUsageOrigin")} value={t(`dashboard.requestDetails.usageOrigin.${selectedRequest.usageOrigin}`)} />
+                ) : null}
                 <RequestDetailField label={t("dashboard.requests.columns.status")} value={selectedRequest ? t(`dashboard.requestStatus.${selectedRequest.status}`, { defaultValue: REQUEST_STATUS_LABELS[selectedRequest.status] ?? selectedRequest.status }) : "—"} />
                 <RequestDetailField label={t("dashboard.requests.columns.model")} value={selectedRequest ? formatModelLabel(selectedRequest.model, selectedRequest.reasoningEffort, selectedRequest.actualServiceTier ?? selectedRequest.serviceTier) : "—"} mono />
                 <RequestDetailField label={t("dashboard.requestDetails.requestKind")} value={selectedRequest ? (REQUEST_KIND_LABELS[selectedRequest.requestKind] ?? selectedRequest.requestKind) : "—"} />
@@ -786,6 +829,18 @@ export function RecentRequestsTable({
               />
             ) : null}
 
+            {selectedGrokRequest ? (
+              <div className="space-y-2" data-testid="request-grok-cost-details">
+                <h3 className="text-sm font-medium">{t("dashboard.requestDetails.grokCost.title")}</h3>
+                <p className="font-mono text-sm">{selectedGrokCost ?? "—"}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t(selectedGrokCost === null
+                    ? "dashboard.requestDetails.grokCost.unavailable"
+                    : "dashboard.requestDetails.grokCost.disclaimer")}
+                </p>
+              </div>
+            ) : null}
+
             {selectedRequestCostSummary ? (
               <div className="space-y-2">
                 <h3 className="text-sm font-medium">{t("dashboard.requests.columns.cost")}</h3>
@@ -795,6 +850,12 @@ export function RecentRequestsTable({
                   </p>
                 </div>
               </div>
+            ) : null}
+
+            {selectedRequest?.imageOutcomeUnknown === true ? (
+              <p className="wrap-anywhere text-sm leading-relaxed text-amber-700 dark:text-amber-400">
+                {t("dashboard.requestDetails.imageOutcomeUnknown")}
+              </p>
             ) : null}
 
             <div className="space-y-2">

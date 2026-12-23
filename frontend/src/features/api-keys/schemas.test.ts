@@ -341,3 +341,14 @@ describe("LimitRuleCreateSchema", () => {
     expect(result.success).toBe(false);
   });
 });
+
+
+describe("expectedSourcePolicy", () => {
+  it("preserves the full conditional snapshot and requires an explicit replacement", () => {
+    const expectedSourcePolicy = { sourceAssignmentScopeEnabled: true, assignedSourceIds: [], allowedModels: null, enforcedModel: null, isActive: false };
+    const payload = { assignedSourceIds: [], expectedSourcePolicy };
+    expect(ApiKeyUpdateRequestSchema.parse(payload)).toEqual(payload);
+    expect(ApiKeyUpdateRequestSchema.safeParse({ expectedSourcePolicy }).success).toBe(false);
+    expect(ApiKeyUpdateRequestSchema.safeParse({ assignedSourceIds: [], expectedSourcePolicy: { ...expectedSourcePolicy, isActive: undefined } }).success).toBe(false);
+  });
+});

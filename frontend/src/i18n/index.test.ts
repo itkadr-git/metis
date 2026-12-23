@@ -4,6 +4,7 @@ import i18n, { normalizeSupportedLanguage } from "@/i18n";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import ko from "@/i18n/locales/ko.json";
+import ru from "@/i18n/locales/ru.json";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 afterEach(async () => {
@@ -12,7 +13,7 @@ afterEach(async () => {
 
 function upstreamKeys(resource: Record<string, string>) {
   return Object.keys(resource).filter(
-    (key) => key !== "common.russian" && key !== "nav.autologin" && !key.startsWith("autologin."),
+    (key) => key !== "common.russian" && !key.startsWith("autologin."),
   ).sort();
 }
 
@@ -59,20 +60,48 @@ describe("normalizeSupportedLanguage", () => {
   });
 });
 
+describe("Russian operator interface", () => {
+  it("covers every English message without losing placeholders or component slots", () => {
+    const messages: Record<string, string> = ru;
+    const parts = (text: string) => (text.match(/\{\{[^}]+\}\}|<\/?\d+\/?>/g) ?? []).sort();
+    const missing = Object.keys(en).filter((key) => !messages[key]?.trim());
+    expect(missing).toHaveLength(0);
+    for (const [key, text] of Object.entries(en)) {
+      expect(parts(messages[key]), key).toEqual(parts(text));
+      if (!key.endsWith("_one")) continue;
+      for (const form of ["few", "many", "other"]) {
+        const name = key.replace(/_one$/, `_${form}`);
+        expect(messages[name]?.trim(), name).toBeTruthy();
+        expect(parts(messages[name]), name).toEqual(parts(text));
+      }
+    }
+  });
+
+  it("selects Russian day counts and displays model access in Russian", async () => {
+    await i18n.changeLanguage(normalizeSupportedLanguage("ru-RU"));
+    expect(i18n.t("accounts.subscription.daysLeft", { count: 1 })).toBe("Остался 1 день");
+    expect(i18n.t("accounts.subscription.daysLeft", { count: 2 })).toBe("Осталось 2 дня");
+    expect(i18n.t("accounts.subscription.daysLeft", { count: 11 })).toBe("Осталось 11 дней");
+    expect(i18n.t("accounts.subscription.daysLeft", { count: 21 })).toBe("Остался 21 день");
+    expect(i18n.t("providerAccounts.grokAccess.action")).toBe("Настроить доступ для API-ключа");
+    expect(i18n.t("dashboard.conversation.summaryWithFilters")).toContain("<3/>");
+  });
+});
+
 describe("locale resources", () => {
   it("loads Russian for regional detections", async () => {
     await i18n.changeLanguage(normalizeSupportedLanguage("ru-RU"));
 
     expect(i18n.resolvedLanguage).toBe("ru");
     expect(i18n.t("common.russian")).toBe("Русский");
-    expect(i18n.t("nav.autologin")).toBe("Автовход");
+    expect(i18n.t("autologin.title")).toBe("Автоматический вход");
   });
 
   it("keeps Metis branding and falls back to English for untranslated sign-in strings", async () => {
     await i18n.changeLanguage("ja");
 
     expect(i18n.t("auth.appTitle")).toBe("Metis");
-    expect(i18n.t("nav.autologin")).toBe("Sign-in");
+    expect(i18n.t("autologin.title")).toBe("Automatic sign-in");
     expect(i18n.t("common.russian")).toBe("Русский");
   });
 

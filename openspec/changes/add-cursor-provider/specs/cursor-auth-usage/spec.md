@@ -1,0 +1,172 @@
+## ADDED Requirements
+
+### Requirement: API key exchange targets the documented Cursor endpoint
+
+The client SHALL exchange a Cursor API key for an access token by POSTing an
+empty JSON object to `<base>/auth/exchange_user_api_key` with the API key as
+the Bearer credential and the Connect protocol header, and SHALL return the
+response's `accessToken`. A success response without a nonempty `accessToken`
+string SHALL fail as `invalid_response`.
+
+#### Scenario: Successful exchange returns the access token
+
+- **WHEN** the endpoint answers 200 with `{"accessToken": "<jwt>"}`
+- **THEN** the exchange result carries that access token
+- **AND** the request carried the Bearer API key, the JSON content type, the
+  Connect protocol header, and an empty JSON body
+
+#### Scenario: Rejection carries the typed code with a fixed message
+
+- **GIVEN** the endpoint answers 401 with `{"code": "unauthenticated",
+  "message": "invalid api key <api key>"}`
+- **WHEN** the exchange fails
+- **THEN** the raised error carries status 401, the `unauthenticated` code and
+  the fixed exchange failure message
+- **AND** neither the upstream message text nor the API key value appears in
+  the error or any log record
+
+#### Scenario: Unknown upstream code degrades to the status code
+
+- **WHEN** the endpoint answers with an error whose `code` is not a known
+  protocol error code
+- **THEN** the raised error carries the `http_<status>` code and the fixed
+  message while the HTTP status is preserved
+
+#### Scenario: Non-JSON rejection falls back to a status-derived code
+
+- **WHEN** the endpoint answers 502 with an HTML body
+- **THEN** the raised error carries status 502 and the code `http_502`
+
+#### Scenario: Base URL defaults and tolerates overrides
+
+- **WHEN** no base URL override is supplied, and when an override carries a
+  trailing slash
+- **THEN** the default base URL is `https://api2.cursor.sh` and the override
+  is normalized before the endpoint path is appended
+
+### Requirement: IDE token refresh reports the logout requirement
+
+The client SHALL refresh Cursor IDE tokens by POSTing the `refresh_token`
+grant with the fixed public Cursor application client id to
+`<base>/oauth/token`, and SHALL return the response's tokens together with
+its `shouldLogout` flag. A true flag SHALL be returned as `should_logout=true`
+instead of raising, so the caller can force reauthentication; a logged-in
+response without a nonempty access token SHALL fail as `invalid_response`.
+
+#### Scenario: Successful refresh keeps the caller logged in
+
+- **WHEN** the endpoint answers 200 with `access_token`, `id_token`, and
+  `shouldLogout: false`
+- **THEN** the result carries the tokens with `should_logout=false`
+- **AND** the request carried the refresh grant body and no `Authorization`
+  header
+
+#### Scenario: Revoked refresh token signals logout without raising
+
+- **WHEN** the endpoint answers 200 with empty tokens and
+  `shouldLogout: true`
+- **THEN** the result reports `should_logout=true` with the empty tokens
+  instead of raising
+
+#### Scenario: OAuth rejection is mapped
+
+- **WHEN** the endpoint answers 400 with `{"error": "invalid_grant",
+  "error_description": "token expired <refresh token>"}`
+- **THEN** the raised error carries status 400, the `invalid_grant` code and
+  the fixed refresh failure message
+- **AND** the upstream description text appears in neither the error nor any
+  log record
+
+### Requirement: Current period usage is parsed from the dashboard Connect RPC
+
+The client SHALL fetch usage by POSTing an empty JSON object to
+`<base>/aiserver.v1.DashboardService/GetCurrentPeriodUsage` with the access
+token as the Bearer credential and the Connect protocol header, and SHALL
+parse the response into a typed snapshot. A 200 response whose `planUsage`
+block is missing or malformed SHALL fail as `invalid_response`.
+
+#### Scenario: Documented payload parses into a snapshot
+
+- **WHEN** the endpoint answers 200 with the documented usage payload
+- **THEN** the snapshot carries the cycle bounds as integer unix
+  milliseconds (accepting numeric strings), plan amounts as integer cents,
+  the percentages as floats, the optional spend-limit block with its limit
+  type, the enabled flag and the display message
+- **AND** unknown fields are ignored
+
+#### Scenario: Missing plan usage fails closed
+
+- **WHEN** the endpoint answers 200 without a `planUsage` object
+- **THEN** the fetch raises an `invalid_response` error naming the missing
+  block instead of fabricating a snapshot
+
+#### Scenario: Connect rejection keeps its code
+
+- **WHEN** the endpoint answers 429 with `{"code": "resource_exhausted",
+  "message": "slow down"}`
+- **THEN** the raised error carries status 429, the `resource_exhausted` code
+  and the fixed usage-fetch failure message
+
+### Requirement: Response reads are bounded and oversized bodies fail closed
+
+Every Cursor response body read SHALL stop at a fixed byte limit, and a body
+that exceeds it SHALL fail as `invalid_response` regardless of status,
+leaving no unbounded read behind.
+
+#### Scenario: Oversized success body is rejected
+
+- **WHEN** a 200 response body exceeds the fixed byte limit
+- **THEN** the call raises an `invalid_response` error naming the size limit
+  and the read stops at the cap
+
+### Requirement: All exchanges stay behind the egress opt-in guard
+
+Every Cursor exchange SHALL be performed either through a resolved upstream
+route (with the caller optionally supplying the route transport client) or,
+only with `allow_direct_egress=True`, through the shared pooled aiohttp
+session. Calling any exchange without a route and without the opt-in SHALL
+fail fast before any network I/O.
+
+#### Scenario: Direct egress without opt-in fails fast
+
+- **GIVEN** no route and no `allow_direct_egress` opt-in
+- **WHEN** the exchange, refresh, or usage fetch is called
+- **THEN** it raises before contacting the network
+
+#### Scenario: Routed exchange reuses the supplied transport client
+
+- **WHEN** the exchange runs through a route with a supplied transport
+  client
+- **THEN** the request is a POST to the exchange URL carrying the route, the
+  Bearer header and the Connect protocol header
+- **AND** the supplied client remains owned by the caller and is not closed
+  by the exchange
+
+### Requirement: Transport failures and logs are credential safe
+
+Transport failures SHALL map to the fixed `transport_error` code and a fixed
+credential-free message, unchained from the transport exception. Failure logs
+SHALL carry only the operation, request id, status and exception class name,
+and token values SHALL never appear in messages or logs. Upstream error text
+SHALL never be carried in a message; an upstream code SHALL pass through only
+when it matches a known protocol error code, else it degrades to
+`http_<status>`.
+
+#### Scenario: Transport failure carries no proxy credentials
+
+- **GIVEN** a direct-egress POST whose transport raises with an exception
+  text embedding a proxied URL and credentials
+- **WHEN** the failure is mapped
+- **THEN** the raised error has the `transport_error` code and the fixed
+  message
+- **AND** neither the embedded text nor the refresh token appears in the
+  error or the logs
+
+#### Scenario: Upstream error text echoing a credential is never carried
+
+- **GIVEN** an upstream rejection whose `message`, `error_description`, or
+  `code` embeds the credential that was sent
+- **WHEN** the failure is mapped
+- **THEN** the error message is the fixed operation message, a code passes
+  through only when it is a known protocol code, and the credential appears
+  in neither the error nor any log record

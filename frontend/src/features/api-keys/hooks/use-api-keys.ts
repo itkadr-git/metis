@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { isSourcePolicyConflict } from "@/features/api-keys/source-policy";
 
 import {
   createApiKey,
@@ -43,6 +44,7 @@ export function useApiKeys() {
       void queryClient.invalidateQueries({ queryKey: ["api-keys", "list"] });
     },
     onError: (error: Error) => {
+      if (isSourcePolicyConflict(error)) return;
       toast.error(error.message || t("apiKeys.toasts.updateFailed"));
     },
   });

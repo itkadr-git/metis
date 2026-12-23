@@ -61,7 +61,7 @@ RUN apt-get update \
         libsystemd0 libudev1 libuuid1 libzstd1 login.defs openssl passwd \
         perl-base sed util-linux zlib1g \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        openssl-provider-legacy \
+        docker-cli openssl-provider-legacy \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m pip uninstall -y pip setuptools wheel || true \

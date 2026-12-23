@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  GROK_SUBSCRIPTION_BASE_URL,
+  MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   ModelSourceCreateRequestSchema,
   ModelSourceSchema,
   ModelSourcesResponseSchema,
@@ -114,5 +117,95 @@ describe("ModelSourceUpdateRequestSchema", () => {
     });
 
     expect(parsed.isEnabled).toBe(false);
+  });
+});
+
+describe("ModelSourceCreateRequestSchema kind", () => {
+  it("defaults the kind to openai_compatible", () => {
+    const parsed = ModelSourceCreateRequestSchema.parse({
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_OPENAI_COMPATIBLE);
+  });
+
+  it("accepts a grok_subscription create payload", () => {
+    const parsed = ModelSourceCreateRequestSchema.parse({
+      kind: MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+      name: "Grok",
+      baseUrl: GROK_SUBSCRIPTION_BASE_URL,
+      supportsResponses: true,
+      models: [
+        {
+          model: "grok/beta-coder",
+          rawMetadataJson: '{"upstream_model":"grok-code-fast-1"}',
+        },
+      ],
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_GROK_SUBSCRIPTION);
+    expect(parsed.baseUrl).toBe(GROK_SUBSCRIPTION_BASE_URL);
+    expect(parsed.models[0].model).toBe("grok/beta-coder");
+    expect(parsed.models[0].rawMetadataJson).toBe('{"upstream_model":"grok-code-fast-1"}');
+  });
+
+  it("rejects unknown kinds", () => {
+    expect(() =>
+      ModelSourceCreateRequestSchema.parse({
+        kind: "vertex_ai",
+        name: "Vertex",
+        baseUrl: "https://aiplatform.googleapis.com/v1",
+      }),
+    ).toThrow();
+  });
+});
+
+describe("ModelSourceUpdateRequestSchema kind", () => {
+  it("accepts an update without a kind", () => {
+    const parsed = ModelSourceUpdateRequestSchema.parse({ isEnabled: false });
+
+    expect(parsed.kind).toBeUndefined();
+    expect(parsed.isEnabled).toBe(false);
+  });
+
+  it("accepts the stored kind echoed back", () => {
+    const parsed = ModelSourceUpdateRequestSchema.parse({
+      kind: MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+      name: "Grok",
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_GROK_SUBSCRIPTION);
+  });
+
+  it("rejects unknown kinds", () => {
+    expect(() =>
+      ModelSourceUpdateRequestSchema.parse({ kind: "bedrock" }),
+    ).toThrow();
+  });
+});
+
+describe("ModelSourceSchema kind", () => {
+  it("parses a grok_subscription source row with its mapping metadata", () => {
+    const parsed = ModelSourceSchema.parse({
+      ...BASE_SOURCE,
+      id: "src_grok",
+      kind: MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+      baseUrl: GROK_SUBSCRIPTION_BASE_URL,
+      supportsChatCompletions: false,
+      supportsResponses: true,
+      models: [
+        {
+          ...BASE_SOURCE.models[0],
+          id: 2,
+          sourceId: "src_grok",
+          model: "grok/beta-coder",
+          rawMetadataJson: '{"upstream_model":"grok-code-fast-1"}',
+        },
+      ],
+    });
+
+    expect(parsed.kind).toBe(MODEL_SOURCE_KIND_GROK_SUBSCRIPTION);
+    expect(parsed.models[0].model).toBe("grok/beta-coder");
   });
 });

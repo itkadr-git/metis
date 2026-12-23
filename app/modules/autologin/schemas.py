@@ -25,6 +25,7 @@ class AutologinQueuePosition(DashboardModel):
 class AutologinAccount(DashboardModel):
     n: int
     label: str = ""
+    provider: str = "openai"
     state: str
     state_ru: str | None = None
     error: str | None = None
@@ -44,6 +45,7 @@ class AutologinAccountsResponse(DashboardModel):
 
 class AutologinImportRequest(DashboardModel):
     text: str = Field(min_length=1, max_length=64 * 1024)
+    provider: str = Field(default="openai", pattern=r"^(openai|grok)$")
     record_separator: str | None = Field(default=None, max_length=32)
     email_password_separator: str | None = Field(default=None, max_length=32)
     password_totp_separator: str | None = Field(default=None, max_length=32)

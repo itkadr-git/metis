@@ -23,6 +23,8 @@ const RESTRICTED_PATHS = [
   "/api/api-keys",
   "/api/settings/upstream-proxy",
   "/api/settings/runtime/connect-address",
+  "/api/diagnostics/cache-isolation-probe",
+  "/api/accounts/acc_primary/routing-observation",
   "/api/sticky-sessions",
   "/api/oauth/status",
 ];
@@ -92,6 +94,7 @@ function useGuestSession() {
 describe("guest restricted surfaces integration", () => {
   beforeEach(() => {
     useAuthStore.setState({ role: "admin", permissions: ADMIN_PERMISSIONS, canWrite: true, initialized: false });
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [] })));
   });
 
   afterEach(() => {
@@ -206,6 +209,13 @@ describe("guest restricted surfaces integration", () => {
   });
 
   it("keeps requesting the restricted reads for writers (regression)", async () => {
+    server.use(
+      http.get("/api/diagnostics/cache-isolation-probe", () => HttpResponse.json({
+        seedRepetitions: 1, totalCalls: 0, estimatedInputTokensPerCall: 0, estimatedTotalInputTokens: 0,
+        maxSeedRepetitions: 3, maxOtherAccounts: 3,
+        pressure: { underPressure: false, selectableAccountCount: 0, eligibleAccountCount: 0, pressuredAccountCount: 0 },
+      })),
+    );
     const paths = spyRequestPaths();
     window.history.pushState({}, "", "/settings?advanced=1");
 
@@ -235,6 +245,11 @@ describe("guest restricted surfaces integration", () => {
       http.get("/api/settings/runtime/connect-address", () =>
         HttpResponse.json({ connectAddress: "lb.example:2455" }),
       ),
+      http.get("/api/accounts/:accountId/routing-observation", ({ params }) => HttpResponse.json({
+        accountId: params.accountId, scope: "replica_local", healthTier: 0, recentErrors: 0,
+        inflightStreams: 0, inflightResponseCreates: 0, lastSelectedAt: null,
+        cooldownUntil: null, overloadBackoffUntil: null, burstBackoffUntil: null,
+      })),
     );
     const paths = spyRequestPaths();
     window.history.pushState({}, "", "/accounts");

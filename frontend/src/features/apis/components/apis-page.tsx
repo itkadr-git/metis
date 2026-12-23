@@ -13,6 +13,7 @@ import type {
 } from "@/features/api-keys/schemas";
 import { ApiKeyCreatedDialog } from "@/features/api-keys/components/api-key-created-dialog";
 import { ApiKeysOverview } from "@/features/api-keys/components/api-keys-overview";
+import { isSourcePolicyConflict } from "@/features/api-keys/source-policy";
 import { ApiDetail } from "@/features/apis/components/api-detail";
 import { ApiList } from "@/features/apis/components/api-list";
 import { ApisSkeleton } from "@/features/apis/components/apis-skeleton";
@@ -95,7 +96,7 @@ export function ApisPage() {
 
 	const mutationError =
 		getErrorMessageOrNull(createMutation.error) ||
-		getErrorMessageOrNull(updateMutation.error) ||
+		(!isSourcePolicyConflict(updateMutation.error) && getErrorMessageOrNull(updateMutation.error)) ||
 		getErrorMessageOrNull(deleteMutation.error) ||
 		getErrorMessageOrNull(regenerateMutation.error);
 	const listError = getErrorMessageOrNull(apiKeysQuery.error);

@@ -422,6 +422,7 @@ from app.modules.proxy.durable_bridge_coordinator import (
     DurableBridgeLookup as DurableBridgeLookup,
 )
 from app.modules.proxy.helpers import (
+    _is_stream_model_rejection,
     _normalize_error_code,
     classify_upstream_failure,
     is_account_neutral_safety_policy_rejection,
@@ -1544,7 +1545,7 @@ def _should_retry_stream_error(
             settlement is not None
             and settlement.model_rejection_retry_allowed
             and not is_upstream_model_capacity_error(message)
-            and code == "model_not_found"
+            and _is_stream_model_rejection(code, message, settlement.model)
             and settlement.response_id is None
             and not settlement.downstream_visible
         )
@@ -1573,6 +1574,7 @@ async def _finalize_stream_request_log(
     request_id: str,
     response_id: str,
     model: str | None,
+    image_log_model: str | None,
     attempt_started_at: float,
     status: str,
     error_code: str | None,
@@ -1630,6 +1632,7 @@ async def _finalize_stream_request_log(
         request_id=response_id,
         archive_request_id=request_id,
         model=model,
+        image_log_model=image_log_model,
         latency_ms=int((clock.monotonic() - attempt_started_at) * 1000),
         status=status,
         error_code=error_code,

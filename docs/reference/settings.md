@@ -7,7 +7,7 @@ Regenerate with `uv run python scripts/generate_settings_reference.py`;
 `tests/unit/test_settings_reference.py` fails when this page drifts from
 `app/core/config/settings.py`.
 
-codex-lb currently exposes 97 settings. Every setting is an environment
+codex-lb currently exposes 104 settings. Every setting is an environment
 variable, normally with the `CODEX_LB_` prefix (process environment or `.env` /
 `.env.local` next to the process); aliased settings list every accepted name.
 All defaults work with zero configuration —
@@ -279,6 +279,13 @@ anything else belongs in `app/core/config/settings.py`.
 
 | Environment variable | Tier | Type | Default |
 | --- | --- | --- | --- |
+| `AUTOLOGIN_API_BASE_URL` (alias `CODEX_LB_AUTOLOGIN_API_BASE_URL`) | T1 | `str \| None` | `None` |
+| `AUTOLOGIN_API_TOKEN` (alias `CODEX_LB_AUTOLOGIN_API_TOKEN`) | T2 | `str \| None` | `None` |
+| `AUTOLOGIN_API_TOKEN_FILE` (alias `CODEX_LB_AUTOLOGIN_API_TOKEN_FILE`) | T1 | `Path \| None` | `None` |
+| `AUTOLOGIN_BACKEND` (alias `CODEX_LB_AUTOLOGIN_BACKEND`) | T4 | `'connector' \| 'internal'` | `'connector'` |
+| `AUTOLOGIN_BROWSER_HOST_DATA_ROOT` (alias `CODEX_LB_AUTOLOGIN_BROWSER_HOST_DATA_ROOT`) | T1 | `Path \| None` | `None` |
+| `AUTOLOGIN_BROWSER_IMAGE` (alias `CODEX_LB_AUTOLOGIN_BROWSER_IMAGE`) | T1 | `str \| None` | `None` |
+| `AUTOLOGIN_BROWSER_NETWORK` (alias `CODEX_LB_AUTOLOGIN_BROWSER_NETWORK`) | T1 | `str \| None` | `None` |
 | `CODEX_LB_EVENT_LOOP_LAG_WARN_THRESHOLD_SECONDS` | T1 | `float` | `0.5` |
 | `CODEX_LB_TELEMETRY_ENABLED` | T3 (dashboard) | `bool \| None` | `None` |
 | `CODEX_LB_TELEMETRY_ENDPOINT` | T1 | `str` | `'https://telemetry.tokmaxxing.com'` |

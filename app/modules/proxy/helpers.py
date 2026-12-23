@@ -117,11 +117,21 @@ def _is_account_model_unsupported_error(
     model: str | None,
 ) -> bool:
     """Match only the account-entitlement rejection for the requested model."""
-    if code not in {"invalid_request_error", "model_not_found"} or message is None or model is None:
+    return code in {"invalid_request_error", "model_not_found"} and _matches_account_model_message(message, model)
+
+
+def _matches_account_model_message(message: str | None, model: str | None) -> bool:
+    if not message or not model:
         return False
-    normalized_message = " ".join(message.split())
     expected_message = f"The '{model}' model is not supported when using Codex with a ChatGPT account."
-    return normalized_message == expected_message
+    return " ".join(message.split()) == expected_message
+
+
+def _is_stream_model_rejection(code: str, message: str | None, model: str) -> bool:
+    """Code-less SSE errors normalize to upstream_error; only the full sentence identifies the model."""
+    return code == "model_not_found" or (
+        code in {"invalid_request_error", "upstream_error"} and _matches_account_model_message(message, model)
+    )
 
 
 def is_upstream_model_capacity_error(message: str | None) -> bool:

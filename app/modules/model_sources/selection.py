@@ -17,6 +17,8 @@ from app.core.openai.model_registry import get_model_registry
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX
+from app.modules.model_sources.grok_policy import grok_source_allowed
 from app.modules.model_sources.repository import ModelSourcesRepository
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,38 @@ def allowed_source_ids_for_api_key(api_key: ApiKeyData | None) -> set[str] | Non
     if api_key is None or not api_key.source_assignment_scope_enabled:
         return None
     return set(api_key.assigned_source_ids)
+
+
+def grok_owned_model_candidates(model: str | None, *, raw_model: str | None = None) -> list[str]:
+    """Request candidates that carry the reserved public ``grok/<slug>`` id space.
+
+    ``grok_subscription`` model rows store the public exact id ``grok/<slug>``,
+    so a candidate carrying that prefix is Grok-owned by construction: it can
+    only ever be served by a Grok subscription source, never by a subscription
+    account. Both the HTTP handlers and the WebSocket ownership lookup call
+    this before spending any database query -- a request without a
+    ``grok/``-prefixed candidate keeps every existing path unchanged.
+    """
+    candidates = [candidate for candidate in (raw_model, model) if candidate]
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(GROK_MODEL_ID_PREFIX)))
+
+
+async def find_grok_subscription_claim(model: str) -> ModelSource | None:
+    """The Grok subscription source claiming ``model``, whatever its state.
+
+    Thin async wrapper over the repository's ownership probe so callers do not
+    each open a session; the returned row carries its models, and the session
+    boundary detaches it so the caller can read attributes afterwards.
+    """
+    async with get_background_session() as session:
+        claim = await ModelSourcesRepository(session).find_grok_subscription_claim_for_model(model)
+        detach_session_objects(session)
+        return claim
+
+
+async def grok_model_is_claimed(model: str) -> bool:
+    """Whether the current Grok owner or an unbound legacy source declares ``model``."""
+    return await find_grok_subscription_claim(model) is not None
 
 
 async def select_responses_model_source(
@@ -74,11 +108,15 @@ async def select_responses_model_source(
             source = await repository.find_responses_source_for_model(
                 candidate,
                 allowed_source_ids=assigned_source_ids,
-                require_streaming=require_streaming,
+                # Both Grok representations consume the same upstream SSE stream.
+                require_streaming=require_streaming or candidate.startswith(GROK_MODEL_ID_PREFIX),
                 only_disabled=only_disabled,
             )
-            if source is not None:
-                break
+            if source is None:
+                continue
+            if candidate.startswith(GROK_MODEL_ID_PREFIX) and not grok_source_allowed(source, assigned_source_ids):
+                continue
+            break
         else:
             source = None
         # ``close_session`` rolls back the read transaction, which would
@@ -105,8 +143,8 @@ async def resolve_responses_model_source_ownership(
 
     Used by the WebSocket path, which cannot forward to a model source: a
     resolved source-owned model fails the session so the client falls back to
-    HTTP, while an unavailable catalog preserves the pre-guard subscription
-    path.
+    HTTP. Grok ownership is known before lookup; a failed catalog probe for
+    other names preserves the pre-guard subscription path.
 
     Disabled-source ownership counts as ownership here: the WebSocket transport
     cannot serve a source-owned model regardless of the source's enabled state,
@@ -122,6 +160,10 @@ async def resolve_responses_model_source_ownership(
     model, matching how the HTTP handlers build their candidate list: an
     enforced model that resolves to a source must not slip through to
     subscription-account selection.
+
+    The reserved ``grok/`` prefix decides ownership before any catalog
+    access. The HTTP transport is responsible for the specific source or
+    policy refusal, even when the source database is unavailable.
 
     ``raw_model`` is the client's requested model captured before request
     preparation normalized aliases (``gpt-5-high`` -> ``gpt-5``), mirroring the
@@ -141,6 +183,8 @@ async def resolve_responses_model_source_ownership(
     raw = raw_model if raw_model is not None else effective_model_for_api_key(api_key, model)
     if not model and not raw:
         return ResponsesModelSourceOwnership.NOT_SOURCE_OWNED
+    if grok_owned_model_candidates(model, raw_model=raw):
+        return ResponsesModelSourceOwnership.SOURCE_OWNED
     try:
         is_source_owned = (
             await select_responses_model_source(

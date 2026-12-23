@@ -30,9 +30,9 @@ export function TimeframeSelect({ value, onChange }: TimeframeSelectProps) {
       </SelectTrigger>
       <SelectContent align="start">
         <SelectItem value="all">{t("common.time.all")}</SelectItem>
-        <SelectItem value="1h">1h</SelectItem>
-        <SelectItem value="24h">24h</SelectItem>
-        <SelectItem value="7d">7d</SelectItem>
+        <SelectItem value="1h">{t("formatters.duration.hours", { count: 1 })}</SelectItem>
+        <SelectItem value="24h">{t("formatters.duration.hours", { count: 24 })}</SelectItem>
+        <SelectItem value="7d">{t("formatters.duration.days", { count: 7 })}</SelectItem>
       </SelectContent>
     </Select>
   );

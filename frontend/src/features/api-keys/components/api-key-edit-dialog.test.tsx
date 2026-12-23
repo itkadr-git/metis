@@ -66,6 +66,28 @@ describe("ApiKeyEditDialog", () => {
     ).toBeInTheDocument();
   });
 
+  it("discards an undone source suggestion without resetting scoped accounts or writing settings", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const onOpenChange = vi.fn();
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ accountAssignmentScopeEnabled: true, assignedAccountIds: [] })}
+        suggestedSourceId="src_vllm"
+        onOpenChange={onOpenChange}
+        onSubmit={onSubmit}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "1 selected" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /vLLM/ }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("omits limits from payload when only name changes", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -534,6 +556,7 @@ describe("ApiKeyEditDialog", () => {
     const payload = onSubmit.mock.calls[0][0];
     expect(payload.name).toBe("Renamed key");
     expect("assignedSourceIds" in payload).toBe(false);
+    expect("expectedSourcePolicy" in payload).toBe(false);
   });
 
   it("submits an empty source list when explicitly removing a deny-all source scope", async () => {
@@ -554,7 +577,7 @@ describe("ApiKeyEditDialog", () => {
     );
 
     await user.click(
-      screen.getByRole("checkbox", { name: "Remove source restriction (allow all sources)" }),
+      screen.getByRole("checkbox", { name: "Confirm removal of the source restriction" }),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -562,7 +585,10 @@ describe("ApiKeyEditDialog", () => {
       expect(onSubmit).toHaveBeenCalledTimes(1);
     });
 
-    expect(onSubmit.mock.calls[0][0].assignedSourceIds).toEqual([]);
+    expect(onSubmit.mock.calls[0][0]).toEqual({ assignedSourceIds: [], expectedSourcePolicy: {
+      sourceAssignmentScopeEnabled: true, assignedSourceIds: [], allowedModels: ["gpt-5.1"],
+      enforcedModel: null, isActive: true,
+    } });
   });
 
   it("submits the codex /model checkbox value", async () => {

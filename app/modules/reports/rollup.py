@@ -21,7 +21,7 @@ from app.modules.accounts.usage_time_rollup import (
     floor_to_hour,
     to_dimension,
 )
-from app.modules.reports.filters import _normal_traffic_clause
+from app.modules.reports.filters import _measured_cache_clause, _normal_traffic_clause
 
 logger = logging.getLogger(__name__)
 REPORT_FOLD_SLICE = timedelta(hours=6)
@@ -36,11 +36,15 @@ MEASURES = (
     "reasoning_tokens",
     "reasoning_usage_known_requests",
     "cached_input_tokens",
+    "cache_usage_known_requests",
+    "cache_sample_input_tokens",
+    "cache_sample_cached_tokens",
     "cost_usd",
 )
 
 
 def raw_measures() -> list:
+    measured = _measured_cache_clause()
     return [
         func.count().label("request_count"),
         func.sum(case((RequestLog.status.not_in(NON_ERROR_STATUSES), 1), else_=0)).label("error_count"),
@@ -50,6 +54,9 @@ def raw_measures() -> list:
         func.coalesce(func.sum(RequestLog.reasoning_tokens), 0).label("reasoning_tokens"),
         func.count(RequestLog.reasoning_tokens).label("reasoning_usage_known_requests"),
         func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
+        func.sum(case((measured, 1), else_=0)).label("cache_usage_known_requests"),
+        func.sum(case((measured, RequestLog.input_tokens), else_=0)).label("cache_sample_input_tokens"),
+        func.sum(case((measured, RequestLog.cached_input_tokens), else_=0)).label("cache_sample_cached_tokens"),
         func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
     ]
 

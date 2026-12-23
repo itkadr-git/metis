@@ -1,0 +1,9 @@
+# Codex inline GIF input
+
+A strict upstream GIF decoder can fail on an unreadable block even when the first frame is usable. Treat an inline GIF as a still: decode only frame zero with Pillow, preserve alpha and emit a metadata-free RGBA PNG. A valid first frame suffices; later frames are not validated. Errors never include the URL or decoder text. The implementation is `app/modules/proxy/inline_images.py`.
+
+On HTTP, select the source first. Apply this conversion only to subscription input, including a mapped Chat Completions message and compact history. On WebSocket, normalize before fingerprinting or trimming replay history. Preserve raw tool ID evidence only when the original request still carries the matching list reference. Ordinary [bridge admission](../responses-api-compat/spec.md) sees the resulting PNG, including when a history item reappears. External URLs are outside this conversion.
+
+For each GIF, bound encoded input at 6,666,668 characters and check actual decoded length and output length against 5,000,000 bytes each. Check the logical screen and the first frame's full extent (including offsets) before the decoder can allocate disposal buffers. The maximum is 8,294,400 pixels per frame and 16,588,800 across unique conversions in one request. Up to 32 references share separate decoded input and resulting PNG budgets of 20,000,000 bytes each. Repeated URLs count toward both byte budgets even when conversion is reused. Two worker slots per event loop bound concurrent conversions.
+
+`tests/integration/test_codex_inline_gif.py` checks the HTTP, bridge, compact, mapped chat and WebSocket boundaries, recovery and accounting. `tests/unit/test_inline_images.py` checks raster limits, metadata handling, malformed input, off-loop decoding and replay evidence. The test provider captures image bytes; visual interpretation is a separate live acceptance step.

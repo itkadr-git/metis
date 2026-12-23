@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { readPreference, savePreference } from "@/lib/appearance-storage";
+
 const THEME_STORAGE_KEY = "codex-lb-theme";
 
 export type ThemePreference = "light" | "dark" | "auto";
@@ -34,10 +36,7 @@ function resolveTheme(preference: ThemePreference): ResolvedTheme {
 }
 
 function readStoredPreference(): ThemePreference | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const stored = readPreference(THEME_STORAGE_KEY);
   if (stored === "light" || stored === "dark" || stored === "auto") {
     return stored;
   }
@@ -78,9 +77,7 @@ export const useThemeStore = create<ThemeState>((set) => ({
     const preference = readStoredPreference() ?? "auto";
     const resolved = resolveTheme(preference);
     applyThemeToDocument(resolved);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(THEME_STORAGE_KEY, preference);
-    }
+    savePreference(THEME_STORAGE_KEY, preference);
     set({ preference, theme: resolved, initialized: true });
     if (preference === "auto") {
       setupSystemThemeListener();
@@ -89,9 +86,7 @@ export const useThemeStore = create<ThemeState>((set) => ({
   setTheme: (pref) => {
     const resolved = resolveTheme(pref);
     applyThemeToDocument(resolved);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
-    }
+    savePreference(THEME_STORAGE_KEY, pref);
     set({ preference: pref, theme: resolved, initialized: true });
     if (pref === "auto") {
       setupSystemThemeListener();

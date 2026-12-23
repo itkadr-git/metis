@@ -118,6 +118,7 @@ from app.modules.proxy.helpers import (
     _apply_error_metadata,
     _is_account_model_unsupported_error,
     _is_finite_number,
+    _is_stream_model_rejection,
     _normalize_error_code,
     _parse_openai_error,
     _upstream_error_from_openai,
@@ -1673,13 +1674,16 @@ class _StreamingRetryMixin:
                 )
             return format_sse_event({**event, "status_code": exc.status_code})
 
+        def _is_model_frame(exc: _RetryableStreamError) -> bool:
+            return _is_stream_model_rejection(exc.code, exc.error.get("message"), payload.model)
+
         def _retained_model_rejection() -> _RetryableStreamError | ProxyResponseError | None:
             retained = last_retryable_stream_error
             if isinstance(retained, ProxyResponseError):
                 error = _parse_openai_error(retained.payload)
                 if error is not None and _normalize_error_code(error.code, error.type) == "model_not_found":
                     return retained
-            elif retained is not None and retained.code == "model_not_found":
+            elif retained is not None and _is_model_frame(retained):
                 return retained
             return None
 
@@ -1861,7 +1865,9 @@ class _StreamingRetryMixin:
                 or bridge_required_account_id is not None
             )
             file_required_preferred_account = rewritten_file_account_id is not None
-            for attempt in range(max_attempts):
+            attempt = -1
+            while attempt + 1 < max_attempts:
+                attempt += 1
                 remaining_budget = proxy._remaining_budget_seconds(deadline)
                 if remaining_budget <= 0:
                     if (
@@ -2425,13 +2431,16 @@ class _StreamingRetryMixin:
                     if last_transient_exc is last_pre_dispatch_transport_error:
                         last_transient_exc = None
                     last_pre_dispatch_transport_error = None
-                if last_account_model_rejection is not None and account.id != last_account_model_rejection_account_id:
-                    # The original 400 is only the fallback when account
-                    # selection cannot produce a replacement. Once this
-                    # replacement attempt starts, its own failure is the one
-                    # that must reach the client. Keep the separate replay
-                    # budget so another account/model rejection cannot trigger
-                    # a second transparent replay.
+                if (
+                    account_model_replacement_account_id is None
+                    and (last_account_model_rejection is not None or _retained_model_rejection() is not None)
+                    and account.id != last_account_model_rejection_account_id
+                ):
+                    # All branches, including forced refresh, share the same selection budget.
+                    # A stream-frame replacement is the last selection even if it fails differently.
+                    if isinstance(_retained_model_rejection(), _RetryableStreamError):
+                        max_attempts = attempt + 1
+                        last_retryable_stream_error = None
                     account_model_replacement_account_id = account.id
                     last_account_model_rejection = None
                     last_account_model_rejection_account_id = None
@@ -3574,19 +3583,20 @@ class _StreamingRetryMixin:
                         extra_ordinary_errors=transient_ordinary_retry_errors,
                         extra_capacity_errors=transient_capacity_retry_errors,
                     )
-                    if exc.code == "model_not_found":
+                    model_rejection = _is_model_frame(exc)
+                    if model_rejection:
                         last_transient_exc = None
                         last_pre_dispatch_transport_error = None
                     _record_retryable_stream_error(
                         exc,
-                        is_transport=False
-                        if exc.code == "model_not_found"
-                        else (exc.is_local if exc.code == "stream_idle_timeout" else True),
+                        is_transport=not model_rejection and (exc.code != "stream_idle_timeout" or exc.is_local),
                     )
                     if exc.exclude_account:
                         await _release_tracked_stream_lease(current_account_lease)
                         current_account_lease = None
                         excluded_account_ids.add(account.id)
+                    if account.id == account_model_replacement_account_id:
+                        break
                     failure_class = classify_upstream_failure(
                         error_code=exc.code,
                         error=exc.error,
@@ -3712,13 +3722,18 @@ class _StreamingRetryMixin:
                             )
                         except (RefreshError, aiohttp.ClientError, asyncio.TimeoutError) as refresh_exc:
                             if isinstance(refresh_exc, RefreshError):
+                                last_replacement = (
+                                    account.id == account_model_replacement_account_id and attempt + 1 >= max_attempts
+                                )
                                 if refresh_exc.is_permanent:
                                     upstream_error_code = openai_error_code_from_payload(exc.payload)
                                     effective_failure_code = effective_forced_refresh_permanent_code(
                                         refresh_exc.code,
                                         upstream_error_code=upstream_error_code,
                                     )
-                                    if permanent_failure_code_blocks_routing(effective_failure_code):
+                                    if last_replacement or permanent_failure_code_blocks_routing(
+                                        effective_failure_code
+                                    ):
                                         last_permanent_refresh_error = (
                                             refresh_exc
                                             if refresh_exc.code == effective_failure_code
@@ -3831,7 +3846,7 @@ class _StreamingRetryMixin:
                                     )
                                     yield format_sse_event(event)
                                     return
-                                if not refresh_exc.transport_error:
+                                if not refresh_exc.transport_error and not last_replacement:
                                     # Non-transport, non-permanent RefreshError:
                                     # release the stream lease and reselect.
                                     await _release_tracked_stream_lease(current_account_lease)
@@ -3967,16 +3982,19 @@ class _StreamingRetryMixin:
                                 if close_cancellation is not None:
                                     raise close_cancellation
                         except _RetryableStreamError as exc:
-                            if exc.code != "model_not_found":
+                            if not _is_model_frame(exc):
                                 raise
                             await _handle_or_defer_keyed_stream_health(account, exc.error, exc.code)
                             last_transient_exc = None
                             last_pre_dispatch_transport_error = None
-                            last_retryable_stream_error = exc
+                            _record_retryable_stream_error(exc, is_transport=False)
                             await _release_tracked_stream_lease(current_account_lease)
                             current_account_lease = None
                             excluded_account_ids.add(account.id)
-                            if proxy._remaining_budget_seconds(deadline) <= 0:
+                            if (
+                                account.id == account_model_replacement_account_id
+                                or proxy._remaining_budget_seconds(deadline) <= 0
+                            ):
                                 break
                             continue
                         except ProxyResponseError as retry_exc:

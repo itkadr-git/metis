@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import cast as typing_cast
 
+from app.core.openai.images import is_supported_image_model
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CONTROLLED_INTERRUPTION_ERROR_CODE,
@@ -34,15 +36,31 @@ def log_status(log: RequestLog) -> str:
     return normalize_log_status(log.status, log.error_code)
 
 
+def _image_outcome_unknown(log: RequestLog) -> bool:
+    if log.model_source_kind or log.model_source_id or not is_supported_image_model(log.model):
+        return False
+    return (log.status, log.error_code, log.failure_detail) in {
+        (CANCELLED_STATUS, "client_disconnected", "client_disconnected_before_image_response"),
+        (CANCELLED_STATUS, "client_disconnected", "client_disconnected_before_terminal_event"),
+        ("error", "stream_incomplete", "upstream_eof_before_terminal_event"),
+    }
+
+
 def to_request_log_entry(
     log: RequestLog,
     *,
     api_key_name: str | None = None,
     include_sensitive_metadata: bool,
+    include_provider_route: bool = False,
     include_api_key_identity: bool = True,
 ) -> RequestLogEntry:
     log_like = typing_cast(RequestLogLike, log)
-    cost_breakdown = cost_breakdown_from_log(log_like, precision=6)
+    if log.model_source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        # Older Grok rows also stored a zero for missing prices.
+        amount = None if log.cost_usd == 0 and log.usage_origin is None else log.cost_usd
+        cost_breakdown = RequestLogCostBreakdown(total_usd=amount)
+    else:
+        cost_breakdown = RequestLogCostBreakdown(**cost_breakdown_from_log(log_like, precision=6).__dict__)
     return RequestLogEntry(
         sticky_key_source=log.sticky_key_source if include_sensitive_metadata else None,
         sticky_kind=log.sticky_kind if include_sensitive_metadata else None,
@@ -61,6 +79,9 @@ def to_request_log_entry(
         source=log.source,
         model_source_id=log.model_source_id,
         model_source_kind=log.model_source_kind,
+        provider_account_ref=log.provider_account_ref if include_provider_route else None,
+        route_reason=log.route_reason if include_provider_route else None,
+        usage_origin=log.usage_origin,
         useragent=log.useragent if include_sensitive_metadata else None,
         useragent_group=log.useragent_group,
         client_ip=log.client_ip if include_sensitive_metadata else None,
@@ -78,6 +99,7 @@ def to_request_log_entry(
         status=log_status(log),
         error_code=log.error_code,
         error_message=log.error_message,
+        image_outcome_unknown=_image_outcome_unknown(log),
         failure_phase=log.failure_phase,
         failure_detail=log.failure_detail,
         failure_exception_type=log.failure_exception_type,
@@ -90,8 +112,9 @@ def to_request_log_entry(
         output_tokens_raw=log.output_tokens,
         reasoning_tokens=log.reasoning_tokens,
         cached_input_tokens=cached_input_tokens_from_log(log_like),
+        cache_reported=log.cache_reported,
         cost_usd=cost_breakdown.total_usd,
-        cost_breakdown=RequestLogCostBreakdown(**cost_breakdown.__dict__),
+        cost_breakdown=cost_breakdown,
         latency_ms=log.latency_ms,
         latency_first_token_ms=log.latency_first_token_ms,
         latency_queue_ms=log.latency_queue_ms,

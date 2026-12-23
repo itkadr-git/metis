@@ -26,7 +26,7 @@ from fastapi import WebSocket
 
 import app.modules.model_sources.selection as source_selection
 import app.modules.proxy._service.websocket.mixin as ws_mixin
-from app.modules.api_keys.service import ApiKeyData
+from app.modules.api_keys.service import ApiKeyData, ApiKeyUsageReservationData
 from app.modules.model_sources.selection import (
     ResponsesModelSourceOwnership,
     effective_model_for_api_key,
@@ -111,6 +111,32 @@ async def test_source_ownership_fails_open_when_resolution_raises(monkeypatch: p
         is ResponsesModelSourceOwnership.LOOKUP_UNAVAILABLE
     )
     assert await responses_model_is_source_owned("qwen3.8-max", None) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "raw_model", "enforced_model"),
+    [
+        pytest.param("gpt-5.6-sol", "grok/grok-4", None, id="raw"),
+        pytest.param("grok/grok-4", None, None, id="requested"),
+        pytest.param("gpt-5.6-sol", None, "grok/grok-4", id="enforced"),
+    ],
+)
+async def test_grok_source_ownership_precedes_catalog_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    raw_model: str | None,
+    enforced_model: str | None,
+) -> None:
+    lookup = AsyncMock(side_effect=RuntimeError("model_sources table is unavailable"))
+    monkeypatch.setattr(source_selection, "select_responses_model_source", lookup)
+    api_key = _api_key(enforced_model=enforced_model) if enforced_model is not None else None
+
+    assert (
+        await resolve_responses_model_source_ownership(model, api_key, raw_model=raw_model)
+        is ResponsesModelSourceOwnership.SOURCE_OWNED
+    )
+    lookup.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1028,6 +1054,56 @@ async def test_reuse_guard_rejects_a_later_source_owned_turn(monkeypatch: pytest
     )
     assert len(upstream.sent_text) == 1, "the rejected turn must not be forwarded upstream"
     assert released.await_count >= 1, "the rejected turn must release its usage reservation"
+
+
+@pytest.mark.asyncio
+async def test_reuse_guard_rejects_grok_when_source_lookup_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _make_proxy_settings()
+    settings.stream_idle_timeout_seconds = 300.0
+    settings.proxy_downstream_websocket_idle_timeout_seconds = 120.0
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: settings)
+    monkeypatch.setattr(proxy_service, "get_settings_cache", lambda: _SettingsCache(settings))
+
+    lookup = AsyncMock(side_effect=RuntimeError("model_sources table is unavailable"))
+    monkeypatch.setattr(source_selection, "select_responses_model_source", lookup)
+
+    api_key = _api_key()
+    reservation = ApiKeyUsageReservationData(
+        reservation_id="resv_ws_grok_reuse",
+        key_id=api_key.id,
+        model="grok/grok-4",
+    )
+    service = _service()
+    account = _make_account("acc_ws_grok_reuse")
+    upstream = _TurnDrivenUpstream([_completed_turn("resp_turn_one"), _completed_turn("resp_turn_two")])
+    connect = AsyncMock(return_value=(account, upstream))
+    released = AsyncMock()
+    monkeypatch.setattr(service, "_connect_proxy_websocket", connect)
+    monkeypatch.setattr(service, "_refresh_websocket_api_key_policy", AsyncMock(return_value=api_key))
+    monkeypatch.setattr(service, "_reserve_websocket_api_key_usage", AsyncMock(side_effect=[None, reservation]))
+    monkeypatch.setattr(service, "_release_websocket_reservation", released)
+    monkeypatch.setattr(service, "_resolve_compact_turn_state_owner", AsyncMock(return_value=None))
+
+    downstream = _TurnSerializedDownstream([_create_frame("gpt-5.6-sol"), _create_frame("grok/grok-4")])
+    await service.proxy_responses_websocket(
+        _websocket(downstream),
+        {},
+        codex_session_affinity=False,
+        openai_cache_affinity=False,
+        api_key=api_key,
+    )
+
+    events = [json.loads(text) for text in downstream.sent_text]
+    assert any(event["type"] == "response.completed" and event["response"]["id"] == "resp_turn_one" for event in events)
+    assert any(
+        event["type"] == "response.failed"
+        and event["response"]["error"]["code"] == "model_source_requires_http_transport"
+        for event in events
+    )
+    connect.assert_awaited_once()
+    assert [json.loads(text)["model"] for text in upstream.sent_text] == ["gpt-5.6-sol"]
+    lookup.assert_not_called()
+    released.assert_awaited_once_with(reservation)
 
 
 def _alias_allowlist_api_key() -> ApiKeyData:

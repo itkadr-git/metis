@@ -1,5 +1,7 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
@@ -7,10 +9,41 @@ import { AccountsPage } from "@/features/accounts/components/accounts-page";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import { ADMIN_PERMISSIONS, createUpstreamProxyAdmin } from "@/test/mocks/factories";
+import { server } from "@/test/mocks/server";
 import type { AccountSummary } from "@/features/accounts/schemas";
 
 vi.mock("@/features/accounts/components/account-routing-observation", () => ({
   AccountRoutingObservation: () => <div>Local routing observation</div>,
+}));
+
+vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
+  useProviderAccounts: vi.fn(() => ({
+    data: [],
+    isPending: false,
+    isSuccess: true,
+    error: null,
+  })),
+  useProviderAccountMutations: vi.fn(() => ({
+    onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    deleteMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    stateMutation: { isPending: false, error: null, mutateAsync: vi.fn(), variables: undefined },
+  })),
+}));
+
+vi.mock("@/features/provider-accounts/hooks/use-grok-device-auth", () => ({
+  useGrokDeviceAuth: vi.fn(() => ({
+    state: {
+      status: "idle",
+      flowId: null,
+      verificationUrl: null,
+      userCode: null,
+      intervalSeconds: null,
+      expiresInSeconds: null,
+      errorMessage: null,
+    },
+    start: vi.fn(),
+    reset: vi.fn(),
+  })),
 }));
 
 vi.mock("@/features/accounts/hooks/use-accounts", () => ({
@@ -371,6 +404,9 @@ describe("AccountsPage", () => {
 
   it("keeps helper instructions accessible when no accounts exist", async () => {
     const user = userEvent.setup();
+    server.use(
+      http.get("/api/settings/runtime/connect-address", () => HttpResponse.json({ connectAddress: "metis.example.test" })),
+    );
 
     mockedUseAccounts.mockReturnValue({
       accountsQuery: {
@@ -400,6 +436,47 @@ describe("AccountsPage", () => {
 
     await user.click(screen.getByRole("button", { name: "Need help?" }));
     expect(screen.getByText("Windows OAuth Help")).toBeInTheDocument();
+    expect(await screen.findByText("metis.example.test")).toBeInTheDocument();
+  });
+
+  it("opens automatic sign-in from Add account and refreshes accounts when closed", async () => {
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "cdkfast",
+        onlinesimKeySet: false,
+        onlinesimCountry: "27",
+        links: { free: 0, used: 0, in_use: 0 },
+      })),
+    );
+    mockAccountsQuery([account({})]);
+    const mocked = (mockedUseAccounts as () => ReturnType<typeof useAccounts>)();
+    const refetch = vi.fn();
+    mockedUseAccounts.mockReturnValue({
+      ...mocked,
+      accountsQuery: { ...mocked.accountsQuery, refetch },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AccountsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: /Automatic sign-in/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Automatic sign-in" });
+    expect(within(dialog).getByRole("textbox", { name: "Account batch" })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("heading", { name: "Automatic sign-in" })).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Automatic sign-in" })).not.toBeInTheDocument());
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
   it("confirms before resetting selected account usage", async () => {

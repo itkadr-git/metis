@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.concurrency import run_in_threadpool
 
 from app.core.auth.dashboard_access import Permission
@@ -26,6 +26,7 @@ router = APIRouter(
 
 @router.get("/records", response_model=ConversationArchiveRecordsResponse)
 async def list_conversation_archive_records(
+    response: Response,
     file: str | None = Query(default=None, min_length=1),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -57,6 +58,7 @@ async def list_conversation_archive_records(
     except service.ConversationArchiveNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    response.headers["Cache-Control"] = "private, no-store"
     return ConversationArchiveRecordsResponse(
         records=[_record_response(record) for record in page.records],
         total=page.total,

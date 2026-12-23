@@ -68,8 +68,8 @@ export function TelemetrySettings({ disabled }: TelemetrySettingsProps) {
           </div>
         ) : null}
 
-        <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+          <div className="min-w-0 flex-[1_1_16rem]">
             <p className="text-sm font-medium">{t("settings.telemetry.collectedData.label")}</p>
             <p className="text-xs text-muted-foreground">
               {t("settings.telemetry.collectedData.description")}
@@ -81,7 +81,7 @@ export function TelemetrySettings({ disabled }: TelemetrySettingsProps) {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-8 text-xs"
+                className="h-auto min-h-8 max-w-full whitespace-normal text-xs"
                 disabled={!consent}
               >
                 {t("settings.telemetry.collectedData.view")}

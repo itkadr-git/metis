@@ -92,6 +92,39 @@ async def test_request_logs_unfiltered_includes_cancelled(async_client, db_setup
         "req_cancelled_error_control": "error",
         "req_cancelled_filter": "cancelled",
     }
+    assert all("imageOutcomeUnknown" not in request for request in payload["requests"])
+
+
+@pytest.mark.asyncio
+async def test_image_outcome_hints_are_scoped_to_builtin_unconfirmed_requests(async_client, db_setup):
+    interrupted = "client_disconnected_before_terminal_event"
+    cases = [
+        ("legacy", "gpt-image-1.5", interrupted, None),
+        ("missing", "gpt-image-2", None, None),
+        ("text", "gpt-5.1", interrupted, None),
+        ("source", "gpt-image-2", interrupted, "openai_compatible"),
+        ("unrelated", "gpt-image-2", "other", None),
+    ]
+    async with SessionLocal() as db:
+        repo = RequestLogsRepository(db)
+        for name, model, detail, source in cases:
+            await repo.add_log(
+                request_id=f"req_{name}",
+                account_id=None,
+                model=model,
+                model_source_kind=source,
+                status="cancelled",
+                error_code="client_disconnected",
+                failure_detail=detail,
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=21,
+            )
+    response = await async_client.get("/api/request-logs?status=cancelled")
+    assert response.status_code == 200
+    entries = response.json()["requests"]
+    assert len(entries) == len(cases)
+    assert [entry["requestId"] for entry in entries if "imageOutcomeUnknown" in entry] == ["req_legacy"]
 
 
 @pytest.mark.asyncio

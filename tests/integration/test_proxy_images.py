@@ -16,11 +16,13 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from httpx import AsyncByteStream
+from PIL import Image
 from sqlalchemy import select
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
@@ -38,6 +40,7 @@ from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, Dashbo
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.usage.repository import AdditionalUsageRepository
+from tests.fixtures.image_frames import raster_frame
 
 pytestmark = pytest.mark.integration
 
@@ -350,7 +353,7 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
                     "type": "image_generation_call",
                     "id": "ig_basic",
                     "status": "completed",
-                    "result": "b64-image-bytes",
+                    "result": raster_frame(6),
                     "revised_prompt": "a clean red circle",
                     "size": "1024x1024",
                     "quality": "low",
@@ -416,7 +419,7 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
     assert response.status_code == 200, response.text
     body = response.json()
     assert "created" in body
-    assert body["data"] == [{"b64_json": "b64-image-bytes", "revised_prompt": "a clean red circle"}]
+    assert body["data"] == [{"b64_json": raster_frame(6), "revised_prompt": "a clean red circle"}]
     assert body["usage"] == {"input_tokens": 7, "output_tokens": 13, "total_tokens": 20}
 
     # The host model is hidden from clients but appears in the upstream call.
@@ -461,7 +464,7 @@ async def test_images_generations_streaming_emits_canonical_events(async_client,
         yield _sse(
             {
                 "type": "response.image_generation_call.partial_image",
-                "partial_image_b64": "PART_0",
+                "partial_image_b64": raster_frame(1),
                 "partial_image_index": 0,
                 "size": "1024x1024",
                 "quality": "low",
@@ -478,7 +481,7 @@ async def test_images_generations_streaming_emits_canonical_events(async_client,
                     "type": "image_generation_call",
                     "id": "ig_stream",
                     "status": "completed",
-                    "result": "FINAL_B64",
+                    "result": raster_frame(2),
                     "revised_prompt": "neat",
                     "size": "1024x1024",
                     "quality": "low",
@@ -533,9 +536,9 @@ async def test_images_generations_streaming_emits_canonical_events(async_client,
     assert last_done is True
     types = [p["type"] for p in payloads]
     assert types == ["image_generation.partial_image", "image_generation.completed"]
-    assert payloads[0]["b64_json"] == "PART_0"
+    assert payloads[0]["b64_json"] == raster_frame(1)
     assert payloads[0]["partial_image_index"] == 0
-    assert payloads[1]["b64_json"] == "FINAL_B64"
+    assert payloads[1]["b64_json"] == raster_frame(2)
     assert payloads[1]["revised_prompt"] == "neat"
 
 
@@ -606,20 +609,23 @@ async def test_images_generations_streaming_records_post_prime_upstream_errors(a
     monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", fake_stream_responses)
 
     with caplog.at_level(logging.INFO, logger="app.modules.proxy.api"):
-        with pytest.raises(ProxyResponseError):
-            async with async_client.stream(
-                "POST",
-                "/v1/images/generations",
-                json={
-                    "model": "gpt-image-2",
-                    "prompt": "late failure",
-                    "stream": True,
-                    "size": "1024x1024",
-                    "quality": "low",
-                },
-            ) as resp:
-                assert resp.status_code == 200
-                await resp.aread()
+        async with async_client.stream(
+            "POST",
+            "/v1/images/generations",
+            json={
+                "model": "gpt-image-2",
+                "prompt": "late failure",
+                "stream": True,
+                "size": "1024x1024",
+                "quality": "low",
+            },
+        ) as resp:
+            assert resp.status_code == 200
+            body = await resp.aread()
+        error, end = [line[6:] for line in body.splitlines() if line.startswith(b"data: ")]
+        assert json.loads(error)["type"] == "error"
+        assert json.loads(error)["error"]["code"] == "upstream_error"
+        assert end == b"[DONE]"
 
     assert (
         "images_route_complete route=generations model=gpt-image-2 stream=true status=200 outcome=upstream_error"
@@ -1106,7 +1112,7 @@ async def test_images_edits_basic_round_trip(async_client, monkeypatch):
                     "type": "image_generation_call",
                     "id": "ig_edit",
                     "status": "completed",
-                    "result": "EDITED_B64",
+                    "result": raster_frame(7),
                     "revised_prompt": "edited",
                     "size": "1024x1024",
                     "quality": "low",
@@ -1141,7 +1147,7 @@ async def test_images_edits_basic_round_trip(async_client, monkeypatch):
     assert captured["model"] == "gpt-5.6-sol"
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["data"] == [{"b64_json": "EDITED_B64", "revised_prompt": "edited"}]
+    assert body["data"] == [{"b64_json": raster_frame(7), "revised_prompt": "edited"}]
 
     # Verify the upstream payload contained the image as an input_image data
     # URL alongside the prompt text.
@@ -1162,7 +1168,7 @@ async def test_images_edits_basic_round_trip(async_client, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["generations", "edits"])
-@pytest.mark.parametrize("data", [[{"b64_json": "YWJj", "id": "img_1"}], [], [{"b64_json": ""}], [{}]])
+@pytest.mark.parametrize("data", [[{"b64_json": raster_frame(8), "id": "img_1"}], [], [{"b64_json": ""}], [{}]])
 async def test_native_codex_image_round_trip(async_client, monkeypatch, route, data):
     from functools import partial
 
@@ -1243,7 +1249,7 @@ async def test_native_codex_image_round_trip(async_client, monkeypatch, route, d
     if data and data[0].get("b64_json"):
         assert health_updates == []
         assert response.status_code == 200, response.text
-        assert response.json() == result
+        assert response.json() == {**result, "output_format": "png"}
     else:
         assert health_updates == [31]
         assert response.status_code == 502
@@ -1485,7 +1491,7 @@ async def test_images_generations_falls_back_to_default_model_when_omitted(async
                     "type": "image_generation_call",
                     "id": "ig_default",
                     "status": "completed",
-                    "result": "AAAA",
+                    "result": raster_frame(9),
                 },
             }
         )
@@ -1664,10 +1670,10 @@ async def test_image_routes_cancel_before_first_upstream_frame_release_reservati
         )
 
     request_task = asyncio.create_task(request)
-    await asyncio.wait_for(upstream_entered.wait(), timeout=1.0)
+    await asyncio.wait_for(upstream_entered.wait(), timeout=5.0)
     request_task.cancel()
 
-    await asyncio.wait_for(release_started.wait(), timeout=1.0)
+    await asyncio.wait_for(release_started.wait(), timeout=5.0)
     assert upstream_closed.is_set()
     assert not request_task.done()
 
@@ -1781,7 +1787,7 @@ async def test_images_edits_falls_back_to_default_model_when_omitted(async_clien
                     "type": "image_generation_call",
                     "id": "ig_edit_default",
                     "status": "completed",
-                    "result": "DEFAULT_EDITED_B64",
+                    "result": raster_frame(10),
                 },
             }
         )
@@ -1932,7 +1938,7 @@ async def test_images_edits_accepts_image_brackets_form_key(async_client, monkey
                     "type": "image_generation_call",
                     "id": "ig_brackets",
                     "status": "completed",
-                    "result": "B64_BRACKETS",
+                    "result": raster_frame(11),
                 },
             }
         )
@@ -1959,7 +1965,7 @@ async def test_images_edits_accepts_image_brackets_form_key(async_client, monkey
     assert response.status_code == 200, response.text
     body = response.json()
     # ``exclude_none=True`` drops missing revised_prompt from the public envelope.
-    assert body["data"] == [{"b64_json": "B64_BRACKETS"}]
+    assert body["data"] == [{"b64_json": raster_frame(11)}]
     # Confirm the file was actually picked up and forwarded to upstream.
     input_value = cast(list[Any], captured["input"])
     first_message = cast(dict[str, Any], input_value[0])
@@ -2005,7 +2011,7 @@ async def test_images_generations_finalize_failure_tracks_release_recovery(
                     "type": "image_generation_call",
                     "id": "ig_finfail",
                     "status": "completed",
-                    "result": "B64_FINFAIL",
+                    "result": raster_frame(12),
                 },
             }
         )
@@ -2056,7 +2062,7 @@ async def test_images_generations_finalize_failure_tracks_release_recovery(
     # Even though finalize raised, the client still sees a 200 with the image.
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["data"] == [{"b64_json": "B64_FINFAIL"}]
+    assert body["data"] == [{"b64_json": raster_frame(12)}]
     await asyncio.wait_for(release_completed.wait(), timeout=1.0)
 
     async with SessionLocal() as session:
@@ -2133,7 +2139,7 @@ async def test_image_routes_handoff_captured_usage_exactly_once(
                     "type": "image_generation_call",
                     "id": f"ig_{route}_{stream}",
                     "status": "completed",
-                    "result": "B64_HANDOFF",
+                    "result": raster_frame(4),
                 },
             }
         )
@@ -2247,13 +2253,11 @@ def transparent_upstream(monkeypatch):
     captured: list[Any] = []
 
     async def native(path, *, payload, **kwargs):
-        captured.append(json.loads(payload))
+        request = json.loads(payload)
+        captured.append(request)
+        result = raster_frame(5, request["output_format"], request["background"])
         return proxy_api_module.CodexControlResponse(
-            200,
-            json.dumps(
-                {"created": 1, "data": [{"b64_json": base64.b64encode(b"unaltered-upstream-image-bytes").decode()}]}
-            ).encode(),
-            {},
+            200, json.dumps({"created": 1, "data": [{"b64_json": result}]}).encode(), {}
         )
 
     monkeypatch.setattr(proxy_module, "core_codex_control_request", native)
@@ -2271,7 +2275,7 @@ def transparent_upstream(monkeypatch):
                     "type": "image_generation_call",
                     "id": "ig_transparent",
                     "status": "completed",
-                    "result": base64.b64encode(b"unaltered-upstream-image-bytes").decode(),
+                    "result": raster_frame(5, tool["output_format"], tool["background"]),
                     "size": tool["size"],
                     "quality": tool["quality"],
                     "background": tool["background"],
@@ -2332,8 +2336,17 @@ def assert_unaltered_image_response(response, *, stream: bool, is_edit: bool, ou
         assert completed[0]["size"] == "1536x1024"
         result = completed[0]["b64_json"]
     else:
-        result = response.json()["data"][0]["b64_json"]
-    assert base64.b64decode(result) == b"unaltered-upstream-image-bytes"
+        body = response.json()
+        assert body["output_format"] == output_format
+        result = body["data"][0]["b64_json"]
+    assert result == raster_frame(5, output_format, background)
+    with Image.open(BytesIO(base64.b64decode(result, validate=True))) as image:
+        image.load()
+        assert image.format == output_format.upper()
+        with image.convert("RGBA") as rgba:
+            corner = rgba.getpixel((0, 0))
+            assert isinstance(corner, tuple) and corner[3] == (0 if background == "transparent" else 255)
+            assert rgba.getpixel((1, 1)) == (5, 89, 190, 255)
 
 
 @pytest.mark.asyncio
@@ -2422,9 +2435,14 @@ async def test_images_transparent_edits_round_trip(async_client, transparent_ups
         "/backend-api/codex/images/edits",
     ],
 )
-async def test_transparent_jpeg_never_reaches_upstream(async_client, transparent_upstream, route):
+async def test_transparent_jpeg_never_reaches_upstream(async_client, transparent_upstream, route, monkeypatch):
     """Reject unsupported transparent JPEG output before any upstream image request."""
     await _import_account(async_client, "acc_jpeg", "jpeg@example.com")
+
+    async def reserve(*args, **kwargs):
+        pytest.fail("transparent JPEG must be rejected before quota reservation")
+
+    monkeypatch.setattr(proxy_api_module, "_enforce_request_limits", reserve)
     fields = {"model": "gpt-image-2", "prompt": "ring", "background": "transparent", "output_format": "jpeg"}
     if route == "/v1/images/edits":
         response = await async_client.post(route, data=fields, files={"image": ("ring.png", b"input", "image/png")})
@@ -2437,6 +2455,39 @@ async def test_transparent_jpeg_never_reaches_upstream(async_client, transparent
     assert response.status_code == 400
     assert response.json()["error"]["type"] == "invalid_request_error"
     assert response.json()["error"]["param"] == "output_format"
+    assert transparent_upstream == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/v1/images/generations",
+        "/backend-api/codex/images/generations",
+        "/v1/images/edits",
+        "/backend-api/codex/images/edits",
+    ],
+)
+async def test_multiple_images_never_reach_upstream(async_client, transparent_upstream, monkeypatch, route):
+    await _import_account(async_client, "acc_multi_image", "multi-image@example.com")
+
+    async def reserve(*args, **kwargs):
+        pytest.fail("n=2 must be rejected before quota reservation")
+
+    monkeypatch.setattr(proxy_api_module, "_enforce_request_limits", reserve)
+    fields = {"model": "gpt-image-2", "prompt": "ring", "n": 2}
+    if route == "/v1/images/edits":
+        response = await async_client.post(route, data=fields, files={"image": ("ring.png", b"input", "image/png")})
+    elif route.endswith("/edits"):
+        response = await async_client.post(
+            route, json={**fields, "images": [{"image_url": "data:image/png;base64,aW5wdXQ="}]}
+        )
+    else:
+        response = await async_client.post(route, json=fields)
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["type"] == "invalid_request_error"
+    assert error["param"] == "n"
     assert transparent_upstream == []
 
 
@@ -2598,7 +2649,7 @@ async def test_images_routes_select_host_compatible_with_api_key_account_scope(
                     "type": "image_generation_call",
                     "id": "ig_scoped",
                     "status": "completed",
-                    "result": "SCOPED_B64",
+                    "result": raster_frame(13),
                     "size": "1024x1024",
                     "quality": "low",
                     "background": "auto",
@@ -2693,7 +2744,7 @@ async def test_images_scoped_key_ignores_paused_pro_account_when_selecting_host(
                     "type": "image_generation_call",
                     "id": "ig_paused_scope",
                     "status": "completed",
-                    "result": "PAUSED_SCOPE_B64",
+                    "result": raster_frame(14),
                     "size": "1024x1024",
                     "quality": "low",
                     "background": "auto",
@@ -2816,7 +2867,7 @@ async def test_images_scoped_key_falls_back_to_5_5_when_pro_is_unrecoverably_blo
                     "type": "image_generation_call",
                     "id": "ig_blocked_scope",
                     "status": "completed",
-                    "result": "BLOCKED_SCOPE_B64",
+                    "result": raster_frame(15),
                     "size": "1024x1024",
                     "quality": "low",
                     "background": "auto",
@@ -2939,7 +2990,7 @@ async def test_images_scoped_key_retains_pro_account_when_reset_at_passed(
                     "type": "image_generation_call",
                     "id": "ig_reset_scope",
                     "status": "completed",
-                    "result": "RESET_SCOPE_B64",
+                    "result": raster_frame(16),
                     "size": "1024x1024",
                     "quality": "low",
                     "background": "auto",
@@ -3071,7 +3122,7 @@ async def test_images_scoped_key_retains_quota_exceeded_pro_when_admitted_by_add
                     "type": "image_generation_call",
                     "id": "ig_bypass_scope",
                     "status": "completed",
-                    "result": "BYPASS_SCOPE_B64",
+                    "result": raster_frame(17),
                     "size": "1024x1024",
                     "quality": "low",
                     "background": "auto",

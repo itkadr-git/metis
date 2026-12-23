@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import type { AccountListSort, AccountListSortKey } from "@/features/dashboard/components/account-list";
+import { readPreference, savePreference } from "@/lib/appearance-storage";
 
 const ACCOUNT_BURNRATE_STORAGE_KEY = "codex-lb-account-burnrate-enabled";
 const ACCOUNT_VIEW_MODE_STORAGE_KEY = "codex-lb-dashboard-account-view-mode";
@@ -44,10 +45,7 @@ function isAccountListSortKey(value: unknown): value is AccountListSortKey {
 }
 
 function readStoredAccountBurnrateEnabled(): boolean | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const stored = window.localStorage.getItem(ACCOUNT_BURNRATE_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_BURNRATE_STORAGE_KEY);
   if (stored === "true") {
     return true;
   }
@@ -58,18 +56,12 @@ function readStoredAccountBurnrateEnabled(): boolean | null {
 }
 
 function readStoredAccountViewMode(): DashboardAccountViewMode | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const stored = window.localStorage.getItem(ACCOUNT_VIEW_MODE_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_VIEW_MODE_STORAGE_KEY);
   return stored === "cards" || stored === "list" || stored === "compact" ? stored : null;
 }
 
 function readStoredAccountListSort(): AccountListSort {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const stored = window.localStorage.getItem(ACCOUNT_LIST_SORT_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_LIST_SORT_STORAGE_KEY);
   if (!stored) {
     return null;
   }
@@ -91,64 +83,35 @@ function readStoredAccountListSort(): AccountListSort {
 }
 
 function readStoredRefreshSeconds(): DashboardRefreshSeconds | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const numeric = Number(window.localStorage.getItem(DASHBOARD_REFRESH_STORAGE_KEY));
+  const numeric = Number(readPreference(DASHBOARD_REFRESH_STORAGE_KEY));
   return numeric === 5 || numeric === 15 || numeric === 30 || numeric === 60
     ? numeric
     : null;
 }
 
 function readStoredDashboardDisplayMode(): DashboardDisplayMode | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const stored = window.localStorage.getItem(DASHBOARD_DISPLAY_MODE_STORAGE_KEY);
+  const stored = readPreference(DASHBOARD_DISPLAY_MODE_STORAGE_KEY);
   return stored === "weeklyPace" || stored === "requestHeatmap" ? stored : null;
 }
 
 function persistAccountBurnrateEnabled(enabled: boolean): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.localStorage.setItem(ACCOUNT_BURNRATE_STORAGE_KEY, String(enabled));
+  savePreference(ACCOUNT_BURNRATE_STORAGE_KEY, String(enabled));
 }
 
 function persistAccountViewMode(mode: DashboardAccountViewMode): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.localStorage.setItem(ACCOUNT_VIEW_MODE_STORAGE_KEY, mode);
+  savePreference(ACCOUNT_VIEW_MODE_STORAGE_KEY, mode);
 }
 
 function persistAccountListSort(sort: AccountListSort): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  if (sort === null) {
-    window.localStorage.removeItem(ACCOUNT_LIST_SORT_STORAGE_KEY);
-    return;
-  }
-  window.localStorage.setItem(ACCOUNT_LIST_SORT_STORAGE_KEY, JSON.stringify(sort));
+  savePreference(ACCOUNT_LIST_SORT_STORAGE_KEY, sort === null ? null : JSON.stringify(sort));
 }
 
 function persistRefreshSeconds(seconds: DashboardRefreshSeconds): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.localStorage.setItem(DASHBOARD_REFRESH_STORAGE_KEY, String(seconds));
+  savePreference(DASHBOARD_REFRESH_STORAGE_KEY, String(seconds));
 }
 
 function persistDashboardDisplayMode(mode: DashboardDisplayMode): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(DASHBOARD_DISPLAY_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Storage can be full or blocked. Keep the in-memory preference.
-  }
+  savePreference(DASHBOARD_DISPLAY_MODE_STORAGE_KEY, mode);
 }
 
 export const useDashboardPreferencesStore = create<DashboardPreferencesState>((set) => ({

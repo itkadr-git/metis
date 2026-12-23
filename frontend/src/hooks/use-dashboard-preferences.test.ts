@@ -145,6 +145,29 @@ describe("useDashboardPreferencesStore", () => {
     expect(window.localStorage.getItem("codex-lb-dashboard-account-list-sort")).toBeNull();
   });
 
+  it("keeps all dashboard controls usable when storage access is denied", async () => {
+    const { useDashboardPreferencesStore } = await import("@/hooks/use-dashboard-preferences");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("Access denied", "SecurityError"); },
+    });
+    try {
+      const store = useDashboardPreferencesStore.getState();
+      store.initializePreferences();
+      store.setAccountListSort(null);
+      store.setAccountViewMode("compact");
+      store.setAccountBurnrateEnabled(false);
+      store.setRefreshSeconds(60);
+      store.setDashboardDisplayMode("requestHeatmap");
+      expect(useDashboardPreferencesStore.getState()).toMatchObject({
+        initialized: true, accountViewMode: "compact", accountListSort: null,
+        accountBurnrateEnabled: false, refreshSeconds: 60, dashboardDisplayMode: "requestHeatmap",
+      });
+    } finally {
+      installLocalStorageMock();
+    }
+  });
+
   it("keeps in-memory dashboard display mode when storage writes throw", async () => {
     const quotaError = new DOMException("Storage quota exceeded", "QuotaExceededError");
     Object.defineProperty(window, "localStorage", {

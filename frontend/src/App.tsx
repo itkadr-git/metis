@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from "react";
 import { matchPath, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
-import { AppHeader, AUTOLOGIN_NAV_ITEM } from "@/components/layout/app-header";
+import { AppHeader } from "@/components/layout/app-header";
 import { routePermission } from "@/components/layout/nav-items";
 import {
   NotFoundPage,
@@ -37,9 +37,6 @@ const AccountsPage = lazy(() =>
 const AutomationsPage = lazy(() =>
   import("@/features/automations/components/automations-page").then((m) => ({ default: m.AutomationsPage })),
 );
-const AutologinPage = lazy(() =>
-  import("@/features/autologin/components/autologin-page").then((m) => ({ default: m.AutologinPage })),
-);
 const ApisPage = lazy(() => import("@/features/apis/components/apis-page").then((m) => ({ default: m.ApisPage })));
 const SettingsPage = lazy(() =>
   import("@/features/settings/components/settings-page").then((m) => ({ default: m.SettingsPage })),
@@ -54,9 +51,7 @@ const AccessPage = lazy(() =>
 function RouteGuard() {
   const { pathname } = useLocation();
   const permissions = useAuthStore((state) => state.permissions);
-  const required = matchPath(`${AUTOLOGIN_NAV_ITEM.to}/*`, pathname)
-    ? AUTOLOGIN_NAV_ITEM.requires
-    : routePermission(pathname);
+  const required = routePermission(pathname);
   if (required !== null && !hasPermission(permissions, required)) {
     return pathname === "/dashboard" ? <NotFoundPage /> : <Navigate to="/dashboard" replace />;
   }
@@ -92,7 +87,7 @@ function AppLayout() {
         showAdminLogin={isGuest && passwordRequired}
         showLogout={(role === "admin" && passwordRequired) || (isGuest && guestPasswordRequired)}
       />
-      <main className={cn("mx-auto flex w-full max-w-375 flex-1 flex-col px-4 pb-8 sm:px-6", fullscreenAccounts ? "min-h-0" : "pt-8")}>
+      <main id="main-content" tabIndex={-1} className={cn("mx-auto flex w-full min-w-0 max-w-375 flex-1 flex-col px-4 pb-8 outline-none sm:px-6", fullscreenAccounts ? "min-h-0" : "pt-6")}>
         <RouteErrorBoundary
           key={pathname}
           resetKey={`${locationKey}:${pathname}${search}${hash}`}
@@ -129,7 +124,7 @@ export default function App() {
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/accounts" element={<AccountsPage />} />
               <Route path="/automations" element={<AutomationsPage />} />
-              <Route path={AUTOLOGIN_NAV_ITEM.to} element={<AutologinPage />} />
+              <Route path="/autologin" element={<Navigate to="/accounts?autologin=1" replace />} />
               <Route path="/apis" element={<ApisPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/settings/access" element={<AccessPage />} />

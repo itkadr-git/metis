@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased, make_transient_to_detached
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CLIENT_DISCONNECT_ERROR_CODE,
@@ -1147,6 +1148,10 @@ class RequestLogsRepository:
         sticky_kind: str | None = None,
         sticky_key_hash: str | None = None,
         cache_write_input_tokens: int | None = None,
+        cache_reported: bool | None = None,
+        provider_account_ref: str | None = None,
+        route_reason: str | None = None,
+        usage_origin: str | None = None,
     ) -> RequestLog:
         async with sqlite_writer_section():
             # Telemetry write: this transaction only appends one request-log
@@ -1170,6 +1175,9 @@ class RequestLogsRepository:
                 account_id=account_id,
                 model_source_id=model_source_id,
                 model_source_kind=model_source_kind,
+                provider_account_ref=provider_account_ref,
+                route_reason=route_reason,
+                usage_origin=usage_origin,
                 api_key_id=api_key_id,
                 session_id=session_id,
                 request_id=resolved_request_id,
@@ -1191,6 +1199,7 @@ class RequestLogsRepository:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cached_input_tokens=cached_input_tokens,
+                cache_reported=cache_reported,
                 cache_write_input_tokens=cache_write_input_tokens,
                 reasoning_tokens=reasoning_tokens,
                 cost_usd=None,
@@ -1221,13 +1230,12 @@ class RequestLogsRepository:
                 upstream_proxy_fail_closed_reason=upstream_proxy_fail_closed_reason,
                 requested_at=requested_at or utcnow(),
             )
-            log.cost_usd = (
-                cost_usd
-                if cost_usd is not None
-                else 0.0
-                if model_source_id is not None
-                else calculated_cost_from_log(typing_cast(RequestLogLike, log))
-            )
+            if cost_usd is not None or model_source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+                log.cost_usd = cost_usd
+            elif model_source_id is not None:
+                log.cost_usd = 0.0
+            else:
+                log.cost_usd = calculated_cost_from_log(typing_cast(RequestLogLike, log))
             # Core insert instead of unit-of-work: the row is fully built
             # above, so the ORM flush (relationship cascade scan,
             # per-attribute history snapshots) is pure overhead on every
@@ -1282,11 +1290,8 @@ class RequestLogsRepository:
     async def update_model_for_request(self, request_id: str, model: str) -> int:
         """Override the ``model`` field of any logs matching ``request_id``.
 
-        Used by route handlers that translate a public request shape (e.g.
-        ``/v1/images/generations``) into an internal Responses request: the
-        first-pass log row stores the internal host model used for routing,
-        and we rewrite it here once the public effective model is known so
-        the dashboard and usage views surface the user-visible model.
+        Callers must know that the request ID identifies only the intended
+        live rows. Images persist the public model directly in ``add_log``.
 
         Only rows in the un-folded live tail — strictly above the lifetime
         watermark (its fold interval is ``(start, end]``) AND at or above the
@@ -1982,6 +1987,9 @@ class RequestLogsRepository:
                 # them would let a guest enumerate the key inventory.
                 search_conditions.append(RequestLog.api_key_id.ilike(search_pattern))
                 search_conditions.append(ApiKey.name.ilike(search_pattern))
+            if include_sensitive_metadata and include_account_identity:
+                search_conditions.append(RequestLog.provider_account_ref.ilike(search_pattern))
+                search_conditions.append(RequestLog.route_reason.ilike(search_pattern))
             if include_sensitive_metadata:
                 search_conditions.append(RequestLog.client_ip.ilike(search_pattern))
             if include_account_identity:

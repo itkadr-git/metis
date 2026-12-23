@@ -102,7 +102,7 @@ export function AppearanceSettings() {
               <p className="text-sm font-medium">{t("settings.appearance.theme.label")}</p>
               <p className="text-xs text-muted-foreground">{t("settings.appearance.theme.description")}</p>
             </div>
-            <div className="flex items-center gap-1 rounded-lg border border-border/50 bg-muted/40 p-0.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border/50 bg-muted/40 p-0.5">
               {THEME_OPTIONS.map(({ value, labelKey, icon: Icon }) => (
                 <button
                   key={value}

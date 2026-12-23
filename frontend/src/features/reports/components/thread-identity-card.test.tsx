@@ -78,10 +78,27 @@ describe("ThreadIdentityCard", () => {
 
   it("renders a sub-tenth-of-a-percent cache ratio without rounding it to zero", () => {
     render(
-      <ThreadIdentityCard data={response({ unkeyed: facet({ cacheHitRatio: 0.0005, threadGroupingApproximate: true }) })} />,
+      <ThreadIdentityCard
+        data={response({
+          unkeyed: facet({
+            cacheHitRatio: 0.0005,
+            cacheSampleInputTokens: 10_000,
+            threadGroupingApproximate: true,
+          }),
+        })}
+      />,
     );
 
     expect(screen.getByTestId("thread-identity-unkeyed-cache-hit")).toHaveTextContent("<0.1%");
+  });
+
+  it("distinguishes an empty cache sample from measured zero", () => {
+    render(<ThreadIdentityCard data={response({ keyed: facet({ cacheSampleInputTokens: 5000 }) })} />);
+
+    expect(screen.getByTestId("thread-identity-keyed-cache-hit")).toHaveTextContent("0.0%");
+    const emptySample = screen.getByTestId("thread-identity-unkeyed-cache-hit");
+    expect(emptySample).toHaveTextContent("—");
+    expect(emptySample).not.toHaveTextContent("%");
   });
 
   it("discloses detached account attribution that drags the factor down", () => {

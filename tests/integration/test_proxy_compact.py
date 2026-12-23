@@ -8,7 +8,7 @@ from collections.abc import Collection
 from dataclasses import replace
 from datetime import timedelta, timezone
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import aiohttp
@@ -568,11 +568,11 @@ async def test_proxy_compact_elides_hosted_screenshot_before_upstream(async_clie
         email="compact-hosted-screenshot@example.com",
         raw_account_id="acc_compact_hosted_screenshot",
     )
-    seen_payloads: list[dict[str, object]] = []
+    seen_payloads: list[dict[str, Any]] = []
 
     async def fake_compact(payload, headers, access_token, account_id):
         del headers, access_token, account_id
-        seen_payloads.append(cast(dict[str, object], payload.to_payload()))
+        seen_payloads.append(cast(dict[str, Any], payload.to_payload()))
         return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
 
     monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)

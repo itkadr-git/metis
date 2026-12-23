@@ -1591,7 +1591,7 @@ The dashboard SHALL render a visible sort icon on every sortable `/reports` `Dai
 
 ### Requirement: Dashboard supports runtime locale selection
 
-The dashboard SHALL load translations through `i18next` + `react-i18next`, support `en` (default), `zh-CN`, `ko`, and `ja` locales, persist the user's selection in `localStorage` under the key `codex-lb-language`, and apply the active locale to the document's `lang` attribute. Locale detection SHALL prefer the `lang` query parameter, then a persisted preference, then the browser language. Chinese, Korean, and Japanese base language tags SHALL resolve to `zh-CN`, `ko`, and `ja` respectively, ignoring case and accepting regional suffixes separated by hyphens or underscores. Unsupported languages SHALL fall back to `en`.
+The dashboard SHALL use `i18next` and `react-i18next` with `en` (default and fallback), `zh-CN`, `ko`, `ja` and `ru`. It SHALL prefer the `lang` query parameter, then `localStorage` key `codex-lb-language`, then the browser language, persist the selection and set the document `lang`. It SHALL match base tags case-insensitively, accept `-` and `_` regional suffixes and map `zh` to `zh-CN`.
 
 #### Scenario: First visit with a Chinese browser
 
@@ -1637,6 +1637,12 @@ The dashboard SHALL load translations through `i18next` + `react-i18next`, suppo
 - **THEN** English is used
 - **WHEN** the user opens the dashboard with `?lang=ja-JP`
 - **THEN** Japanese is used and the saved language becomes `ja`
+
+#### Scenario: Russian filters on a regional browser
+
+- **WHEN** a browser with `ru-RU` opens the dashboard with no override or saved preference
+- **THEN** the document language is `ru` and the selected period is shown in Russian
+- **AND** changing the period sends the original API timeframe identifier
 
 ### Requirement: Settings page renders in the active locale
 
@@ -1850,13 +1856,12 @@ compact remaining-time label.
 
 ### Requirement: Automations page is available from top-level navigation
 
-The SPA MUST expose an `Automations` top-level navigation item that routes to `/automations`.
+The SPA MUST expose Automations through Advanced in the shared navigation and route it to `/automations`.
 
 #### Scenario: Open Automations page from header
 
-- **WHEN** a signed-in user selects `Automations` in the header navigation
-- **THEN** the SPA navigates to `/automations`
-- **AND** the app requests the automation job list from `/api/automations`
+- **WHEN** an authorized user selects Automations
+- **THEN** the SPA opens `/automations` and requests `/api/automations`
 
 ### Requirement: Automations page supports job lifecycle actions
 
@@ -2274,7 +2279,7 @@ The Dashboard Accounts section SHALL render a reset action next to the existing 
 
 ### Requirement: Dashboard header shows the total available reset-credit count
 
-The dashboard top navigation SHALL render the total available reset-credit count on the Accounts tab, pinned to the tab's upper-right radius. The total SHALL equal the sum of `available_reset_credits` across the current account list data. The badge SHALL display `99+` when the total exceeds 99 and SHALL be hidden when the total is 0. The badge SHALL also be hidden when dashboard setting `show_reset_credit_badges` is disabled.
+The Accounts link SHALL show the sum of available reset credits from the account list in every layout. Totals above 99 SHALL display as `99+`. A zero total or disabled `show_reset_credit_badges` setting SHALL hide the badge.
 
 #### Scenario: Accounts tab shows the summed total
 - **WHEN** the current account list totals `available_reset_credits` to `14`
@@ -2292,7 +2297,7 @@ The dashboard top navigation SHALL render the total available reset-credit count
 
 - **GIVEN** the settings API returns `show_reset_credit_badges: false`
 - **AND** account summaries report available reset credits
-- **WHEN** the top navigation renders
+- **WHEN** the navigation renders
 - **THEN** the Accounts navigation reset-credit badge is absent
 
 ### Requirement: Reset actions display a single-unit expiry countdown
@@ -2442,25 +2447,17 @@ Account summary payloads SHALL present the primary (short) quota window as absen
 
 ### Requirement: Header navigation progressive disclosure
 
-The application header SHALL render core destinations — Dashboard, Reports,
-Accounts, APIs, and Settings — as top-level navigation items. Non-core
-destinations (currently Automations) SHALL NOT render as top-level items: on
-desktop they SHALL be reachable through an Advanced menu that opens in one
-interaction, and in the mobile navigation menu they SHALL be grouped under an
-Advanced label. Direct routes to non-core destinations (e.g. `/automations`)
-SHALL continue to resolve, and the legacy `/firewall` route SHALL continue to
-redirect to `/settings`. A new page-level navigation destination SHALL default
-to the Advanced menu unless a spec explicitly designates it as core.
+The shell SHALL offer Dashboard, Reports, Accounts, APIs and Settings as direct links subject to permissions. Advanced destinations SHALL be accessible in one interaction on desktop and grouped under Advanced on mobile. Route permissions MUST govern every layout. New destinations default to Advanced unless explicitly designated as core. The legacy firewall route SHALL retain its settings redirect.
 
 #### Scenario: Advanced menu reveals Automations
 
-- **WHEN** a user opens the Advanced menu in the header
+- **WHEN** a user opens the Advanced menu in the main navigation
 - **THEN** an Automations item is revealed
 - **AND** activating it navigates to `/automations`
 
 #### Scenario: Automations is not a top-level item
 
-- **WHEN** a user views the header navigation
+- **WHEN** a user views the main navigation
 - **THEN** Dashboard, Reports, Accounts, APIs, and Settings render as top-level links
 - **AND** Automations does not render as a top-level link
 
@@ -2479,6 +2476,11 @@ to the Advanced menu unless a spec explicitly designates it as core.
 
 - **WHEN** a user opens `/firewall`
 - **THEN** the app redirects to `/settings`
+
+#### Scenario: Permission-scoped navigation
+
+- **WHEN** the current session lacks account read permission
+- **THEN** no navigation layout displays the Accounts link or requests account data for the badge
 
 ### Requirement: Guest dashboard hides the Conversations view
 
@@ -2804,29 +2806,22 @@ content. Cached overview data SHALL remain visible on later refetch errors.
 
 ### Requirement: App header brand links to dashboard
 
-The app header brand area SHALL render a `<Link to="/dashboard">` wrapping the
-logo and "Codex LB" text so that clicking the brand navigates back to the
-dashboard home page. The link SHALL preserve the existing visual layout (logo
-size, gradient background, text styling) and SHALL include keyboard
-focus-visible ring styling matching the project's existing interactive-element
-conventions.
+The navigation brand SHALL identify Metis and link to `/dashboard` with visible keyboard focus in each layout. The compact logo SHALL have the same accessible name as the expanded brand.
 
 #### Scenario: Brand click navigates to dashboard
 
-- **WHEN** an operator clicks the header brand area (logo or "Codex LB" text)
+- **WHEN** an operator clicks the Metis brand or presses Enter on the focused brand
 - **THEN** the SPA navigates to `/dashboard`
 
 #### Scenario: Brand link is keyboard-accessible
 
-- **WHEN** an operator tabs to the header brand
-- **THEN** the brand area receives a visible focus ring
-- **AND** pressing Enter navigates to `/dashboard`
+- **WHEN** an operator tabs to the brand and presses Enter
+- **THEN** the focus ring is visible and the dashboard opens
 
 #### Scenario: Brand link preserves visual appearance
 
-- **WHEN** the header renders
-- **THEN** the logo and "Codex LB" text appear visually identical to the prior
-  non-interactive `<div>` layout
+- **WHEN** the menu changes between sidebar and top navigation
+- **THEN** the same Metis mark identifies the home link, with the text visually hidden on the compact rail
 
 ### Requirement: Dashboard metrics expose conversation-bearing requests
 
@@ -4373,3 +4368,64 @@ Missing or deleting accounts MUST return not found.
 - **WHEN** an operator opens the account's routing observation
 - **THEN** the current replica's deadline and recent error count are visible
 - **AND** the read does not change that account's next selection or health
+
+### Requirement: Review source scope changes before saving an API key
+
+When editing a key the dashboard SHALL preview added and removed sources, distinguish restricted and unrestricted access, and require explicit confirmation before clearing the restriction. Source edits SHALL submit the complete chosen list with the original `expectedSourcePolicy`. Unchanged assignments MUST be omitted. A stale comparison SHALL trigger a fresh review without automatic submission.
+
+#### Scenario: Add Grok to an existing selection
+
+- **WHEN** the operator adds Grok to a scoped key and saves
+- **THEN** the preview names Grok and the request retains existing selections without changing unrelated policies
+
+#### Scenario: Remove the last selection
+
+- **WHEN** the final source is deselected
+- **THEN** the dashboard explains the scope change and requires confirmation before submitting an empty list
+
+#### Scenario: Review a conflict
+
+- **WHEN** the server rejects an outdated source comparison
+- **THEN** the editor shows the changed policy and requires a new operator decision, without a duplicate notification blocking the review action
+
+#### Scenario: Review source changes on a compact screen
+
+- **WHEN** an operator edits a key or reviews a conflict on a 320×568 or 390×844 screen
+- **THEN** the entire dialog, title, Close and Save controls stay inside the viewport
+- **AND** the operator can scroll to the comparison, confirmation and last form control inside the dialog
+
+### Requirement: Operators can choose a responsive Metis workspace
+
+On wide displays the workspace SHALL initially provide a left sidebar. Operators SHALL be able to collapse it to an icon rail, expand it, or select top navigation. A valid local preference SHALL survive reloads. Unavailable storage MUST NOT block navigation. Narrow screens SHALL use a scrollable drawer without changing the saved desktop mode. Layout switches MUST preserve route, filters, page state and permission boundaries.
+
+#### Scenario: An operator needs more room for a table
+
+- **WHEN** an operator collapses the sidebar on a filtered page
+- **THEN** the page gains width without a route change, and every visible destination keeps its accessible name and active indication
+- **AND** expanding or switching to top navigation works from the keyboard
+
+#### Scenario: A narrow screen opens the menu
+
+- **WHEN** an operator opens the menu, selects a permitted destination or dismisses the drawer
+- **THEN** the drawer closes, the content and status bar fit the viewport, and reopening the desktop layout restores its prior mode
+
+#### Scenario: An operator checks which accounts can take traffic
+
+- **WHEN** a dashboard snapshot includes pool counts and nominal capacity
+- **THEN** the summary appears above traffic metrics and distinguishes active from routable accounts, reauthentication from recorded expiry, and each quota window
+- **AND** the mobile status bar keeps readiness, data freshness and version visible, with routing and last-sync time available on demand
+
+#### Scenario: Browser preferences cannot be stored
+
+- **WHEN** the browser denies access to local storage
+- **THEN** the operator can open the dashboard, change layout and access automatic sign-in from Accounts for the current session
+
+### Requirement: The Russian dashboard covers the complete message catalog
+
+The dashboard SHALL resolve Russian and regional Russian language preferences to `ru` using the existing language selector and persistence policy. Russian resources MUST cover the English message keys, preserve interpolation parameters and numbered inline components, and support Russian grammatical count forms for pluralized messages. Protocol identifiers and proper product names MAY remain in their original spelling.
+
+#### Scenario: An operator chooses Russian
+
+- **WHEN** an operator selects Russian on the dashboard or opens a saved Russian session
+- **THEN** model access, accounts, routing, reporting, settings and navigation labels resolve from the Russian resources
+- **AND** localized counts and filter summaries render without unbound placeholders

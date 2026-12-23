@@ -101,6 +101,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from hashlib import sha256
+from uuid import uuid4
 
 from app.core.clock import REAL_CLOCK, Clock
 from app.core.types import JsonValue
@@ -348,6 +349,25 @@ def _accepts_overlap(stored: bytes, incoming: bytes, overlap_items: int) -> bool
     return stored == incoming
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class PendingThreadAnchor:
+    """A proposed window, valid only against the generation that selected it."""
+
+    key: str
+    _index: ThreadAnchorIndex
+    _window: ThreadWindow
+    _previous: _Anchor | None
+    _staged_at: float
+    _ttl_seconds: float
+
+    @property
+    def matched(self) -> bool:
+        return self._previous is not None
+
+    def commit(self) -> bool:
+        return self._index._commit(self)
+
+
 class ThreadAnchorIndex:
     """Positive-only, TTL- and LRU-bounded index from digest window to thread key.
 
@@ -382,6 +402,43 @@ class ThreadAnchorIndex:
     def clear(self) -> None:
         self._anchors.clear()
         self._index.clear()
+
+    def stage_unique(self, window: ThreadWindow, *, ttl_seconds: float) -> PendingThreadAnchor:
+        """Stage a single verified match without advancing the stored conversation."""
+        now = self._clock.monotonic()
+        selected: tuple[str, _Anchor] | None = None
+        first = window.digests[:_ITEM_DIGEST_BYTES]
+        # A capped reverse-index row can hide another match. Check the bounded
+        # live windows directly; every valid overlap contains the first digest.
+        for key, anchor in self._anchors.items():
+            if now - anchor.stored_at >= ttl_seconds or first not in anchor.digests:
+                continue
+            overlap = _overlap_items(anchor.digests, window.digests)
+            if not _accepts_overlap(anchor.digests, window.digests, overlap):
+                continue
+            if selected is not None:
+                selected = None
+                break
+            selected = key, anchor
+        if selected is None:
+            return PendingThreadAnchor(uuid4().hex, self, window, None, now, ttl_seconds)
+        return PendingThreadAnchor(selected[0], self, window, selected[1], now, ttl_seconds)
+
+    def _commit(self, pending: PendingThreadAnchor) -> bool:
+        previous = pending._previous
+        if self._anchors.get(pending.key) is not previous:
+            return False
+        now = self._clock.monotonic()
+        started = previous.stored_at if previous is not None else pending._staged_at
+        if now - started >= pending._ttl_seconds:
+            return False
+        if previous is None and any(
+            anchor.digests == pending._window.digests and now - anchor.stored_at < pending._ttl_seconds
+            for anchor in self._anchors.values()
+        ):
+            return False
+        self.register(pending.key, pending._window)
+        return True
 
     def lookup(self, window: ThreadWindow, *, ttl_seconds: float) -> str | None:
         """Return the thread key this window verifiably extends, if any.

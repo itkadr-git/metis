@@ -9,6 +9,9 @@ function t(key: string, options?: Record<string, unknown>): string {
 
 function getIntlLocale(): string {
   const language = (i18n.resolvedLanguage ?? i18n.language ?? "en").toLowerCase();
+  if (language.startsWith("ru")) {
+    return "ru-RU";
+  }
   if (language.startsWith("ja")) {
     return "ja-JP";
   }
@@ -194,12 +197,12 @@ export function formatWindowMinutes(value: unknown): string {
     return "--";
   }
   if (minutes % 1440 === 0) {
-    return `${minutes / 1440}d`;
+    return t("formatters.duration.days", { count: minutes / 1440 });
   }
   if (minutes % 60 === 0) {
-    return `${minutes / 60}h`;
+    return t("formatters.duration.hours", { count: minutes / 60 });
   }
-  return `${minutes}m`;
+  return t("formatters.duration.minutes", { count: minutes });
 }
 
 export function formatWindowLabel(
@@ -211,10 +214,10 @@ export function formatWindowLabel(
     return formatted;
   }
   if (key === "secondary") {
-    return "7d";
+    return t("formatters.duration.days", { count: 7 });
   }
   if (key === "primary") {
-    return "5h";
+    return t("formatters.duration.hours", { count: 5 });
   }
   return "--";
 }

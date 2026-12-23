@@ -221,6 +221,7 @@ from app.modules.proxy.helpers import (
     _parse_openai_error,
 )
 from app.modules.proxy.http_continuation import inferred_http_bridge_key
+from app.modules.proxy.inline_images import INLINE_IMAGE_MAX_BYTES, INLINE_IMAGE_MAX_ENCODED
 from app.modules.proxy.replay_safety import (
     responses_input_items_are_self_contained_fresh_replay,
 )
@@ -1239,7 +1240,7 @@ def _http_bridge_eventless_timeout_message(
 # this many bytes, inclusive. The budget is on decoded bytes because that is
 # the quantity the operator reasons about (and the upstream re-encodes), not
 # the base64 wire form.
-_HTTP_BRIDGE_INLINE_IMAGE_MAX_DECODED_BYTES: Final = 5_000_000
+_HTTP_BRIDGE_INLINE_IMAGE_MAX_DECODED_BYTES: Final = INLINE_IMAGE_MAX_BYTES
 # Pre-decode fast path: encoding 5,000,000 bytes takes at most
 # ceil(5,000,000 / 3) * 4 = 6,666,668 base64 characters, so a longer segment
 # ALWAYS decodes above the budget and is rejected without the multi-MiB
@@ -1247,7 +1248,7 @@ _HTTP_BRIDGE_INLINE_IMAGE_MAX_DECODED_BYTES: Final = 5_000_000
 # proof) and its exact decoded length decides; padding means a
 # 6,666,668-character segment decodes to at most 5,000,001 bytes, which the
 # exact check rejects.
-_HTTP_BRIDGE_INLINE_IMAGE_MAX_ENCODED_FAST_PATH_BYTES: Final = -(-5_000_000 // 3) * 4
+_HTTP_BRIDGE_INLINE_IMAGE_MAX_ENCODED_FAST_PATH_BYTES: Final = INLINE_IMAGE_MAX_ENCODED
 # DSH request images include opaque JPEG, PNG, and transparent WebP.
 # Every admitted type shares the same strict base64 and decoded-byte budget.
 _HTTP_BRIDGE_INLINE_IMAGE_DATA_PREFIXES: Final = (

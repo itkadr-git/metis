@@ -53,6 +53,12 @@ class ReportSummary(DashboardModel):
     total_reasoning_tokens: int
     reasoning_usage_known_requests: int
     total_cached_tokens: int
+    # Older stored snapshots do not carry the measured sample.
+    cache_usage_known_requests: int | None = None
+    cache_eligible_requests: int | None = None
+    cache_sample_input_tokens: int | None = None
+    cache_sample_cached_tokens: int | None = None
+    cache_hit_ratio: float | None = None
     total_requests: int
     total_errors: int
     total_cancelled: int = 0

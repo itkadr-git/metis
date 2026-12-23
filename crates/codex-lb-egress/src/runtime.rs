@@ -8,7 +8,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::http::{ClientKey, ClientPool, classify_error, execute_request};
+use crate::http::{ClientKey, ClientPool, classify_error, execute_request, typed_failure_detail};
 use crate::websocket::{
     WebSocketCommand, emit_websocket_error, emit_websocket_setup_error, execute_websocket,
 };
@@ -106,6 +106,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         let key = ClientKey {
                             proxy_url: request.proxy_url.clone(),
                             connect_timeout_ms: request.connect_timeout_ms,
+                            client_scope: request.client_scope.clone(),
                             decode_response: request
                                 .headers
                                 .iter()
@@ -148,13 +149,14 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                                         Err(error) => {
                                             let (message, phase, retryable, tls_verification) =
                                                 classify_error(error.as_ref());
-                                            let _ = emit_error(
+                                            let _ = emit_error_with_detail(
                                                 &task_output,
                                                 &request_id,
                                                 message,
                                                 phase,
                                                 retryable,
                                                 tls_verification,
+                                                typed_failure_detail(error.as_ref()),
                                             ).await;
                                         }
                                     }
@@ -366,6 +368,27 @@ async fn emit_error(
     retryable_same_contract: bool,
     is_tls_verification_failure: bool,
 ) -> Result<(), std::io::Error> {
+    emit_error_with_detail(
+        output,
+        request_id,
+        message,
+        failure_phase,
+        retryable_same_contract,
+        is_tls_verification_failure,
+        None,
+    )
+    .await
+}
+
+async fn emit_error_with_detail(
+    output: &Output,
+    request_id: &str,
+    message: &str,
+    failure_phase: &str,
+    retryable_same_contract: bool,
+    is_tls_verification_failure: bool,
+    failure_detail: Option<String>,
+) -> Result<(), std::io::Error> {
     emit(
         output,
         &NativeEvent::Error {
@@ -374,6 +397,7 @@ async fn emit_error(
             failure_phase: failure_phase.to_owned(),
             retryable_same_contract,
             is_tls_verification_failure,
+            failure_detail,
         },
     )
     .await
@@ -393,7 +417,7 @@ pub(crate) mod tests {
     use crate::http::{
         CODEX_H2_INITIAL_CONNECTION_WINDOW_SIZE, CODEX_H2_INITIAL_STREAM_WINDOW_SIZE,
         CODEX_H2_MAX_FRAME_SIZE, CODEX_H2_MAX_HEADER_LIST_SIZE, ClientKey, ClientPool,
-        error_chain_has_invalid_certificate,
+        error_chain_has_invalid_certificate, typed_failure_detail,
     };
     use codex_lb_protocol::NativeWebSocketRequest;
 
@@ -415,12 +439,35 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
 
         pool.get(&key).expect("first client");
         pool.get(&key).expect("reused client");
 
         assert_eq!(pool.clients.len(), 1);
+    }
+
+    #[test]
+    fn account_scope_partitions_client_pool_entries_without_losing_reuse() {
+        install_provider();
+        let mut pool = ClientPool::default();
+        let first = ClientKey {
+            proxy_url: None,
+            connect_timeout_ms: Some(10_000),
+            decode_response: true,
+            client_scope: Some("account-1".to_owned()),
+        };
+        let second = ClientKey {
+            client_scope: Some("account-2".to_owned()),
+            ..first.clone()
+        };
+
+        pool.get(&first).expect("first account client");
+        pool.get(&first).expect("same account reuse");
+        pool.get(&second).expect("second account client");
+
+        assert_eq!(pool.clients.len(), 2);
     }
 
     #[test]
@@ -431,6 +478,7 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
         let decoding_disabled = ClientKey {
             decode_response: false,
@@ -452,11 +500,13 @@ pub(crate) mod tests {
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
         let proxied = ClientKey {
             proxy_url: Some("http://127.0.0.1:18080".to_owned()),
             connect_timeout_ms: Some(10_000),
             decode_response: true,
+            client_scope: None,
         };
 
         pool.get(&direct).expect("direct client");
@@ -478,6 +528,34 @@ pub(crate) mod tests {
         let error = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
 
         assert!(error_chain_has_invalid_certificate(&error));
+    }
+
+    #[test]
+    fn native_failure_detail_uses_only_typed_safe_fields() {
+        let reset = std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "private proxy host and credentials",
+        );
+        assert_eq!(
+            typed_failure_detail(&reset),
+            Some("io:ConnectionReset".to_owned())
+        );
+        assert!(!typed_failure_detail(&reset).unwrap().contains("private"));
+
+        let protocol = h2::Error::from(h2::Reason::INTERNAL_ERROR);
+        assert_eq!(
+            typed_failure_detail(&protocol),
+            Some("h2:INTERNAL_ERROR".to_owned())
+        );
+
+        let tls = rustls::Error::General("private proxy host and credentials".to_owned());
+        assert_eq!(
+            typed_failure_detail(&tls),
+            Some("rustls:General".to_owned())
+        );
+        assert!(!typed_failure_detail(&tls).unwrap().contains("private"));
+
+        assert_eq!(typed_failure_detail(&std::fmt::Error), None);
     }
 
     #[tokio::test]

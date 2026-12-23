@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import cast
 
 import pytest
 
 from app.core.crypto import TokenEncryptor
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
 from app.db.models import ModelSource
 from app.modules.model_sources.repository import ModelSourcesRepository
 from app.modules.model_sources.schemas import ModelSourceCreateRequest, ModelSourceModelInput, ModelSourceUpdateRequest
@@ -36,6 +38,9 @@ class _FakeRepository:
     async def replace_models(self, source: ModelSource, models, *, commit: bool = True) -> None:
         source.models = models
         _stamp_source(source)
+
+    async def refresh_models(self, source: ModelSource) -> None:
+        return None
 
     async def commit(self) -> None:
         self.committed = True
@@ -161,3 +166,291 @@ async def test_update_source_clears_nullable_fields_when_null_is_sent() -> None:
     assert repo.created.max_concurrency is None
     assert updated.timeout_seconds is None
     assert updated.max_concurrency is None
+
+
+def _grok_model_input(
+    model: str = "grok/grok-code-fast-1",
+    raw_metadata_json: str | None = '{"upstream_model": "grok-code-fast-1"}',
+) -> ModelSourceModelInput:
+    return ModelSourceModelInput(
+        model=model,
+        display_name="Grok Code Fast",
+        raw_metadata_json=raw_metadata_json,
+    )
+
+
+def _grok_create_request(**overrides) -> ModelSourceCreateRequest:
+    fields: dict = {
+        "name": "Grok subscription",
+        "kind": MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+        "base_url": "https://cli-chat-proxy.grok.com/v1",
+        "supports_responses": True,
+        "models": [_grok_model_input()],
+    }
+    fields.update(overrides)
+    return ModelSourceCreateRequest(**fields)
+
+
+@pytest.mark.asyncio
+async def test_create_source_defaults_to_openai_compatible_kind() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+
+    created = await service.create_source(
+        ModelSourceCreateRequest(
+            name="Local",
+            base_url="http://localhost:8000/v1",
+            models=[ModelSourceModelInput(model="local-coder")],
+        )
+    )
+
+    assert repo.created is not None
+    assert repo.created.kind == MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
+    assert created.kind == MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_source_persists_kind_and_config() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+
+    created = await service.create_source(_grok_create_request())
+
+    assert repo.created is not None
+    assert repo.created.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+    assert repo.created.base_url == "https://cli-chat-proxy.grok.com/v1"
+    assert repo.created.api_key_encrypted is None
+    assert repo.created.supports_responses is True
+    assert repo.created.supports_chat_completions is False
+    assert repo.created.supports_audio_transcriptions is False
+    assert repo.created.supports_embeddings is False
+    assert repo.created.supports_decisions is False
+    assert repo.created.supports_systemone is False
+    assert repo.created.models[0].model == "grok/grok-code-fast-1"
+    assert json.loads(repo.created.models[0].raw_metadata_json or "{}") == {"upstream_model": "grok-code-fast-1"}
+    assert created.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+    assert created.models[0].model == "grok/grok-code-fast-1"
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_source_normalizes_fixed_endpoint_trailing_slash() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+
+    await service.create_source(_grok_create_request(base_url="https://cli-chat-proxy.grok.com/v1/"))
+
+    assert repo.created is not None
+    assert repo.created.base_url == "https://cli-chat-proxy.grok.com/v1"
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_rejects_unknown_kind() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="Unsupported model source kind"):
+        await service.create_source(
+            ModelSourceCreateRequest(
+                name="Mystery",
+                kind="subscription",
+                base_url="http://localhost:8000/v1",
+                models=[ModelSourceModelInput(model="gpt-x")],
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_rejects_other_base_url() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="fixed public endpoint"):
+        await service.create_source(_grok_create_request(base_url="https://api.x.ai/v1"))
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_rejects_source_api_key() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="source API key"):
+        await service.create_source(_grok_create_request(api_key="xai-secret"))
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_rejects_responses_disabled() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="Responses streaming only"):
+        await service.create_source(_grok_create_request(supports_responses=False))
+
+
+@pytest.mark.asyncio
+async def test_create_grok_subscription_omitted_capabilities_take_kind_defaults() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+
+    await service.create_source(_grok_create_request())
+
+    assert repo.created is not None
+    assert repo.created.supports_responses is True
+    assert repo.created.supports_chat_completions is False
+    assert repo.created.supports_audio_transcriptions is False
+    assert repo.created.supports_embeddings is False
+    assert repo.created.supports_decisions is False
+    assert repo.created.supports_systemone is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capability",
+    [
+        "supports_chat_completions",
+        "supports_audio_transcriptions",
+        "supports_embeddings",
+        "supports_decisions",
+        "supports_systemone",
+    ],
+)
+async def test_create_grok_subscription_rejects_non_responses_capabilities(capability: str) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="do not support"):
+        await service.create_source(_grok_create_request(**{capability: True}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "grok-4",
+        "grok/",
+        "openai/grok-4",
+        "grok/grok-4/extra",
+        "grok/-leading",
+        "grok/trailing-",
+        "grok/has space",
+        "GROK/grok-4",
+    ],
+)
+async def test_create_grok_subscription_rejects_non_grok_model_ids(model: str) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError, match="public exact id"):
+        await service.create_source(_grok_create_request(models=[_grok_model_input(model=model)]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_metadata_json",
+    [
+        None,
+        "{}",
+        '{"upstream_model": ""}',
+        '{"upstream_model": "   "}',
+        '{"upstream_model": 4}',
+        '{"model": "grok-code-fast-1"}',
+        "not-json",
+    ],
+)
+async def test_create_grok_subscription_requires_upstream_model_mapping(raw_metadata_json: str | None) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+
+    with pytest.raises(ModelSourceValidationError):
+        await service.create_source(
+            _grok_create_request(
+                models=[
+                    _grok_model_input(
+                        raw_metadata_json=raw_metadata_json,
+                    )
+                ]
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_grok_subscription_source_replaces_models() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+    created = await service.create_source(_grok_create_request())
+
+    updated = await service.update_source(
+        created.id,
+        ModelSourceUpdateRequest(
+            models=[
+                _grok_model_input(),
+                _grok_model_input(
+                    model="grok/grok-4",
+                    raw_metadata_json='{"upstream_model": "grok-4"}',
+                ),
+            ],
+        ),
+    )
+
+    assert [entry.model for entry in updated.models] == ["grok/grok-code-fast-1", "grok/grok-4"]
+    assert updated.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+
+
+@pytest.mark.asyncio
+async def test_update_grok_subscription_source_rejects_kind_change() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    created = await service.create_source(_grok_create_request())
+
+    with pytest.raises(ModelSourceValidationError, match="immutable"):
+        await service.update_source(
+            created.id,
+            ModelSourceUpdateRequest(kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("api_key", "xai-secret"),
+        ("base_url", "https://api.x.ai/v1"),
+        ("supports_chat_completions", True),
+        ("supports_responses", False),
+    ],
+)
+async def test_update_grok_subscription_source_rejects_contract_violations(field: str, value) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    created = await service.create_source(_grok_create_request())
+
+    with pytest.raises(ModelSourceValidationError):
+        await service.update_source(created.id, ModelSourceUpdateRequest(**{field: value}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind",
+    [MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, "subscription"],
+)
+async def test_update_openai_source_rejects_kind_change(kind: str) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    created = await service.create_source(
+        ModelSourceCreateRequest(
+            name="Local",
+            base_url="http://localhost:8000/v1",
+            models=[ModelSourceModelInput(model="local-coder")],
+        )
+    )
+
+    with pytest.raises(ModelSourceValidationError, match="immutable"):
+        await service.update_source(created.id, ModelSourceUpdateRequest(kind=kind))
+
+
+@pytest.mark.asyncio
+async def test_update_grok_subscription_source_rejects_invalid_model_rows() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    created = await service.create_source(_grok_create_request())
+
+    with pytest.raises(ModelSourceValidationError, match="public exact id"):
+        await service.update_source(
+            created.id,
+            ModelSourceUpdateRequest(models=[_grok_model_input(model="grok-4")]),
+        )
+
+    with pytest.raises(ModelSourceValidationError, match="upstream_model"):
+        await service.update_source(
+            created.id,
+            ModelSourceUpdateRequest(models=[_grok_model_input(raw_metadata_json="{}")]),
+        )

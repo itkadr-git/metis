@@ -63,6 +63,16 @@ describe("useThemeStore", () => {
     vi.restoreAllMocks();
   });
 
+  it("initializes the theme and allows changes when storage reads and writes fail", () => {
+    const denied = () => { throw new DOMException("Access denied", "SecurityError"); };
+    vi.spyOn(localStorageMock, "getItem").mockImplementation(denied);
+    vi.spyOn(localStorageMock, "setItem").mockImplementation(denied);
+    useThemeStore.getState().initializeTheme();
+    expect(useThemeStore.getState().initialized).toBe(true);
+    useThemeStore.getState().setTheme("dark");
+    expect(document.documentElement).toHaveClass("dark");
+  });
+
   it("persists preference in localStorage", () => {
     useThemeStore.getState().setTheme("dark");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");

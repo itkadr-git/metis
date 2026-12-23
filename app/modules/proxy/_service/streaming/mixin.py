@@ -391,6 +391,7 @@ from app.modules.proxy.durable_bridge_coordinator import (
 )
 from app.modules.proxy.helpers import (
     _header_account_id,
+    _is_stream_model_rejection,
     _normalize_error_code,
     _parse_openai_error,
     _upstream_error_from_openai,
@@ -489,7 +490,7 @@ class _StreamingMixin(_StreamingRetryMixin):
         account_id_value = account.id
         access_token = proxy._encryptor.decrypt(account.access_token_encrypted)
         account_id = _header_account_id(account.chatgpt_account_id)
-        model = payload.model
+        model = settlement.model = payload.model
         requested_service_tier = payload.service_tier
         service_tier = requested_service_tier
         actual_service_tier: str | None = None
@@ -512,6 +513,7 @@ class _StreamingMixin(_StreamingRetryMixin):
             tool_call_dedupe = _WebSocketUpstreamControl()
         response_create_lease: AdmissionLease | None = None
         account_response_create_lease: AccountLease | None = None
+        iterator: AsyncIterator[str] | None = None
         api_key_reservation_touch_state = _ApiKeyReservationTouchState(last_touch_at=start)
 
         def _release_response_create_lease() -> None:
@@ -600,6 +602,10 @@ class _StreamingMixin(_StreamingRetryMixin):
                 if isinstance(exc, StopAsyncIteration):
                     error_code = "stream_incomplete"
                     error_message = "Upstream websocket closed before response.completed"
+                    if payload._codex_lb_image_log_model is not None:
+                        failure_metadata = _RequestLogFailureMetadata(
+                            failure_phase="upstream", failure_detail="upstream_eof_before_terminal_event"
+                        )
                 else:
                     error_code = "upstream_unavailable"
                     error_message = str(exc) or "Request to upstream timed out"
@@ -728,15 +734,15 @@ class _StreamingMixin(_StreamingRetryMixin):
                             upstream_error,
                         )
                     retry_allowed = allow_retry
-                    if code == "model_not_found":
+                    if _is_stream_model_rejection(code, error_message, model):
                         retry_allowed = settlement.model_rejection_retry_allowed
-                        if not is_upstream_model_capacity_error(error_message):
-                            if close := getattr(iterator, "aclose", None):
-                                cancellation = await _await_cleanup_deferring_cancellation(
-                                    close(), scheduler=scheduler_for(proxy)
-                                )
-                                if cancellation is not None:
-                                    raise cancellation
+                        close = getattr(iterator, "aclose", None)
+                        if close and not is_upstream_model_capacity_error(error_message):
+                            cancellation = await _await_cleanup_deferring_cancellation(
+                                close(), scheduler=scheduler_for(proxy)
+                            )
+                            if cancellation is not None:
+                                raise cancellation
                     if retry_allowed and _facade()._should_retry_stream_error(code, error_message, settlement):
                         raise _RetryableStreamError.retryable(code, upstream_error, raw_error_type, raw_error_param)
                 terminal_stream_error = _TerminalStreamError(
@@ -1029,6 +1035,11 @@ class _StreamingMixin(_StreamingRetryMixin):
         except (asyncio.CancelledError, GeneratorExit):
             if not terminal_event_seen:
                 status, error_code, error_message, failure_metadata = _mark_downstream_stream_cancelled(settlement)
+            if close := getattr(iterator, "aclose", None):
+                try:
+                    await _await_cleanup_deferring_cancellation(close(), scheduler=scheduler_for(proxy))
+                except (Exception, asyncio.CancelledError):
+                    _facade().logger.warning("Failed to close interrupted upstream stream", exc_info=True)
             raise
         except Exception:
             if settlement.downstream_visible:
@@ -1047,7 +1058,6 @@ class _StreamingMixin(_StreamingRetryMixin):
             if api_key_reservation_heartbeat_task is not None:
                 proxy._cancel_api_key_reservation_heartbeat_task(api_key_reservation_heartbeat_task)
             await proxy._load_balancer.release_account_lease(account_response_create_lease)
-            settlement.model = model
             await _finalize_stream_request_log(
                 proxy=proxy,
                 affinity_observation=affinity_observation,
@@ -1056,6 +1066,7 @@ class _StreamingMixin(_StreamingRetryMixin):
                 request_id=request_id,
                 response_id=response_id,
                 model=model,
+                image_log_model=payload._codex_lb_image_log_model,
                 attempt_started_at=attempt_started_at,
                 status=status,
                 error_code=error_code,

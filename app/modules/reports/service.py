@@ -143,6 +143,13 @@ class ReportsService:
                 total_reasoning_tokens=summary.total_reasoning_tokens,
                 reasoning_usage_known_requests=summary.reasoning_usage_known_requests,
                 total_cached_tokens=summary.total_cached_tokens,
+                cache_usage_known_requests=summary.cache_usage_known_requests,
+                cache_eligible_requests=summary.total_requests - summary.total_errors - summary.total_cancelled,
+                cache_sample_input_tokens=summary.cache_sample_input_tokens,
+                cache_sample_cached_tokens=summary.cache_sample_cached_tokens,
+                cache_hit_ratio=summary.cache_sample_cached_tokens / summary.cache_sample_input_tokens
+                if summary.cache_sample_input_tokens > 0
+                else None,
                 total_requests=summary.total_requests,
                 total_errors=summary.total_errors,
                 total_cancelled=summary.total_cancelled,

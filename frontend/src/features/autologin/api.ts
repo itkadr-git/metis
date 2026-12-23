@@ -30,8 +30,11 @@ export function updateAutologinSmsSettings(payload: {
   return put(`${BASE}/settings`, AutologinSmsSettingsSchema, { body: payload });
 }
 
+export type AutologinProvider = "openai" | "grok";
+
 export function importAutologinBatch(payload: {
   text: string;
+  provider: AutologinProvider;
   recordSeparator?: string;
   emailPasswordSeparator?: string;
   passwordTotpSeparator?: string;

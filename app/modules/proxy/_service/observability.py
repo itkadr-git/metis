@@ -19,6 +19,7 @@ from app.core.metrics.prometheus import (
 )
 from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest, canonicalized_tools
 from app.core.types import JsonValue
+from app.core.utils.image_privacy import image_safe_trace
 from app.core.utils.json_guards import is_json_list
 from app.core.utils.request_id import get_request_id
 from app.modules.proxy.affinity import (
@@ -197,7 +198,7 @@ def _maybe_log_proxy_request_payload(
         "proxy_request_payload request_id=%s kind=%s payload=%s headers=%s",
         request_id,
         kind,
-        payload_json,
+        image_safe_trace(payload_json),
         header_keys,
     )
 

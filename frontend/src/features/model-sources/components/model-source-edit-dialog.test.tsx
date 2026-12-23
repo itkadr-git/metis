@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/utils";
+import { GROK_SUBSCRIPTION_BASE_URL } from "@/features/model-sources/schemas";
 import type { ModelSource } from "@/features/model-sources/schemas";
 
 import { ModelSourceEditDialog } from "./model-source-edit-dialog";
@@ -44,6 +45,31 @@ function createModelSource(overrides: Partial<ModelSource> = {}): ModelSource {
         isEnabled: true,
         createdAt: "2026-07-03T00:00:00Z",
         updatedAt: "2026-07-03T00:00:00Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+
+function createGrokModelSource(overrides: Partial<ModelSource> = {}): ModelSource {
+  const base = createModelSource();
+  return {
+    ...base,
+    kind: "grok_subscription",
+    name: "grok-sub",
+    baseUrl: GROK_SUBSCRIPTION_BASE_URL,
+    supportsChatCompletions: false,
+    supportsResponses: true,
+    models: [
+      {
+        ...base.models[0],
+        model: "grok/beta-coder",
+        displayName: "grok/beta-coder",
+        supportsTools: false,
+        inputPer1M: null,
+        outputPer1M: null,
+        rawMetadataJson: '{"upstream_model":"grok-code-fast-1"}',
       },
     ],
     ...overrides,
@@ -415,5 +441,139 @@ describe("ModelSourceEditDialog", () => {
     });
 
     expect(onSubmit.mock.calls[0][1].apiKey).toBe("sk-new-token");
+  });
+
+  it("shows the stored kind read-only with the fixed endpoint and mapping", () => {
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={createGrokModelSource()}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const kind = screen.getByLabelText("Source type");
+    expect(kind).toHaveValue("Grok subscription");
+    expect(kind).toBeDisabled();
+
+    const baseUrl = screen.getByTestId("grok-base-url-input");
+    expect(baseUrl).toHaveValue(GROK_SUBSCRIPTION_BASE_URL);
+    expect(baseUrl).toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    expect(screen.getByTestId("grok-model-mappings-input")).toHaveValue(
+      "grok/beta-coder=grok-code-fast-1",
+    );
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Responses" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Chat completions" })).toBeDisabled();
+  });
+
+  it("sends updated grok mappings without an api key and preserves metadata", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createGrokModelSource();
+    source.models[0].rawMetadataJson = '{"upstream_model":"old-upstream","custom_key":"kept"}';
+
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={source}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const mappings = screen.getByTestId("grok-model-mappings-input");
+    await user.clear(mappings);
+    await user.type(mappings, "grok/beta-coder=grok-code-fast-1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const [sourceId, payload] = onSubmit.mock.calls[0];
+    expect(sourceId).toBe("src_1");
+    expect("apiKey" in payload).toBe(false);
+    expect("kind" in payload).toBe(false);
+    expect(payload.models).toHaveLength(1);
+    expect(payload.models[0]).toMatchObject({
+      model: "grok/beta-coder",
+      supportsStreaming: true,
+    });
+    expect(JSON.parse(payload.models[0].rawMetadataJson)).toEqual({
+      upstream_model: "grok-code-fast-1",
+      custom_key: "kept",
+    });
+    expect(payload.supportsResponses).toBe(true);
+    expect(payload.supportsChatCompletions).toBe(false);
+    expect(payload.supportsEmbeddings).toBe(false);
+  });
+
+  it("adds a new mapped model row through the grok mapping editor", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={createGrokModelSource()}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    await user.type(
+      screen.getByTestId("grok-model-mappings-input"),
+      "\ngrok/vision-x=grok-vision-4",
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const [, payload] = onSubmit.mock.calls[0];
+    expect(payload.models).toHaveLength(2);
+    expect(payload.models[1]).toMatchObject({
+      model: "grok/vision-x",
+      displayName: "grok/vision-x",
+      supportsStreaming: true,
+      isEnabled: true,
+    });
+    expect(JSON.parse(payload.models[1].rawMetadataJson)).toEqual({
+      upstream_model: "grok-vision-4",
+    });
+  });
+
+  it("keeps grok rows untouched when only source-level fields change", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={createGrokModelSource()}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "grok-sub-renamed");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const [, payload] = onSubmit.mock.calls[0];
+    expect(payload.name).toBe("grok-sub-renamed");
+    expect(payload.models).toBeUndefined();
   });
 });

@@ -23,6 +23,14 @@ Open [localhost:2455](http://localhost:2455) → Add account → Done.
 
 Next: point your coding agent at codex-lb — see [Client Setup](client-setup.md).
 
+## Metis workspace
+
+On desktop, **Collapse sidebar** makes more room for tables. **Move navigation to top** in the header switches to a horizontal menu. Use the same control to restore the sidebar. The browser remembers this choice when local storage is available. On a phone, use **Open menu** and scroll to the language selector to choose **Русский**. Press Escape or select a page to close the drawer.
+
+For automatic sign-in, choose **Accounts → Add account → Automatic sign-in** (in Russian: **Учётные записи → Добавить учётную запись → Автоматический вход**). The number on the Accounts link shows available reset credits. The dashboard lists active accounts and accounts available for requests separately.
+
+See the [workspace navigation requirements](../openspec/specs/frontend-architecture/spec.md#requirement-operators-can-choose-a-responsive-metis-workspace).
+
 ## Remote setup (bootstrap token)
 
 When accessing the dashboard remotely for the first time, a bootstrap token is required to set the initial password.

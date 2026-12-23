@@ -8,7 +8,7 @@ import { AutologinPage } from "@/features/autologin/components/autologin-page";
 import { decodeSeparator } from "@/features/autologin/utils";
 import { server } from "@/test/mocks/server";
 
-function renderPage() {
+function renderPage(embedded = false) {
   server.use(http.get("/api/autologin/settings", () => HttpResponse.json({
     provider: "cdkfast",
     onlinesimKeySet: false,
@@ -18,7 +18,7 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <AutologinPage />
+      <AutologinPage embedded={embedded} />
     </QueryClientProvider>,
   );
 }
@@ -37,6 +37,13 @@ describe("AutologinPage", () => {
   beforeEach(() => {
     localStorage.removeItem("codex-lb-autologin-account");
     localStorage.removeItem("codex-lb-autologin-separators");
+  });
+
+  it("omits the standalone page heading when embedded in Accounts", () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })));
+    renderPage(true);
+    expect(screen.queryByRole("heading", { name: "Automatic sign-in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Account batch" })).toBeInTheDocument();
   });
 
   it("decodes supported separator escapes", () => {
@@ -71,6 +78,7 @@ describe("AutologinPage", () => {
 
     await waitFor(() => expect(received).toEqual({
       text: "user@example.com::password##JBSWY3DPEHPK3PXP",
+      provider: "openai",
       recordSeparator: "\n",
       emailPasswordSeparator: "::",
       passwordTotpSeparator: "##",
@@ -79,6 +87,37 @@ describe("AutologinPage", () => {
     expect(localStorage.getItem("codex-lb-autologin-account")).toBe("7");
     expect(JSON.stringify(localStorage)).not.toContain("JBSWY3DPEHPK3PXP");
     expect(JSON.stringify(localStorage)).not.toContain("password##");
+  });
+
+  it("imports Grok credentials with an optional TOTP secret", async () => {
+    let received: unknown;
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", async ({ request }) => {
+        received = await request.json();
+        return HttpResponse.json({
+          created: 1,
+          queuedLogin: 1,
+          items: [{ line: 1, n: 8, result: "created" }],
+          queue: { length: 1 },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole("combobox", { name: "Sign-in service" }));
+    await user.click(screen.getByRole("option", { name: "Grok (xAI)" }));
+    expect(screen.queryByLabelText("Number links (optional)")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Account batch"), "grok@example.com:password");
+    await user.click(screen.getByRole("button", { name: "Add to sign-in queue" }));
+
+    await waitFor(() => expect(received).toEqual({
+      text: "grok@example.com:password",
+      provider: "grok",
+      keepProfiles: false,
+    }));
+    expect(JSON.stringify(localStorage)).not.toContain("grok@example.com");
   });
 
   it("adds number links without importing an account batch", async () => {

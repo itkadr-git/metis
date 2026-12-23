@@ -124,6 +124,38 @@ keeps `requires_openai_auth = true` does not activate the actor-authorized path.
    `/backend-api/codex/images/edits`; codex-lb handles the request through the
    existing Images compatibility pipeline.
 
+## JSON image results
+
+The OpenAI SDK reads `output_format` from the response envelope. Use the actual raster format even when the provider supplied a different label. Keep the existing 64 MiB limit on native JSON bodies, and the 16 MiB per-event limit for the Responses transport. Both paths use the same bounded worker and pixel limit as the streaming decoder. The Responses collector drops pending images when their count exceeds 16 or their encoded data exceeds 64 MiB. It still captures terminal usage. The native validator retains extra response fields and corrects an item-level format label if present. A broken result may already have incurred usage: transfer it once, return a bounded error, and tell clients that honor `x-should-retry` to stop.
+
+## Private image delivery
+
+Clients save `b64_json` from the generation or edit response. HTTP caches must not store results. This policy is independent of model prompt caching and account affinity. A diagnostic request or image ID is not a download link. The Codex JSON edit route requires inline data URLs. API-key revocation and expiry gate new requests, including requests using a warmed authorization cache.
+
+If operators enable the conversation archive, it can record full Responses traffic, including images. Reading those records requires the dashboard's `conversations:read` permission and does not invoke a model. The archive has a separate retention policy. Its response is also marked `private, no-store`.
+
+## Streaming image delivery
+
+A Responses `output_item.done` image is provisional. The Images adapter waits for `response.completed`, checks the terminal status and merges any terminal output with pending items in arrival order. The model may provide the entire result in the terminal output. The adapter exposes the image tool's usage once, on the last completed image. An interruption discards provisional results and ends with an `error` and `[DONE]`.
+
+The decoder checks PNG, JPEG and WebP files in a bounded worker, retaining original bytes and reporting the detected format. Discard an unreadable preview while waiting for the result. A broken final image fails the request, retaining any usage reported by the provider. The frame limit is 16,777,216 pixels. The adapter retains up to 16 provisional images and 64 MiB of encoded results per stream. `tests/integration/test_image_stream_files.py` exercises network fragmentation and the preview-before-completion boundary.
+
+## Client cancellation
+
+An Images stream may already hold a provider connection and a quota reservation before the first response header is sent. The transport owner closes the body, translator, replay iterator and upstream, including when the client leaves during a write. The JSON collector uses the same protected settlement when interrupted. Usage can arrive in the first upstream event; capture it before any downstream send. Only `tool_usage.image_gen` governs the image charge. A disconnect releases unconsumed reservations and leaves the account available. Waiting for ASGI exit alone races a client that drains tracked work immediately after `[DONE]`. The Responses adapter releases the slot and registers settlement before writing this marker. The database commit can finish asynchronously. See `tests/integration/test_image_stream_disconnect.py` and `tests/integration/test_image_collect_cancel.py`.
+
+## Unconfirmed outcomes
+
+The Images adapter sets the public model on the internal request as private metadata. The first log insert uses that model for reporting; routing, cache identity and latency measurements still use the host. A response ID alone is not unique across attempts or keys. An unrelated request with the same ID must retain its model and cost.
+
+The request log API sets `imageOutcomeUnknown: true` for a supported built-in image model with a downstream cancellation before confirmation or upstream EOF before a terminal event. Native POST cancellation is identified while waiting for the response, not while validating a received response. The UI displays the original category and error with a reminder to check the file and usage. Log persistence is separate from billing: an insert failure leaves an operational warning, not a retried generation.
+
+## Masked edits
+
+The [OpenAI edit parameters](https://github.com/openai/openai-python/blob/main/src/openai/types/image_edit_params.py) define fully transparent pixels as the area to edit on the first input image. Additional images stay in order as references. The mask is a separate PNG, never a reference image or a prompt suffix. The [Responses image generation tool](https://developers.openai.com/api/docs/guides/image-generation#edit-an-image-using-a-mask) receives `input_image_mask.image_url`; [native JSON edits](https://developers.openai.com/api/reference/resources/images/methods/edit) receive `mask.image_url`.
+
+Validate a single still PNG against the first source dimensions off the event loop, with a 16,777,216-pixel ceiling and a shared two-worker image budget. Verify the mask can be decoded and includes fully transparent pixels, keeping original alpha and bytes intact. Traces omit bodies containing masked edits. HTTP and Responses stream errors containing inline image data are sanitized before the public response and request log are produced. Upstream rejection ends the edit. The loopback integration tests use a deterministic compositor; actual model adherence to a mask requires visual acceptance.
+
 ## Internal host compatibility
 
 Non-streaming Codex `gpt-image-2` requests do not select a text host.

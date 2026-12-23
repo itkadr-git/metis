@@ -524,6 +524,26 @@ async def test_no_reservation_touches_nothing(recorder: _Recorder) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settled", [True, False])
+async def test_grok_usage_origin_requires_successful_estimate_settlement(
+    recorder: _Recorder, caplog: pytest.LogCaptureFixture, settled: bool
+) -> None:
+    recorder.settle_result = settled
+    source = _source()
+    source.kind = "grok_subscription"
+    owner = _owner(recorder, source=source, reservation=_reservation())
+    owner.content_delivered = True
+    await owner.finish(status="cancelled")
+    await owner.finish(status="success", usage=SourceUsage(1, 1))
+    (row,) = recorder.rows
+    assert row["usage_origin"] == ("estimated" if settled else "unavailable")
+    assert row["input_tokens"] is None and row["output_tokens"] is None
+    assert row["status"] == ("cancelled" if settled else "error")
+    assert len(recorder.settle_calls) == 1
+    assert all("key_id=" not in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
 async def test_settlement_failure_is_recorded_as_usage_settlement_failed(recorder: _Recorder) -> None:
     recorder.settle_result = False
     owner = _owner(recorder, reservation=_reservation())
@@ -591,6 +611,14 @@ async def test_row_carries_source_attribution_fields(recorder: _Recorder) -> Non
     assert row["upstream_status_code"] == 200
     assert row["model_source_kind"] == "openai_compatible"
     assert row["useragent"] == "codex_cli_rs/1.0"
+
+
+@pytest.mark.asyncio
+async def test_row_preserves_provider_specific_upstream_transport(recorder: _Recorder) -> None:
+    owner = _owner(recorder, reservation=None)
+    owner.upstream_transport = "grok_cli_http"
+    await owner.finish(status="success")
+    assert recorder.rows[0]["upstream_transport"] == "grok_cli_http"
 
 
 @pytest.mark.asyncio

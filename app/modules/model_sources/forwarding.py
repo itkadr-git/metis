@@ -59,8 +59,14 @@ SOURCE_STREAM_IDLE_CAP_SECONDS = 300.0
 # cannot grow the withheld buffer for its whole total budget.
 SOURCE_STREAM_WITHHELD_CAP_BYTES = 2 * 1_048_576
 
-TimeoutPhase = Literal["connect", "header", "first_frame", "idle"]
+# "total" is the adapter-added overall deadline phase (Grok subscription source);
+TimeoutPhase = Literal["connect", "header", "first_frame", "idle", "total"]
 FrameKind = Literal["non_content", "content", "success_terminal", "failure_terminal"]
+
+# Shared verdicts for streaming dispatch and completions collected from a source stream.
+ERROR_MODEL_SOURCE_RESPONSE_FAILED = "model_source_response_failed"
+ERROR_MODEL_SOURCE_STREAM_TRUNCATED = "model_source_stream_truncated"
+ERROR_MODEL_SOURCE_RESPONSE_INVALID = "model_source_response_invalid"
 
 
 class ModelSourceForwardingError(Exception):
@@ -89,6 +95,7 @@ class SourceUsage:
     output_tokens: int
     cached_input_tokens: int = 0
     reasoning_tokens: int | None = None
+    cache_reported: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +184,15 @@ class SourceResponsesStream(_TransportOwnedStream):
     upstream_status_code: int
 
 
+@dataclass(frozen=True, slots=True)
+class SourceTerminalFailure:
+    """Fixed public failure details, independent of the upstream HTTP status."""
+
+    status_code: int
+    code: str
+    message: str
+
+
 @dataclass(slots=True)
 class SourceUsageHolder:
     usage: SourceUsage | None = None
@@ -199,6 +215,7 @@ class SourceUsageHolder:
     content_delivered: bool = False
     terminal_kind: Literal["completed", "incomplete", "failed", "error"] | None = None
     delta_chars: int = 0
+    terminal_failure: SourceTerminalFailure | None = None
 
 
 # Awaited once, before the first content frame is released to the client
@@ -1356,15 +1373,14 @@ def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage
         # Fail closed: invalid counts must not reduce API-key limit counters
         # or overflow request-log persistence at settlement.
         return None
-    cached_tokens = 0
     details = usage.get("input_tokens_details")
-    if is_json_mapping(details):
-        cached_tokens = _nonnegative_token_count(details.get("cached_tokens")) or 0
+    cached = _nonnegative_token_count(details.get("cached_tokens")) if is_json_mapping(details) else None
     return SourceUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
-        cached_input_tokens=max(0, min(cached_tokens, input_tokens)),
+        cached_input_tokens=min(cached or 0, input_tokens),
         reasoning_tokens=_reasoning_tokens_from_details(usage, "output_tokens_details"),
+        cache_reported=cached is not None and cached <= input_tokens,
     )
 
 
@@ -1471,28 +1487,21 @@ class SourceStreamUsageParser:
         if not isinstance(parsed, dict):
             return
         if self._response_shape == "responses":
-            has_usage, usage = _usage_from_responses_event(parsed)
-            timings = _timings_from_responses_event(parsed)
-            self._observe_responses_event(parsed)
-        else:
-            has_usage = is_json_mapping(parsed.get("usage"))
-            usage = _usage_from_chat_payload(parsed)
-            timings = _timings_from_payload(parsed)
-        if has_usage:
-            self._usage_holder.usage = usage
-        if timings is not None:
+            self.feed_responses_event(parsed)
+            return
+        if is_json_mapping(parsed.get("usage")):
+            self._usage_holder.usage = _usage_from_chat_payload(parsed)
+        if (timings := _timings_from_payload(parsed)) is not None:
             self._usage_holder.timings = timings
 
-    def _observe_responses_event(self, event: dict[str, JsonValue]) -> None:
-        """Record the frame observations the dispatch owner needs (design v3 §6).
-
-        One set membership on the event ``type`` plus a ``len()`` for delta
-        frames on top of the ``json.loads`` the usage capture already paid;
-        ``event`` is that ``json.loads`` result, owned by this parser and read
-        only, so it is handed to the classifier without a copy.
-        """
-
+    def feed_responses_event(self, event: Mapping[str, JsonValue]) -> None:
+        """Observe an already decoded Responses event, before any public error redaction."""
         holder = self._usage_holder
+        has_usage, usage = _usage_from_responses_event(event)
+        if has_usage:
+            holder.usage = usage
+        if (timings := _timings_from_responses_event(event)) is not None:
+            holder.timings = timings
         # The wrapper's classifier: a string ``type`` wins and a typeless record
         # carrying an ``error`` object is the ``error`` terminal (the wrapper
         # relays or rewrites it as a failure; the parser must not read it as

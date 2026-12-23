@@ -1,5 +1,78 @@
 ## ADDED Requirements
 
+### Requirement: Internal Metis ownership
+
+Metis SHALL provide an internal autologin backend with the existing `/api/autologin` contract. Its registry, queue, browser profiles, and SMS state SHALL reside below the Metis data directory and SHALL be independent of the legacy pool. Passwords, TOTP secrets, phone numbers, SMS codes, and OAuth tokens SHALL be encrypted with the existing Metis encryption key or passed only as transient worker input; API responses and logs SHALL contain only non-secret state.
+
+#### Scenario: Internal batch import
+
+- **WHEN** an authorized operator imports a batch into the internal backend
+- **THEN** Metis creates or updates its own isolated autologin records and durable queue
+- **AND** no request is made to the legacy connector
+
+#### Scenario: Stored sign-in credentials
+
+- **WHEN** the internal backend persists email, password, and TOTP data
+- **THEN** the credential payload is encrypted with the existing Metis key
+- **AND** credential files are accessible only to the Metis runtime user
+
+#### Scenario: Existing console uses the internal registry
+
+- **WHEN** the server-only internal backend switch is enabled
+- **THEN** list, import, and delete use the same dashboard API schemas without calling the legacy connector
+- **AND** deleting a completed record removes its linked account through the existing Accounts service
+
+#### Scenario: Browser worker is not available
+
+- **WHEN** an internal account action requires a browser or SMS worker before that worker is available
+- **THEN** the API returns an explicit conflict
+- **AND** it does not report that a worker started or completed
+
+### Requirement: Attempt-scoped device OAuth
+
+Internal automatic sign-in SHALL use the lower-level device OAuth client without claiming the public OAuth singleton. Device auth IDs and tokens SHALL remain transient attempt data. Public device metadata SHALL be written only by the current attempt, and token output SHALL be rejected when that attempt has lost ownership. Successful output SHALL match the nested AuthFile contract consumed by Accounts import.
+
+#### Scenario: Public OAuth flow is active
+
+- **WHEN** an internal browser attempt starts device OAuth
+- **THEN** it does not replace or cancel the public OAuth flow
+- **AND** only the current attempt can publish its public device metadata
+
+#### Scenario: Token arrives after cancellation
+
+- **WHEN** device exchange returns tokens after the attempt has been cancelled or replaced
+- **THEN** the token output is discarded
+- **AND** no account import or success marker is created by the OAuth helper
+
+### Requirement: Direct account onboarding
+
+After automatic sign-in, the internal backend SHALL pass the resulting auth.json payload directly to the existing Accounts service. It SHALL preserve workspace identity, encrypted token storage, account status rules, and duplicate-slot behavior. Retrying onboarding for an existing identity SHALL update that identity without creating a duplicate account.
+
+#### Scenario: Browser completion commits onboarding before success
+
+- **WHEN** the browser driver reaches its completion screen
+- **THEN** the attempt worker awaits the owned OAuth polling task and checks attempt ownership
+- **AND** it marks the attempt done only after Accounts import succeeds
+- **AND** cancellation or driver failure cancels and awaits the polling task
+
+#### Scenario: OAuth identity differs from the imported record
+
+- **WHEN** the OAuth result contains a different email from the autologin record
+- **THEN** onboarding fails before Accounts import
+- **AND** the failure marker contains no token or credential values
+
+#### Scenario: OAuth result enters the current Metis database
+
+- **WHEN** a browser worker obtains a completed auth.json payload
+- **THEN** the internal backend imports it through the Accounts service in the current Metis database
+- **AND** the resulting account ID is stored as a non-secret onboarding marker
+
+#### Scenario: Onboarding failure remains retryable
+
+- **WHEN** the Accounts service rejects or cannot persist an OAuth result
+- **THEN** the autologin record retains a failed onboarding marker without token contents
+- **AND** the legacy pool is not called or modified
+
 ### Requirement: Server-side connector authentication
 
 The autologin dashboard API SHALL authenticate the existing admin dashboard session and require write access for every mutation. The connector bearer token SHALL be read from server-only configuration or a server-only token file and SHALL NOT be returned to the browser, written to logs, or included in upstream error messages. An unconfigured adapter SHALL return an explicit service-unavailable response without attempting a network request.
@@ -41,6 +114,34 @@ The dashboard SHALL expose account state and queue metadata from the connector. 
 - **WHEN** the connector rejects an action or is unreachable
 - **THEN** the dashboard returns a bounded sanitized error
 - **AND** it does not invent a successful account state
+
+### Requirement: Atomic internal browser attempts
+
+The internal backend SHALL assign a unique attempt ID under the shared state lock and SHALL allow only one active browser attempt across the local queue. Heartbeat, cancellation, and terminal state changes SHALL require the current attempt ID. A stale worker SHALL NOT alter a replacement attempt. Browser startup SHALL require email, password, and TOTP credentials.
+
+#### Scenario: Stale worker finishes after a retry
+
+- **WHEN** a worker finishes with an attempt ID that no longer owns the account
+- **THEN** the completion is rejected
+- **AND** the current attempt state and ownership remain unchanged
+
+#### Scenario: Incomplete browser credentials
+
+- **WHEN** an account lacks any required email, password, or TOTP field
+- **THEN** browser claim fails with a credential-free validation error
+- **AND** no attempt becomes active
+
+#### Scenario: Controls use the current browser
+
+- **WHEN** an internal attempt has a ready browser
+- **THEN** screenshot, click, reload, and back operate on that attempt's browser handle
+- **AND** coordinates outside the native 1280×800 viewport are rejected before dispatch
+
+#### Scenario: Cancellation and shutdown release ownership
+
+- **WHEN** an operator cancels or deletes an account, or the application shuts down
+- **THEN** the supervisor cancels and awaits the owned worker and closes its browser before releasing attempt ownership
+- **AND** a stale completion cannot overwrite the resulting state
 
 ### Requirement: Isolated direct codex-lb sign-in
 
@@ -96,6 +197,12 @@ The autologin page SHALL expose manual, cdkfast, and onlinesim provider settings
 - **THEN** the response reports only whether the onlinesim key is configured
 - **AND** the stored key is never returned
 
+#### Scenario: Internal SMS state is durable and encrypted
+
+- **WHEN** the internal backend stores provider settings or an SMS attempt containing a phone number
+- **THEN** the settings and attempt are encrypted with the existing Metis key
+- **AND** cdkfast links and operator commands survive a process restart below the Metis data directory
+
 ### Requirement: Automatic Cloudflare checkbox handling
 
 When automatic sign-in shows Cloudflare human verification, the browser worker SHALL attempt up to three clicks inside the displayed checkbox before requesting operator help. It SHALL use the visible iframe position when available and the known checkbox position in the fixed browser viewport otherwise. An unresolved attempt SHALL retain the live browser window and expose the existing help state.
@@ -145,3 +252,47 @@ The page SHALL provide durable commands to request a new number, advance to the 
 - **WHEN** cdkfast returns HTTP 429
 - **THEN** the autopilot waits before retrying without consuming a claim attempt
 - **AND** after two consecutive rate limits it selects the next available link
+
+### Requirement: Existing-state migration
+
+Metis SHALL provide an offline migration helper from the legacy chatgpt-pool layout into `LocalAutologinStore`. The helper SHALL require explicit legacy base and store root paths and SHALL NOT modify the legacy base. Reports and previews SHALL carry no credential values. Every legacy account number SHALL stay pinned to one store number.
+
+#### Scenario: Secret-free preview
+
+- **WHEN** the helper previews a legacy base
+- **THEN** it reports per-record counts and markers only, such as field presence, state names, and queue membership
+- **AND** no password, TOTP secret, refresh token, inbox value, or onlinesim key is included or written
+
+#### Scenario: Numbers stay stable across reruns
+
+- **WHEN** the migration is applied twice over the same legacy base
+- **THEN** every legacy record keeps its pinned store number and no record, credential, queue entry, or marker is duplicated
+- **AND** a migrated record deleted on the store side is skipped on rerun and its number is not reallocated
+
+#### Scenario: Credentials are merged and encrypted
+
+- **WHEN** the migration copies sign-in data into the store
+- **THEN** values become readable only through the store decryptor as encrypted payloads
+- **AND** an existing store credential value is never overwritten and only missing fields are filled
+
+#### Scenario: Queue and onboarding markers migrate safely
+
+- **WHEN** a legacy record was queued with complete sign-in data
+- **THEN** the store queue keeps the legacy order and skips records with incomplete data
+- **AND** complete records receive a non-secret pending onboarding marker without claiming a done import
+- **AND** live legacy states become parked while legacy done states stay idle
+
+#### Scenario: Existing records are linked
+
+- **WHEN** the store already holds a record matching a legacy record by e-mail or label
+- **THEN** the migration links that record and creates no duplicate
+
+#### Scenario: Malformed legacy records
+
+- **WHEN** a legacy file is unreadable or a value is rejected by the store
+- **THEN** the run records a value-free error entry and continues with the remaining records
+
+#### Scenario: Legacy base is never modified
+
+- **WHEN** the helper previews or applies a migration
+- **THEN** every file under the legacy base keeps its previous content

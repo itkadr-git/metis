@@ -16,6 +16,9 @@ from app.core.clients.proxy import (
     _error_payload_from_websocket_handshake_error,
     _infer_websocket_handshake_error_code,
 )
+from app.core.types import JsonValue
+from app.core.utils.image_privacy import image_safe_error_event, image_safe_trace
+from app.core.utils.sse import ParsedSseBlock, format_sse_event, parse_sse_data_json
 from app.modules.proxy.api import _logged_error_json_response, _stream_response_error_events
 from app.modules.proxy.helpers import is_upstream_usage_limit_rejection
 
@@ -196,6 +199,53 @@ class MockResponse:
 
     async def text(self, *, encoding=None, errors="strict"):
         return self._text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["text", "detail", "error"])
+async def test_image_echo_hidden_in_http_error_and_stream_failure(shape):
+    marker = "rejected DATA:IMAGE/PNG;BASE64,ZmFrZS1pbWFnZQ=="
+    data = None
+    if shape == "detail":
+        data = {"detail": marker}
+    elif shape == "error":
+        data = {"error": {"message": marker, "code": "invalid_image_mask", "param": "mask"}}
+    resp = MockResponse(400, json_data=data, text_data=marker)
+    envelope = await _error_payload_from_response(resp)
+    event = await _error_event_from_response(resp)
+    for error in (envelope["error"], event["response"]["error"]):
+        assert error.get("message") == "Upstream rejected the supplied image. Image data omitted."
+        if shape == "error":
+            assert error.get("code") == "invalid_image_mask" and error.get("param") == "mask"
+
+
+def test_image_error_redaction_preserves_provenance_and_result_bytes():
+    url = "data:image/png;base64,ZmFrZS1pbWFnZQ=="
+    failure: dict[str, JsonValue] = {
+        "type": "response.failed",
+        "response": {"error": {"message": url, "code": "invalid_image_mask"}},
+    }
+    block = ParsedSseBlock(format_sse_event(failure), failure, response_id_is_local=True)
+    cleaned = image_safe_error_event(block)
+    assert isinstance(cleaned, ParsedSseBlock) and cleaned.response_id_is_local and not cleaned.is_local
+    assert url not in cleaned and url not in json.dumps(parse_sse_data_json(cleaned))
+    assert url in block and url in json.dumps(block.payload)
+    assert "invalid_image_mask" in cleaned
+    output: dict[str, JsonValue] = {
+        "type": "response.completed",
+        "response": {
+            "output": [
+                {"type": "image_generation_call", "result": "KEEP"},
+                {"type": "image_generation_call", "status": "failed", "error": {"message": url}},
+            ]
+        },
+    }
+    cleaned = image_safe_error_event(format_sse_event(output))
+    assert "KEEP" in cleaned and url not in cleaned
+    success = format_sse_event({"type": "response.output_text.delta", "delta": url})
+    assert image_safe_error_event(success) is success
+    assert url not in image_safe_trace(success)
+    assert image_safe_trace('{"model":"other"}') == '{"model":"other"}'
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,5 @@
-import { useMemo, useReducer } from "react";
+import { useMemo, useReducer, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -31,8 +32,13 @@ import { ModelMultiSelect } from "@/features/api-keys/components/model-multi-sel
 import { ReasoningEffortsMultiSelect } from "@/features/api-keys/components/reasoning-efforts-multi-select";
 import { UsageSectionsMultiSelect } from "@/features/api-keys/components/usage-sections-multi-select";
 import { ModelSourceMultiSelect } from "@/features/model-sources/components/model-source-multi-select";
+import { listApiKeys } from "@/features/api-keys/api";
+import { SourcePolicySchema } from "@/features/api-keys/schemas";
+import { useModelSources } from "@/features/model-sources/hooks/use-model-sources";
+import { isSourcePolicyConflict } from "@/features/api-keys/source-policy";
 import type {
   ApiKey,
+  SourcePolicy,
   ApiKeyUpdateRequest,
   LimitRuleCreate,
   ReasoningEffortType,
@@ -60,14 +66,13 @@ export type ApiKeyEditDialogProps = {
   open: boolean;
   busy: boolean;
   apiKey: ApiKey | null;
+  suggestedSourceId?: string;
   onOpenChange: (open: boolean) => void;
   onSubmit: (payload: ApiKeyUpdateRequest) => Promise<void>;
 };
 
-type ApiKeyEditFormProps = {
+type ApiKeyEditFormProps = Pick<ApiKeyEditDialogProps, "busy" | "suggestedSourceId" | "onSubmit"> & {
   apiKey: ApiKey;
-  busy: boolean;
-  onSubmit: (payload: ApiKeyUpdateRequest) => Promise<void>;
   onClose: () => void;
 };
 
@@ -134,8 +139,39 @@ function apiKeyEditDraftReducer(
   return { ...state, ...patch };
 }
 
-function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps) {
+function settingsPayload(apiKey: ApiKey, values: FormValues, draft: ApiKeyEditDraft): ApiKeyUpdateRequest {
+  const hasMalformedReasoningPolicy = apiKey.allowedReasoningEfforts?.length === 0;
+  return {
+    name: values.name,
+    allowedModels: draft.selectedModels.length > 0 ? draft.selectedModels : null,
+    applyToCodexModel: draft.applyToCodexModel,
+    autoEnableAstraNotes: draft.autoEnableAstraNotes,
+    enforcedModel: draft.enforcedModel.trim() ? draft.enforcedModel.trim() : null,
+    enforcedReasoningEffort:
+      draft.enforcedReasoningEffort === "none" ? null : draft.enforcedReasoningEffort as ReasoningEffortType,
+    ...(draft.selectedReasoningEfforts.length > 0 ||
+      (apiKey.allowedReasoningEfforts !== null && !hasMalformedReasoningPolicy)
+      ? { allowedReasoningEfforts: draft.selectedReasoningEfforts.length > 0 ? draft.selectedReasoningEfforts : null }
+      : {}),
+    enforcedServiceTier: draft.enforcedServiceTier === "none" ? null : draft.enforcedServiceTier as ServiceTierType,
+    trafficClass: draft.trafficClass,
+    transportPolicyOverride: draft.transportPolicyOverride,
+    usageSections: draft.usageSections,
+    expiresAt: draft.expiresAt?.toISOString() ?? null,
+    isActive: values.isActive,
+  };
+}
+
+function ApiKeyEditForm({ apiKey: initialKey, suggestedSourceId, busy, onSubmit, onClose }: ApiKeyEditFormProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [apiKey, setApiKey] = useState(initialKey);
+  const { modelSourcesQuery } = useModelSources();
+  const sourceNames = new Map(modelSourcesQuery.data?.sources.map((source) => [source.id, source.name]));
+  const sourceList = (ids: string[]) => ids.map((id) => sourceNames.has(id) ? `${sourceNames.get(id)} (${id})` : id).join(", ") || t("common.options.none");
+  const scopeLabel = (scoped: boolean, ids: string[]) => !scoped
+    ? t("apiKeys.sourceReview.unrestricted")
+    : ids.length === 0 ? t("apiKeys.sourceReview.denyAll") : t("apiKeys.sourceReview.restricted", { sources: sourceList(ids) });
   const formSchema = z.object({
     name: z.string().min(1, t("apiKeys.validation.nameRequired")),
     isActive: z.boolean(),
@@ -149,64 +185,111 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
   });
 
   const initialLimitRules = useMemo(() => limitsToCreateRules(apiKey), [apiKey]);
-  const [draft, updateDraft] = useReducer(apiKeyEditDraftReducer, apiKey, createApiKeyEditDraft);
+  const [draft, updateDraft] = useReducer(apiKeyEditDraftReducer, apiKey, (key) => {
+    const initial = createApiKeyEditDraft(key);
+    if (suggestedSourceId && !initial.selectedSourceIds.includes(suggestedSourceId)) {
+      initial.selectedSourceIds = [...initial.selectedSourceIds, suggestedSourceId];
+    }
+    return initial;
+  });
   const hasMalformedReasoningPolicy = apiKey.allowedReasoningEfforts?.length === 0;
 
+  const [reviewedConflict, setReviewedConflict] = useState(false);
+  const [conflict, setConflict] = useState<{ fresh: ApiKey | null; loading: boolean } | null>(null);
+  const selectionChanged = hasSelectionChange(apiKey.assignedSourceIds, draft.selectedSourceIds);
+  const emptyScopedSelection = apiKey.sourceAssignmentScopeEnabled && draft.selectedSourceIds.length === 0;
+  const sourceChanged = selectionChanged || (emptyScopedSelection && draft.clearSourceScope);
+  const needsClearConfirmation = emptyScopedSelection && selectionChanged && !draft.clearSourceScope;
+  const addedSources = draft.selectedSourceIds.filter((id) => !apiKey.assignedSourceIds.includes(id));
+  const removedSources = apiKey.assignedSourceIds.filter((id) => !draft.selectedSourceIds.includes(id));
+
+  const refreshConflict = async () => {
+    setConflict({ fresh: null, loading: true });
+    try {
+      const keys = await listApiKeys();
+      queryClient.setQueryData(["api-keys", "list"], keys);
+      setConflict({ fresh: keys.find((key) => key.id === apiKey.id) ?? null, loading: false });
+    } catch {
+      setConflict({ fresh: null, loading: false });
+    }
+  };
+
+  const reviewFreshPolicy = (fresh: ApiKey) => {
+    // Reapply membership changes only; retain concurrent additions and removals.
+    const selectedSourceIds = [...new Set([
+      ...fresh.assignedSourceIds.filter((id) => !removedSources.includes(id)),
+      ...addedSources,
+    ])];
+    setApiKey(fresh);
+    form.reset({ name: fresh.name, isActive: fresh.isActive });
+    updateDraft({ ...createApiKeyEditDraft(fresh), selectedSourceIds });
+    setReviewedConflict(true);
+    setConflict(null);
+  };
+
   const handleSubmit = async (values: FormValues) => {
+    if (conflict || needsClearConfirmation) return;
     const normalizedLimits = normalizeLimitRules(draft.limitRules);
+    const reviewingSources = sourceChanged || reviewedConflict || !!suggestedSourceId;
     const shouldSubmitAssignedAccountIds =
       hasSelectionChange(apiKey.assignedAccountIds, draft.selectedAccountIds) ||
-      (apiKey.accountAssignmentScopeEnabled && draft.selectedAccountIds.length === 0);
-    // A source-scoped key whose assigned sources were all deleted comes back
-    // as scopeEnabled=true with an empty id list (deny-all). Submitting an
-    // empty list would make the backend disable scoping and silently broaden
-    // the key to every source, so an empty->empty selection is only sent when
-    // the user explicitly opts to remove the restriction.
-    const shouldSubmitAssignedSourceIds =
-      hasSelectionChange(apiKey.assignedSourceIds, draft.selectedSourceIds) ||
-      (apiKey.sourceAssignmentScopeEnabled && draft.selectedSourceIds.length === 0 && draft.clearSourceScope);
-    const payload: ApiKeyUpdateRequest = {
-      name: values.name,
-      allowedModels: draft.selectedModels.length > 0 ? draft.selectedModels : null,
-      applyToCodexModel: draft.applyToCodexModel,
-      autoEnableAstraNotes: draft.autoEnableAstraNotes,
-      enforcedModel: draft.enforcedModel.trim() ? draft.enforcedModel.trim() : null,
-      enforcedReasoningEffort:
-        draft.enforcedReasoningEffort === "none" ? null : draft.enforcedReasoningEffort as ReasoningEffortType,
-      ...(draft.selectedReasoningEfforts.length > 0 ||
-        (apiKey.allowedReasoningEfforts !== null && !hasMalformedReasoningPolicy)
-        ? { allowedReasoningEfforts: draft.selectedReasoningEfforts.length > 0 ? draft.selectedReasoningEfforts : null }
-        : {}),
-      enforcedServiceTier: draft.enforcedServiceTier === "none" ? null : draft.enforcedServiceTier as ServiceTierType,
-      trafficClass: draft.trafficClass,
-      transportPolicyOverride: draft.transportPolicyOverride,
-      usageSections: draft.usageSections,
-      expiresAt: draft.expiresAt?.toISOString() ?? null,
-      isActive: values.isActive,
-    };
+      (!reviewingSources && apiKey.accountAssignmentScopeEnabled && draft.selectedAccountIds.length === 0);
+    const payload = settingsPayload(apiKey, values, draft);
+    if (reviewingSources) {
+      const originalSettings = settingsPayload(apiKey, apiKey, createApiKeyEditDraft(apiKey));
+      for (const field of Object.keys(payload) as (keyof ApiKeyUpdateRequest)[]) {
+        const before = originalSettings[field];
+        const after = payload[field];
+        if (before === after || (Array.isArray(before) && Array.isArray(after) && !hasSelectionChange(before as string[], after as string[]))) {
+          delete payload[field];
+        }
+      }
+    }
     if (shouldSubmitAssignedAccountIds) {
       payload.assignedAccountIds = draft.selectedAccountIds;
     }
-    if (shouldSubmitAssignedSourceIds) {
+    if (sourceChanged) {
       payload.assignedSourceIds = draft.selectedSourceIds;
+      payload.expectedSourcePolicy = SourcePolicySchema.parse(apiKey);
     }
     if (hasLimitRuleChanges(initialLimitRules, draft.limitRules)) {
       payload.limits = normalizedLimits;
     }
+    if (reviewingSources && Object.keys(payload).length === 0) {
+      onClose();
+      return;
+    }
     try {
       await onSubmit(payload);
-    } catch {
+    } catch (error) {
+      if (isSourcePolicyConflict(error)) {
+        await refreshConflict();
+      }
       return;
     }
     onClose();
   };
 
+  const policySummary = (policy: SourcePolicy) => (
+    <ul className="space-y-0.5 break-words">
+      <li>{scopeLabel(policy.sourceAssignmentScopeEnabled, policy.assignedSourceIds)}</li>
+      <li>{t("apiKeys.form.allowedModels")}: {policy.allowedModels === null ? t("apiKeys.modelSelect.all") : policy.allowedModels.join(", ") || t("common.options.none")}</li>
+      <li>{t("apiKeys.form.enforcedModel")}: {policy.enforcedModel ?? t("common.options.none")}</li>
+      <li>{t("apiKeys.table.status")}: {policy.isActive ? t("common.states.active") : t("common.states.disabled")}</li>
+    </ul>
+  );
+
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(handleSubmit)}>
-        <div className="grid gap-x-6 sm:grid-cols-2">
+      <form className="flex min-h-0 flex-1 flex-col" onSubmit={form.handleSubmit(handleSubmit)}>
+        <div
+          hidden={!!conflict}
+          data-testid="api-key-edit-scroll-region"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-6"
+        >
+        <fieldset disabled={busy || form.formState.isSubmitting || !!conflict} className="grid min-w-0 grid-cols-1 gap-x-6 sm:grid-cols-2">
           {/* Left column — General */}
-          <div className="max-h-[55vh] space-y-3 overflow-y-auto overscroll-contain pl-1 pr-2">
+          <div className="min-w-0 space-y-3 pl-1 pr-2">
             <h4 className="sticky top-0 bg-background pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("apiKeys.form.general")}</h4>
 
             <FormField
@@ -266,27 +349,37 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
               <div className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</div>
               <ModelSourceMultiSelect
                 value={draft.selectedSourceIds}
-                onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
+                placeholder={emptyScopedSelection && !draft.clearSourceScope
+                  ? t(selectionChanged ? "apiKeys.sourceReview.confirmClear" : "apiKeys.sourceReview.denyAll")
+                  : undefined}
+                onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds, clearSourceScope: false })}
               />
-              {apiKey.sourceAssignmentScopeEnabled &&
-              apiKey.assignedSourceIds.length === 0 &&
-              draft.selectedSourceIds.length === 0 ? (
-                <div className="space-y-1 rounded-md border border-destructive/50 p-2 text-xs">
-                  <p className="text-muted-foreground">
-                    {t("apiKeys.form.missingSourceRestriction")}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      id="edit-api-key-clear-source-scope"
-                      checked={draft.clearSourceScope}
-                      onCheckedChange={(checked) => updateDraft({ clearSourceScope: checked === true })}
-                    />
-                    <label htmlFor="edit-api-key-clear-source-scope" className="cursor-pointer">
-                      {t("apiKeys.form.removeSourceRestriction")}
-                    </label>
-                  </div>
-                </div>
-              ) : null}
+              <div className="space-y-1 rounded-md border p-2 text-xs break-words" aria-live="polite">
+                <p>{t("apiKeys.sourceReview.current")}: {scopeLabel(apiKey.sourceAssignmentScopeEnabled, apiKey.assignedSourceIds)}</p>
+                {sourceChanged ? (
+                  <>
+                    <p>{t("apiKeys.sourceReview.proposed")}: {scopeLabel(draft.selectedSourceIds.length > 0, draft.selectedSourceIds)}</p>
+                    {addedSources.length > 0 && <p>{t("apiKeys.sourceReview.added")}: {sourceList(addedSources)}</p>}
+                    {removedSources.length > 0 && <p>{t("apiKeys.sourceReview.removed")}: {sourceList(removedSources)}</p>}
+                    {!apiKey.sourceAssignmentScopeEnabled && draft.selectedSourceIds.length > 0 && <p className="text-destructive">{t("apiKeys.sourceReview.narrowing")}</p>}
+                  </>
+                ) : null}
+                {emptyScopedSelection ? (
+                  <>
+                    <p className="text-destructive">{t(selectionChanged || draft.clearSourceScope ? "apiKeys.sourceReview.clearWarning" : "apiKeys.sourceReview.denyAllWarning")}</p>
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="edit-api-key-clear-source-scope"
+                        checked={draft.clearSourceScope}
+                        onCheckedChange={(checked) => updateDraft({ clearSourceScope: checked === true })}
+                      />
+                      <label htmlFor="edit-api-key-clear-source-scope" className="cursor-pointer">
+                        {t("apiKeys.form.removeSourceRestriction")}
+                      </label>
+                    </div>
+                  </>
+                ) : null}
+              </div>
             </div>
 
             <div className="space-y-1">
@@ -419,7 +512,7 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
           </div>
 
           {/* Right column — Limits */}
-          <div className="max-h-[55vh] space-y-3 overflow-y-auto overscroll-contain pl-1 pr-2 max-sm:mt-3 max-sm:border-t max-sm:pt-3">
+          <div className="min-w-0 space-y-3 pl-1 pr-2 max-sm:mt-3 max-sm:border-t max-sm:pt-3">
             <h4 className="sticky top-0 bg-background pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("apiKeys.form.limits")}</h4>
             <LimitRulesEditor rules={draft.limitRules} onChange={(limitRules) => updateDraft({ limitRules })} />
 
@@ -434,10 +527,42 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
               </div>
             ) : null}
           </div>
+        </fieldset>
         </div>
 
-        <DialogFooter className="mt-4">
-          <Button type="submit" disabled={busy || form.formState.isSubmitting}>
+        {conflict && (
+          <div role="alert" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4 text-sm [overflow-wrap:anywhere] sm:px-6">
+            <p className="font-medium text-destructive">{t("apiKeys.sourceReview.conflict")}</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1 rounded-md border p-3">
+                <p className="font-medium">{t("apiKeys.sourceReview.previous")}</p>
+                {policySummary(apiKey)}
+              </div>
+              {conflict.fresh && (
+                <div className="space-y-1 rounded-md border p-3">
+                  <p className="font-medium">{t("apiKeys.sourceReview.fresh")}</p>
+                  {policySummary(conflict.fresh)}
+                </div>
+              )}
+            </div>
+            {conflict.fresh && <p>{t("apiKeys.sourceReview.rebaseExplanation")}</p>}
+          </div>
+        )}
+        <DialogFooter className="shrink-0 border-t px-4 py-3 sm:px-6">
+          {conflict && (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto min-h-9 min-w-0 shrink whitespace-normal"
+              disabled={conflict.loading}
+              onClick={() => conflict.fresh ? reviewFreshPolicy(conflict.fresh) : void refreshConflict()}
+            >
+              {conflict.fresh
+                ? t("apiKeys.sourceReview.reviewAgain")
+                : t(conflict.loading ? "apiKeys.sourceReview.refreshing" : "apiKeys.sourceReview.refreshFailed")}
+            </Button>
+          )}
+          <Button type="submit" disabled={busy || form.formState.isSubmitting || !!conflict || needsClearConfirmation}>
             {t("common.actions.save")}
           </Button>
         </DialogFooter>
@@ -483,20 +608,21 @@ function formatTokenCount(n: number): string {
   return String(n);
 }
 
-export function ApiKeyEditDialog({ open, busy, apiKey, onOpenChange, onSubmit }: ApiKeyEditDialogProps) {
+export function ApiKeyEditDialog({ open, busy, apiKey, suggestedSourceId, onOpenChange, onSubmit }: ApiKeyEditDialogProps) {
   const { t } = useTranslation();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-3xl">
+        <DialogHeader className="shrink-0 px-4 pt-5 pr-12 pb-3 sm:px-6 sm:pr-12">
           <DialogTitle>{t("apiKeys.editDialog.title")}</DialogTitle>
           <DialogDescription>{t("apiKeys.editDialog.description")}</DialogDescription>
         </DialogHeader>
 
         {apiKey ? (
           <ApiKeyEditForm
-            key={`${apiKey.id}:${open ? "open" : "closed"}`}
+            key={`${apiKey.id}:${suggestedSourceId ?? ""}:${open ? "open" : "closed"}`}
             apiKey={apiKey}
+            suggestedSourceId={suggestedSourceId}
             busy={busy}
             onSubmit={onSubmit}
             onClose={() => onOpenChange(false)}

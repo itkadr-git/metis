@@ -80,16 +80,10 @@ class _RequestLogMixin:
         """Override the ``model`` field on any ``request_logs`` row that
         matches ``request_id``.
 
-        Used by route adapters that translate a public request shape
-        (currently ``/v1/images/*``) into an internal Responses request: the
-        first-pass log row stores the internal host model the proxy used
-        for routing, and we rewrite it here once the public effective model
-        is known so dashboards and usage views surface the user-visible
-        ``gpt-image-*`` model instead of the host (e.g. ``gpt-5.5``).
+        This compatibility operation requires an unambiguous request ID.
+        Images carry the effective public model into the initial insert.
 
-        The rewrite is persistence, not response work: it runs as a tracked
-        background task (drained at shutdown alongside the log inserts), so
-        image responses never wait on log durability. Inside the task we
+        The rewrite runs as a tracked background task alongside inserts. We
         first await this request's pending detached insert, then retry with
         short backoff while the row is still missing (the upstream
         ``stream_responses`` generator writes its row from a ``finally``
@@ -161,6 +155,7 @@ class _RequestLogMixin:
         model: str | None,
         latency_ms: int,
         status: str,
+        image_log_model: str | None = None,
         latency_first_token_ms: int | None = None,
         latency_queue_ms: int | None = None,
         latency_response_created_ms: int | None = None,
@@ -227,7 +222,7 @@ class _RequestLogMixin:
                 api_key_id=api_key.id if api_key else None,
                 request_id=request_id,
                 archive_request_id=archive_request_id,
-                model=model,
+                model=image_log_model or model,
                 latency_ms=latency_ms,
                 status=status,
                 latency_first_token_ms=latency_first_token_ms,
@@ -273,14 +268,8 @@ class _RequestLogMixin:
             ),
             name=f"proxy-request-log-{request_id}",
         )
-        # Detach unconditionally: the row is observational (dashboards, usage
-        # aggregation) and nothing on the response path reads it back
-        # synchronously — the one post-hoc consumer, the images model
-        # rewrite, already retries while the row is missing. Awaiting the
-        # INSERT+COMMIT here made every stream's close wait on a DB write,
-        # and Codex CLI does not continue until the stream closes. Failures
-        # are logged by the tracking callback, and shutdown drains the task
-        # set (ProxyService.drain_persistence_tasks).
+        # Keep persistence off the response path. Latency cohorts below use the
+        # host even when the adapter logs a different public image model.
         self._track_request_log_task(task, account_id=account_id, request_id=request_id)
         _record_proxy_phase_latency(
             phase="ttft",

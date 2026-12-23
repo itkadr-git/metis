@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, model_validator
 
 from app.modules.shared.schemas import DashboardModel
 
@@ -46,6 +46,16 @@ class ApiKeyCreateRequest(DashboardModel):
     limits: list[LimitRuleCreate] | None = None
 
 
+class ExpectedSourcePolicy(DashboardModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    source_assignment_scope_enabled: bool
+    assigned_source_ids: list[str]
+    allowed_models: list[str] | None
+    enforced_model: str | None
+    is_active: bool
+
+
 class ApiKeyUpdateRequest(DashboardModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     allowed_models: list[str] | None = None
@@ -66,8 +76,18 @@ class ApiKeyUpdateRequest(DashboardModel):
     is_active: bool | None = None
     assigned_account_ids: list[str] | None = None
     assigned_source_ids: list[str] | None = None
+    expected_source_policy: ExpectedSourcePolicy | None = None
     limits: list[LimitRuleCreate] | None = None
     reset_usage: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_source_preview(self) -> ApiKeyUpdateRequest:
+        if "expected_source_policy" in self.model_fields_set:
+            if self.expected_source_policy is None or self.assigned_source_ids is None:
+                raise ValueError("A source policy preview requires an explicit source list")
+            if any(not source_id.strip() for source_id in self.assigned_source_ids):
+                raise ValueError("Source identifiers must not be blank")
+        return self
 
 
 class ApiKeyUsageSummaryResponse(DashboardModel):

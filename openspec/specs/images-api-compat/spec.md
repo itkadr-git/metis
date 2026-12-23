@@ -9,12 +9,12 @@ pipeline.
 
 ### Requirement: OpenAI-compatible image generation endpoint
 
-The system SHALL expose `POST /v1/images/generations` and accept the OpenAI Images API request shape (`model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `partial_images`, `stream`, `user`). The endpoint MUST require `model` to start with `gpt-image-` and MUST treat `gpt-image-2` as the default if unspecified; the default is the fixed constant `DEFAULT_PUBLIC_IMAGE_MODEL` in `app/core/openai/images.py` and MUST NOT be operator-configurable. The endpoint MUST NOT expose the internal "host" Responses model used to invoke the built-in `image_generation` tool.
+`POST /v1/images/generations` SHALL accept the OpenAI Images fields `model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `partial_images`, `stream` and `user`. The model MUST start with `gpt-image-` and default to the fixed, non-configurable `gpt-image-2` (`DEFAULT_PUBLIC_IMAGE_MODEL` in `app/core/openai/images.py`). The endpoint MUST NOT expose the internal Responses host model.
 
 #### Scenario: Compatible image generation request returns a JSON envelope
 
 - **WHEN** a client sends `POST /v1/images/generations` with `model=gpt-image-2`, a non-empty `prompt`, and no `stream`
-- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], usage}` containing exactly one entry
+- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], output_format, usage}` containing exactly one entry
 
 #### Scenario: Unsupported model is rejected
 
@@ -23,7 +23,7 @@ The system SHALL expose `POST /v1/images/generations` and accept the OpenAI Imag
 
 #### Scenario: Per-model parameter rules are enforced for gpt-image-2
 
-- **WHEN** a client sends `gpt-image-2` with `background=transparent` or `input_fidelity=low|high`, or with `size` violating the gpt-image-2 size constraints (max edge ≤ 3840 px, both edges multiples of 16, ratio ≤ 3:1, total pixels in [655_360, 8_294_400])
+- **WHEN** a client sends `gpt-image-2` with `input_fidelity=low|high`, or with `size` violating the gpt-image-2 size constraints (max edge ≤ 3840 px, both edges multiples of 16, ratio ≤ 3:1, total pixels in [655_360, 8_294_400])
 - **THEN** the service returns 400 with OpenAI `invalid_request_error` describing the rejected parameter
 
 #### Scenario: Per-model parameter rules are enforced for legacy gpt-image models
@@ -43,14 +43,89 @@ The system SHALL expose `POST /v1/images/generations` and accept the OpenAI Imag
 - **THEN** the service uses `gpt-image-2` as the publicly-effective model for validation, request log accounting, and the internal `image_generation` tool config
 - **AND** a `CODEX_LB_IMAGES_DEFAULT_MODEL` value in the environment does not change that default (startup logs the removed-setting warning once)
 
+### Requirement: JSON image results are readable and accurately labeled
+
+Before returning a successful non-streaming generation or edit, both image adapters MUST validate every result as a complete still PNG, JPEG or WebP under bounded off-loop decoding. They MUST return the detected top-level `output_format` and preserve the encoded image bytes. An unreadable or incomplete result MUST fail without another generation or loss of provider-reported usage.
+
+#### Scenario: The declared format differs from the file
+
+- **WHEN** a provider returns a valid image with a missing or incorrect format label
+- **THEN** the JSON response reports the actual format, preserving the original image, revised prompt and usage
+- **AND** native item identifiers survive the correction
+
+#### Scenario: The provider returns a broken file
+
+- **WHEN** the provider returns non-image bytes, invalid base64, a truncated raster or an incomplete image item
+- **THEN** the proxy returns an HTTP 502 error without image data and sets `x-should-retry: false`
+- **AND** settlement uses reported image usage exactly once, including if native validation is cancelled
+
+#### Scenario: Bounded collection
+
+- **WHEN** more than 16 image items or 64 MiB of encoded image results would accumulate before confirmation
+- **THEN** the adapter discards the pending results and returns a bounded error while retaining final usage
+- **AND** a valid native response larger than the SSE event limit remains supported up to the native body limit
+
+#### Scenario: An unsupported request is rejected locally
+
+- **WHEN** a client requests transparent JPEG or `n=2` on either route family
+- **THEN** the client receives HTTP 400 with the offending parameter before dispatch or quota reservation
+
+### Requirement: Image delivery is private and inline
+
+Images JSON and SSE success responses MUST be private, prohibit HTTP storage and vary by authorization. Image results MUST use inline bytes without forwarding provider URL fields on the result or envelope. With API key authentication enabled, requests using a disabled, deleted or expired key MUST fail before dispatch. A proxy key alone MUST NOT grant access to the operator archive.
+
+#### Scenario: Two keys use the same provider account
+
+- **WHEN** two valid keys request images through the same account
+- **THEN** each client receives its own bytes with `Cache-Control` containing `private` and `no-store` and `Vary` containing `Authorization`
+- **AND** an upstream image or download URL is omitted while the actual file, usage and diagnostic identifiers are preserved
+
+#### Scenario: Retrieval by ID or reuse of a remote image reference
+
+- **WHEN** another key submits an image ID as a retrieval path or a remote URL as a Codex edit input
+- **THEN** the request fails without returning a prior file, registering a new generation or charging the caller
+
+#### Scenario: Revocation and expiry apply to subsequent image requests
+
+- **WHEN** a previously authorized proxy key is disabled, deleted or expires
+- **THEN** subsequent image requests with it return HTTP 401 before upstream dispatch
+- **AND** an independently authorized key can still request an image
+
+#### Scenario: The operator archive is enabled
+
+- **WHEN** an archive record exists for a completed image operation
+- **THEN** only dashboard principals with the required conversation permission can retrieve it, even when a proxy client knows the request ID
+- **AND** the archive response prohibits HTTP storage and viewing that record does not trigger a new model call
+
+### Requirement: Transparent image output preserves settings and bytes
+
+The system SHALL accept GPT Image 2 transparent PNG/WebP generation and editing on public and Codex-native routes. It MUST forward requested image settings and preserve returned bytes without model substitution or synthetic transparency. Transparent JPEG MUST return HTTP 400 `invalid_request_error` with `param=output_format` before upstream calls. Existing per-model validations and upstream errors MUST remain enforced.
+
+#### Scenario: Transparent PNG or WebP reaches upstream
+
+- **WHEN** a client requests GPT Image 2 transparent PNG or WebP generation or editing
+- **THEN** the requested model, background, output format, quality, and size are forwarded unchanged
+- **AND** upstream image bytes are returned unchanged in JSON or streaming responses
+
+#### Scenario: Transparent JPEG is rejected before upstream
+
+- **WHEN** an Images request specifies `background=transparent` and `output_format=jpeg`
+- **THEN** the service returns HTTP 400 with OpenAI `invalid_request_error` and `param=output_format`
+- **AND** no upstream request is opened
+
+#### Scenario: Upstream transparency failure remains visible
+
+- **WHEN** upstream rejects a valid transparent GPT Image 2 request
+- **THEN** the existing status and error envelope are returned without substituting a model or stripping transparency settings
+
 ### Requirement: OpenAI-compatible image edit endpoint
 
-The system SHALL expose `POST /v1/images/edits` and accept the OpenAI Images Edits multipart shape (`image` repeatable file part, optional `mask`, plus `model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `partial_images`, `stream`, `user`). The endpoint MUST apply the same model gating and parameter rules as `/v1/images/generations`. The endpoint MUST forward `image[]` and `mask` parts as `input_image` content (base64 data URLs) inside the internal Responses request.
+`POST /v1/images/edits` SHALL accept multipart `image` or `image[]` files, an optional `mask`, `model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `partial_images`, `stream` and `user`. It MUST enforce the same model and parameter rules as `/v1/images/generations`. It MUST preserve the order of the source images and handle the mask separately.
 
 #### Scenario: Compatible image edit request returns a JSON envelope
 
 - **WHEN** a client sends multipart `POST /v1/images/edits` with at least one `image` file part, `model=gpt-image-2`, and a non-empty `prompt`
-- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], usage}`
+- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], output_format, usage}`
 
 #### Scenario: Unsupported variations endpoint is rejected
 
@@ -59,7 +134,7 @@ The system SHALL expose `POST /v1/images/edits` and accept the OpenAI Images Edi
 
 ### Requirement: Image generation is implemented as a Responses tool adapter
 
-The system SHALL implement `/v1/images/generations` and `/v1/images/edits` by issuing an internal `/v1/responses` request whose `tools` array includes `{"type": "image_generation", ...}` and whose `input` is constructed to deterministically force a single `image_generation` tool call. The system MUST route that internal request through the existing proxy account-selection, sticky session, retry, and authentication pipeline. The system MUST NOT introduce a new `chatgpt-token → openai-api-key` token-exchange path solely to support these endpoints.
+The system SHALL implement `/v1/images/generations` and `/v1/images/edits` through one forced `image_generation` tool call on an internal Responses request. It MUST reuse proxy account selection, session affinity, retries and authentication and MUST NOT introduce a ChatGPT-to-API-key token exchange for Images.
 
 #### Scenario: Internal Responses call uses existing routing
 
@@ -69,39 +144,79 @@ The system SHALL implement `/v1/images/generations` and `/v1/images/edits` by is
 #### Scenario: Multipart edits become input_image content
 
 - **WHEN** an edit request includes `image` and optional `mask` multipart parts
-- **THEN** each binary part is encoded as a `data:` URL and inserted as `input_image` content in the internal Responses input
+- **THEN** each source image is encoded as an `input_image` data URL in order and the optional mask is sent once in `tools[0].input_image_mask.image_url`
+- **AND** the adapter preserves the user's prompt exactly
+
+### Requirement: Regional edits preserve the supplied alpha mask
+
+The system SHALL preserve the mask bytes, applying transparent pixels to the first image as the edit region. It MUST use `mask.image_url` for native JSON dispatch and `input_image_mask.image_url` on the Responses tool for streaming and compatible edits. It MUST NOT append the mask as a reference, change the prompt, invert alpha, or replay a rejected edit without the mask.
+
+#### Scenario: The caller edits part of the first image
+
+- **WHEN** a multipart or Codex JSON edit includes a PNG mask and reference images
+- **THEN** source order, alpha and prompt survive dispatch on the selected transport with one usage settlement
+
+#### Scenario: A mask cannot be used
+
+- **WHEN** a Codex mask is not an inline PNG `image_url` object or either route receives an unreadable mask, a mask without transparency or a mask with dimensions different from the first source
+- **THEN** the route returns a safe HTTP 400 `invalid_request_error` with `param=mask` before reservation and model dispatch
+
+#### Scenario: The provider rejects a mask
+
+- **WHEN** the selected provider refuses the masked request
+- **THEN** the error reaches the caller and the proxy never retries an unmasked edit
+
+#### Scenario: An edit is traced or an upstream error echoes image data
+
+- **WHEN** a masked request enables diagnostic tracing or the provider echoes an inline image data URL in an HTTP error message or a failed response event
+- **THEN** request traces, error logs and the saved request error MUST omit the image data while preserving the rejection code
 
 ### Requirement: Image generation streaming uses canonical OpenAI Images events
 
-When a client requests `stream=true` on `/v1/images/generations` or `/v1/images/edits`, the system SHALL translate upstream Responses SSE events into the OpenAI Images streaming format. The system MUST emit `image_generation.partial_image` for each upstream `response.image_generation_call.partial_image` and an `image_generation.completed` event for *every* `image_generation_call` ResponseItem the upstream surfaces, in arrival order, when the trailing `response.completed` arrives. The `usage` field MUST be attached only to the final `image_generation.completed` event so multi-image responses match the OpenAI Images streaming shape. The system MUST NOT forward Responses-specific events (`response.created`, `response.in_progress`, `response.image_generation_call.in_progress`, `response.image_generation_call.generating`, reasoning/content events) to the client. The system MUST also surface upstream errors that occur before the first SSE chunk as a structured OpenAI error envelope rather than a broken/truncated stream body.
+For streaming generation and edits on `/v1/images/*` and `/backend-api/codex/images/*`, the system SHALL translate Responses events into Images SSE. It MUST emit previews immediately, emit final images only on `response.completed`, and attach usage only to the last result. It MUST suppress Responses-only events and retain structured HTTP errors before the first upstream chunk.
 
 #### Scenario: Partial images are forwarded with stable field names
 
 - **WHEN** the upstream stream emits `response.image_generation_call.partial_image` with `partial_image_b64` and `partial_image_index`
-- **THEN** the client receives `image_generation.partial_image` with `b64_json` set to `partial_image_b64`, the same `partial_image_index`, and the upstream `size`, `quality`, `background`, and `output_format`
+- **THEN** the client receives `image_generation.partial_image` or `image_edit.partial_image` with `b64_json`, the same index and the upstream `size`, `quality`, `background` and `output_format`
+- **AND** the client can decode the preview while the provider is still generating the final result
 
 #### Scenario: Final image completes the stream
 
-- **WHEN** the upstream stream emits `response.output_item.done` with `item.type == "image_generation_call"` and a non-empty `result`
-- **THEN** the client receives `image_generation.completed` with `b64_json`, `revised_prompt`, `size`, `quality`, `background`, and `output_format`, followed by a terminating `[DONE]`-equivalent event
+- **WHEN** one or more successful `image_generation_call` items arrive in `response.output_item.done`, followed by `response.completed`
+- **THEN** the client receives `image_generation.completed` or `image_edit.completed` for each result in arrival order with `b64_json`, `revised_prompt`, `size`, `quality`, `background` and `output_format` when supplied
+- **AND** a trailing output copy does not duplicate the image or its usage and the client receives one `[DONE]`
+
+#### Scenario: The final result is in the completion event only
+
+- **WHEN** the provider supplies a result only inside `response.completed.output`
+- **THEN** the adapter returns that image and the same usage information as for a separate item
 
 #### Scenario: Upstream image generation failure becomes a single error event
 
-- **WHEN** the upstream stream surfaces `response.failed` or an `image_generation_call` with `status == "failed"`
-- **THEN** the client receives a single `error` event using an OpenAI error envelope and the SSE stream is closed cleanly
+- **WHEN** the upstream sends `response.failed`, an incomplete or failed image, or a proxy failure after the stream opens
+- **THEN** the client receives a single `error` event using an OpenAI error envelope followed by `[DONE]`
+- **AND** the adapter discards provisional results and retains any reported image usage
+
+#### Scenario: A frame contains unreadable image data
+
+- **WHEN** a provider supplies invalid base64, a truncated raster or an oversized frame
+- **THEN** the adapter suppresses a broken preview, rejects an invalid final image with an error, and preserves usage from the terminal event
+- **AND** valid PNG, JPEG and WebP frames keep the original bytes with the detected format
+
+#### Scenario: An upstream stream supplies too many provisional images
+
+- **WHEN** more than 16 distinct images or more than 64 MiB of encoded results would be buffered
+- **THEN** the adapter discards the provisional files, emits an error and retains reported usage
+
+#### Scenario: The connection closes before confirmation
+
+- **WHEN** the stream ends before `response.completed`, including after `response.output_item.done`
+- **THEN** the adapter terminates the stream with an error and `[DONE]` without presenting a preview or a pending result as a completed file
 
 ### Requirement: Image routes participate in usage accounting and policy
 
-The system SHALL apply API-key allowed-model policy and model-scoped usage
-limits to `/v1/images/*` using the publicly-requested `gpt-image-*` value as the
-effective model. The system SHALL record the publicly-requested `gpt-image-*`
-value (not the internal host model) in the request log's `model` column once the
-upstream response id becomes known. A successful image generation or edit that
-owns a limited API-key reservation SHALL transfer that reservation exactly once
-to persistence-drained settlement using captured `tool_usage.image_gen` tokens,
-while the internal Responses stream SHALL NOT receive a second settlement
-owner. Failed or cancelled finalization SHALL preserve the completed public
-image response and transfer ownership to the tracked retrying release fallback.
+For `/v1/images/*`, API-key model policy, scoped limits and request logs MUST use the effective public `gpt-image-*` model. A successful generation or edit MUST hand a limited key's reservation to tracked settlement exactly once using `tool_usage.image_gen`. The internal Responses stream MUST NOT own settlement. Failed or cancelled finalization MUST preserve the completed image response and transfer ownership to the tracked retrying release fallback.
 
 #### Scenario: API key allowed-model policy blocks gpt-image-2
 
@@ -124,9 +239,62 @@ image response and transfer ownership to the tracked retrying release fallback.
 - **AND** transient release failures keep that task tracked and retrying until release succeeds or graceful persistence drain reports timeout
 - **AND** a successful fallback restores pre-reserved quota exactly once without recording `response.usage` or starting a second image settlement
 
+### Requirement: Image request cleanup follows the transport lifetime
+
+After priming an Images request the route MUST close its owned upstream iterator and release the account lease on transport exit, including when a write fails or the body never starts. It SHALL settle the key reservation once from captured image usage, releasing it if none arrived. A client disconnect MUST NOT cause another generation or an account health penalty.
+
+#### Scenario: Departure during headers or a preview
+
+- **WHEN** a streaming generation or edit loses its client during the response start or preview send
+- **THEN** the underlying stream is closed and the account slot is free when the request exits
+- **AND** tracked settlement releases the reservation once if usage has not arrived
+
+#### Scenario: Departure after confirmed usage
+
+- **WHEN** a write fails after the provider reports image usage in a terminal response
+- **THEN** the reported usage is settled once, even if the client did not receive the final image
+
+#### Scenario: Settlement precedes the final stream marker
+
+- **WHEN** a generation or edit using the Responses adapter reaches `[DONE]` after success or error
+- **THEN** the route MUST close the upstream, free the account slot and register tracked settlement before sending the marker
+- **AND** a disconnect during that write MUST NOT trigger a second settlement
+
+#### Scenario: Collection is cancelled
+
+- **WHEN** a non-streaming Images request using the Responses adapter is cancelled after its first event
+- **THEN** the upstream is closed and the same settlement policy applies before cancellation propagates
+
+#### Scenario: Cancellation repeats while closing
+
+- **WHEN** further cancellations arrive during owned cleanup
+- **THEN** cleanup completes without duplicate settlement or loss of the original cancellation
+
+### Requirement: Operators can distinguish unconfirmed image results
+
+Each Images attempt MUST persist the effective public model on the first log insert. A disconnect before provider confirmation or an upstream EOF MUST preserve the interruption reason and show a localized prompt to check the result and usage before retrying. Log write failure MUST NOT trigger another generation or interfere with reservation cleanup.
+
+#### Scenario: An image request ends before confirmation
+
+- **WHEN** a client leaves during a native image POST or a Responses request before its terminal event
+- **THEN** the request log shows the public model, `cancelled` and `client_disconnected`
+- **AND** the row and dialog identify the image outcome as unknown without changing the original error or usage
+
+#### Scenario: A provider stream ends early
+
+- **WHEN** the adapter records `stream_incomplete` due to EOF before the terminal event, including EOF before the first frame
+- **THEN** the log remains an error with the same reconciliation guidance
+- **AND** ordinary text interruptions, confirmed images and explicit rejections do not get that guidance
+
+#### Scenario: Saving the request log fails
+
+- **WHEN** persisting the attempt fails after the provider has received the image request
+- **THEN** the failure is observable in operational logs and there is no automatic new image request
+- **AND** the slot is released and reservation settlement still has exactly one owner
+
 ### Requirement: Image routes expose bounded operational observability
 
-The system SHALL emit structured route-completion logs and Prometheus metrics for `/v1/images/generations` and `/v1/images/edits`. Observability labels MUST be bounded to route, effective public model, stream flag, HTTP status, and outcome, and MUST NOT include prompts, image bytes, file names, access tokens, or raw upstream payloads. The duration start time MUST be captured at HTTP ingress, before authentication, body admission, or handler execution, by a pure ASGI middleware that stores it in the request scope state; pre-handler rejections MUST measure duration from that ingress start time.
+The system SHALL emit structured completion logs and Prometheus metrics for `/v1/images/generations` and `/v1/images/edits`. Labels MUST be limited to route, effective public model, stream flag, HTTP status and outcome. They MUST NOT contain prompts, image bytes, file names, access tokens or raw upstream payloads. A pure ASGI middleware MUST stamp the duration start time in the request scope state before authentication, body admission or handler execution.
 
 #### Scenario: Successful image request records completion telemetry
 
@@ -148,16 +316,12 @@ The system SHALL emit structured route-completion logs and Prometheus metrics fo
 
 ### Requirement: Codex-base Images API aliases
 
-The system SHALL expose `POST /backend-api/codex/images/generations` and
-`POST /backend-api/codex/images/edits` as Codex-base equivalents of the
-existing `/v1/images/generations` and `/v1/images/edits` handlers. Non-streaming `gpt-image-2` requests MUST use the matching native Codex Images POST endpoint, without a Responses host or a second dispatch through Responses. Streaming and legacy models SHALL retain the Responses adapter. The edit
-route MUST accept Codex's JSON `images` array, whose entries contain base64
-`image_url` data URLs, and decode those entries before it delegates to the
-existing edit pipeline. The aliases MUST apply the same authentication,
-validation, account-routing, observability, response-shape, and error-envelope
-behavior as their `/v1` counterparts. The aliases MUST NOT be included in the
-OpenAPI schema because `/v1/images/*` remains the canonical OpenAI-compatible
-surface.
+`POST /backend-api/codex/images/generations` and `POST /backend-api/codex/images/edits` MUST match their `/v1/images/*` counterparts for authentication, validation, account routing, observability, responses and errors. The aliases MUST stay out of OpenAPI. Non-streaming `gpt-image-2` MUST use native Images POSTs without a Responses host or second dispatch. Streaming and legacy models SHALL use the Responses adapter.
+
+#### Scenario: Codex-base edit input is decoded before delegation
+
+- **WHEN** a client sends a Codex JSON `images` array with base64 `image_url` data URLs
+- **THEN** the alias accepts and decodes each entry before delegating to the existing edit pipeline
 
 #### Scenario: Native JSON edit or generation
 
@@ -199,11 +363,26 @@ surface.
 
 `POST /v1/images/edits` MUST complete its existing proxy authorization dependencies before reading multipart body bytes. It MUST accept at most 16 source-image file parts across `image` and `image[]`, at most one `mask`, no unknown file-part names, no more than 32 text fields of at most 256 KiB each, every individual file smaller than 50,000,000 bytes, fewer than 50,000,000 bytes across all source images and the mask, and a complete multipart body no greater than 64 MiB (67,108,864 bytes).
 
-The service MUST enforce the body limit against both a usable declared `Content-Length` and actual streamed bytes. It MUST enforce file, aggregate-binary, and text limits before retaining crossing bytes, close multipart spools before usage reservation, account selection, base64 conversion, or internal Responses forwarding, and add no new runtime setting.
+#### Scenario: Dedicated admission precedes generic limits
 
-This route-owned policy MUST take precedence over the generic raw HTTP body budget for `POST /v1/images/edits`. Its exact-path content-encoding gate MUST run outside the generic raw and decompression guards regardless of the declared media type. Requests handled by that gate, and unencoded requests declared as multipart, MUST NOT be rejected by the generic guards before proxy authorization or the dedicated parser applies this capability's body limit. An unencoded request that does not declare multipart remains under generic admission and MAY be rejected there before authorization. This exception MUST NOT change generic ingress behavior for any other operation.
+- **WHEN** a request targets exactly `POST /v1/images/edits`
+- **THEN** its encoding gate MUST run outside generic raw and decompression guards regardless of media type
+- **AND** requests handled by that gate and unencoded multipart requests MUST reach authorization and dedicated admission without generic rejection
+- **AND** unencoded non-multipart requests remain subject to generic admission, including pre-authorization rejection, as do other operations under their existing rules
 
-Byte-limit failures MUST return HTTP 413 with OpenAI error `code = payload_too_large` and `type = invalid_request_error`; a known file-part failure MUST set `param = image` or `param = mask`. Multipart syntax, count, and required-field failures MUST retain OpenAI-compatible invalid-request behavior. Every parser rejection MUST emit exactly one bounded image-route observation with HTTP status and `outcome = invalid_request`.
+#### Scenario: Multipart limits and cleanup apply before processing
+
+- **WHEN** the service parses an authorized multipart edit
+- **THEN** it MUST enforce both usable declared `Content-Length` and actual streamed bytes, and reject file, aggregate binary and text overflows before retaining the crossing bytes
+- **AND** it MUST close spools before usage reservation, account selection, base64 conversion or internal Responses forwarding
+- **AND** these bounds MUST apply without a new runtime setting
+
+#### Scenario: Parser rejections retain the public API contract
+
+- **WHEN** the multipart parser rejects an edit
+- **THEN** byte-limit failures MUST return HTTP 413 `payload_too_large` of type `invalid_request_error`, with `param` set to `image` or `mask` when the part is known
+- **AND** syntax, count and required-field failures MUST retain OpenAI-compatible invalid-request behavior
+- **AND** every rejection MUST emit exactly one bounded image-route observation with HTTP status and `outcome = invalid_request`
 
 #### Scenario: Unauthorized image edit does not consume the body
 
@@ -265,7 +444,7 @@ Byte-limit failures MUST return HTTP 413 with OpenAI error `code = payload_too_l
 
 ### Requirement: Daybreak capability intent fails closed on Images HTTP routes
 
-The Codex-base and `/v1` image generation and edit routes MUST require a valid proxy API key whenever `X-Codex-LB-Required-Capability` is present, even when deployment-wide API-key authentication is disabled. After authentication they MUST return HTTP 400 with `error.code = "required_capability_transport_unsupported"` before request-body parsing that is not already required by framework validation, model-source lookup, usage reservation, account selection, internal Responses construction, or upstream dispatch. The rejection MUST emit exactly one bounded `images_route_complete` observation. Headerless Images requests MUST preserve their existing behavior.
+With `X-Codex-LB-Required-Capability`, Codex-base and `/v1` image generations and edits MUST authenticate the proxy key even if global key checks are disabled. They MUST then reject with HTTP 400 `required_capability_transport_unsupported` before any parsing beyond framework validation, model-source lookup, reservation, account selection, Responses construction or dispatch. The rejection MUST emit one bounded `images_route_complete` observation. Headerless behavior MUST stay unchanged.
 
 #### Scenario: Authenticated Daybreak image request fails closed
 

@@ -79,7 +79,8 @@ export function ThreadIdentityCard({ data }: ThreadIdentityCardProps) {
       hint: t("reports.threadIdentity.hints.cacheHitRatio", {
         tokens: formatCount(data.cacheMinInputTokens),
       }),
-      render: (facet) => formatPercent(facet.cacheHitRatio),
+      render: (facet) =>
+        facet.cacheSampleInputTokens > 0 ? formatPercent(facet.cacheHitRatio) : "—",
       sub: (facet) =>
         t("reports.threadIdentity.subs.cacheSample", {
           tokens: formatCount(facet.cacheSampleInputTokens),

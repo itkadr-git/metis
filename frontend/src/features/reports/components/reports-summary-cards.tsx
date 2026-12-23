@@ -16,7 +16,20 @@ export type ReportsSummaryCardsProps = {
 };
 
 export function ReportsSummaryCards({ summary, comparison }: ReportsSummaryCardsProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage;
+  const { cacheHitRatio, cacheUsageKnownRequests, cacheEligibleRequests } = summary;
+  const cacheShare = t("reports.summary.cacheShare", {
+    share: cacheHitRatio == null ? "—" : formatCachePercent(cacheHitRatio, locale),
+  });
+  const cacheSub =
+    cacheUsageKnownRequests != null && cacheEligibleRequests != null
+      ? t("reports.summary.cacheShareWithCoverage", {
+          share: cacheShare,
+          known: cacheUsageKnownRequests.toLocaleString(locale),
+          total: cacheEligibleRequests.toLocaleString(locale),
+        })
+      : cacheShare;
   const cards = [
     {
       id: "total-cost",
@@ -31,9 +44,13 @@ export function ReportsSummaryCards({ summary, comparison }: ReportsSummaryCards
       value: formatNumber(summary.totalInputTokens + summary.totalOutputTokens),
       sub: t("reports.summary.tokensSub", {
         input: formatNumber(summary.totalInputTokens),
-        cache: formatNumber(summary.totalCachedTokens),
+        cache:
+          cacheUsageKnownRequests === 0 && (cacheEligibleRequests ?? 0) > 0 && summary.totalCachedTokens === 0
+            ? "—"
+            : formatNumber(summary.totalCachedTokens),
         output: formatNumber(summary.totalOutputTokens),
       }),
+      cacheSub,
       secondarySub:
         summary.totalRequests > 0
           ? t("reports.summary.reasoningSub", {
@@ -97,6 +114,9 @@ export function ReportsSummaryCards({ summary, comparison }: ReportsSummaryCards
             ) : null}
           </div>
           {card.sub ? <div className="mt-0.5 text-xs text-muted-foreground">{card.sub}</div> : null}
+          {card.cacheSub ? (
+            <div className="wrap-anywhere text-xs text-muted-foreground">{card.cacheSub}</div>
+          ) : null}
           {"secondarySub" in card && card.secondarySub ? (
             <div className="text-xs text-muted-foreground">{card.secondarySub}</div>
           ) : null}
@@ -104,6 +124,11 @@ export function ReportsSummaryCards({ summary, comparison }: ReportsSummaryCards
       ))}
     </div>
   );
+}
+
+function formatCachePercent(ratio: number, locale: string | undefined): string {
+  const formatter = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
+  return ratio > 0 && ratio < 0.001 ? `<${formatter.format(0.001)}` : formatter.format(ratio);
 }
 
 function formatNumber(n: number): string {

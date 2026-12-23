@@ -1,0 +1,225 @@
+"""Exercise fragmented Responses SSE on both sides of a loopback Metis instance."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from io import BytesIO
+from typing import Any
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from httpx import AsyncClient, Response
+from PIL import Image
+
+from app.core.config.settings import get_settings
+from app.db.session import SessionLocal
+from app.dependencies import get_proxy_service_for_app
+from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.proxy import service as proxy_module
+from tests.integration.test_grok_subscription_path import gateway as gateway
+from tests.integration.test_model_source_dispatch import _reservations
+from tests.integration.test_proxy_images import _enable_api_key_auth, _import_account
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+_PATHS = [f"{root}/images/{method}" for root in ("/v1", "/backend-api/codex") for method in ("generations", "edits")]
+_SETTINGS = {"size": "1024x1024", "quality": "low", "background": "opaque", "output_format": "png"}
+_USAGE = {"input_tokens": 9, "output_tokens": 26, "input_tokens_details": {"cached_tokens": 3}}
+_PREVIEW_COLOR = (190, 100, 1)
+_FINAL_COLOR = (32, 54, 255)
+
+
+def _image(color: tuple[int, int, int]) -> bytes:
+    with Image.new("RGB", (1024, 1024), color) as image, BytesIO() as data:
+        image.putpixel((0, 0), (0, 0, 0))
+        image.save(data, "PNG", compress_level=1)
+        return data.getvalue()
+
+
+_PREVIEW = _image(_PREVIEW_COLOR)
+_FINAL = _image(_FINAL_COLOR)
+
+
+def _check_file(event: dict[str, Any], *, preview: bool) -> None:
+    raw = base64.b64decode(event["b64_json"], validate=True)
+    assert raw == (_PREVIEW if preview else _FINAL)
+    with Image.open(BytesIO(raw)) as image:
+        image.load()
+        assert (image.format, image.size) == ("PNG", (1024, 1024))
+        assert image.getpixel((0, 0)) == (0, 0, 0)
+        assert image.getpixel((512, 512)) == (_PREVIEW_COLOR if preview else _FINAL_COLOR)
+    assert all(event[key] == value for key, value in _SETTINGS.items())
+
+
+def _event(payload: dict[str, Any]) -> bytes:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {payload['type']}\r\ndata: {data}\r\n\r\n".encode()
+
+
+async def _write_split(response: web.StreamResponse, event: bytes) -> None:
+    assert len(event) > 16 * 1024
+    cuts = [0, 3, 73, len(event) // 2, len(event) - 3, len(event) - 1, len(event)]
+    for start, end in zip(cuts, cuts[1:]):
+        await response.write(event[start:end])
+        await asyncio.sleep(0)
+
+
+@dataclass
+class _Provider:
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    preview_seen: asyncio.Event = field(default_factory=asyncio.Event)
+    mode: str = "success"
+
+    async def serve(self, request: web.Request) -> web.StreamResponse:
+        self.calls.append(await request.json())
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(
+            _event({"type": "response.created", "response": {"id": "resp_frames", "status": "in_progress"}})
+        )
+        preview = {
+            "type": "response.image_generation_call.partial_image",
+            "item_id": "ig_frames",
+            "output_index": 0,
+            "partial_image_index": 0,
+            "partial_image_b64": base64.b64encode(_PREVIEW).decode(),
+            **_SETTINGS,
+        }
+        await _write_split(response, _event(preview))
+        await asyncio.wait_for(self.preview_seen.wait(), 12)
+        item = {
+            "type": "image_generation_call",
+            "id": "ig_frames",
+            "status": "incomplete" if self.mode == "incomplete" else "completed",
+            "result": base64.b64encode(_FINAL[:-48] if self.mode == "truncated_png" else _FINAL).decode(),
+            "revised_prompt": "синий квадрат",
+            **_SETTINGS,
+        }
+        block = _event({"type": "response.output_item.done", "output_index": 0, "item": item})
+        if self.mode == "mid_item":
+            await response.write(block[: len(block) // 2])
+            await response.write_eof()
+            return response
+        if self.mode != "terminal_only":
+            await _write_split(response, block)
+        if self.mode != "after_item":
+            if self.mode == "terminal_failure":
+                item = {**item, "status": "failed", "error": {"code": "image_rejected", "message": "Rejected"}}
+            terminal = {
+                "id": "resp_frames",
+                "status": "completed",
+                "output": [item],
+                "tool_usage": {"image_gen": _USAGE},
+            }
+            await _write_split(response, _event({"type": "response.completed", "response": terminal}))
+        await response.write_eof()
+        return response
+
+
+@pytest.fixture
+async def provider(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Provider]:
+    state = _Provider()
+    server = web.Application()
+    server.router.add_post("/backend-api/codex/responses", state.serve)
+    async with TestServer(server) as upstream:
+        monkeypatch.setattr(get_settings(), "upstream_base_url", str(upstream.make_url("/backend-api")))
+        yield state
+
+
+async def _events(response: Response) -> AsyncIterator[dict[str, Any]]:
+    async for line in response.aiter_lines():
+        if line.startswith("data: "):
+            yield {"type": "[DONE]"} if line == "data: [DONE]" else json.loads(line[6:])
+
+
+def _request(path: str) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "prompt": "test stream",
+        "model": "gpt-image-2",
+        "partial_images": 1,
+        "stream": True,
+        **_SETTINGS,
+    }
+    if path == "/v1/images/edits":
+        return {"data": {**params, "stream": "true"}, "files": {"image": ("source.png", _PREVIEW, "image/png")}}
+    if path.endswith("/edits"):
+        params["images"] = [{"image_url": "data:image/png;base64," + base64.b64encode(_PREVIEW).decode()}]
+    return {"json": params}
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize(
+    "mode", ["success", "terminal_only", "mid_item", "after_item", "truncated_png", "incomplete", "terminal_failure"]
+)
+async def test_image_stream_live_frames(
+    app_instance, gateway: AsyncClient, provider: _Provider, path: str, mode: str, monkeypatch
+):
+    provider.mode = mode
+    await _enable_api_key_auth(gateway)
+    owner = await _import_account(gateway, "acc_frames", "frames@example.com")
+    created = await gateway.post(
+        "/api/api-keys/",
+        json={
+            "name": "frame-test",
+            "assignedAccountIds": [owner],
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1000}],
+        },
+    )
+    assert created.status_code == 200
+    key = created.json()
+    headers = {"Authorization": f"Bearer {key['key']}"}
+    settings = await proxy_module.get_settings_cache().get()
+    monkeypatch.setattr(settings, "upstream_stream_transport", "http")
+    prefix = "image_edit" if path.endswith("/edits") else "image_generation"
+    try:
+        async with gateway.stream("POST", path, headers=headers, **_request(path)) as response:
+            assert response.status_code == 200 and "text/event-stream" in response.headers["content-type"]
+            events = _events(response)
+            preview = await asyncio.wait_for(anext(events), timeout=8)
+            assert preview["type"] == f"{prefix}.partial_image" and preview["partial_image_index"] == 0
+            assert "usage" not in preview
+            _check_file(preview, preview=True)
+            assert [r.status for r in await _reservations(key["id"])] == ["reserved"]
+            provider.preview_seen.set()
+            tail = [event async for event in events]
+    finally:
+        provider.preview_seen.set()
+    (sent,) = provider.calls
+    (tool,) = sent["tools"]
+    assert (tool["model"], tool["partial_images"]) == ("gpt-image-2", 1)
+    assert sent["stream"] is True
+    assert (tool.get("action") == "edit") == path.endswith("/edits")
+    if mode in {"success", "terminal_only"}:
+        assert [event["type"] for event in tail] == [f"{prefix}.completed", "[DONE]"]
+        _check_file(tail[0], preview=False)
+        assert tail[0]["revised_prompt"] == "синий квадрат"
+        assert tail[0]["usage"] == {**_USAGE, "total_tokens": 35}
+    else:
+        assert [event["type"] for event in tail] == ["error", "[DONE]"]
+        assert tail[0]["error"]["code"] and "b64_json" not in tail[0]
+        if mode == "terminal_failure":
+            assert tail[0]["error"]["code"] == "image_rejected"
+    assert await get_proxy_service_for_app(app_instance).drain_persistence_tasks(timeout_seconds=5)
+    reported = mode not in {"mid_item", "after_item"}
+    (reservation,) = await _reservations(key["id"])
+    assert reservation.status == ("finalized" if reported else "released")
+    logs = await gateway.get("/api/request-logs", params={"apiKeyId": key["id"]})
+    assert logs.status_code == 200
+    (entry,) = logs.json()["requests"]
+    assert entry["model"] == "gpt-image-2"
+    if not reported:
+        assert (entry["status"], entry["errorCode"], entry["failureDetail"]) == (
+            "error",
+            "stream_incomplete",
+            "upstream_eof_before_terminal_event",
+        )
+        assert entry.get("imageOutcomeUnknown") is True
+    else:
+        assert "imageOutcomeUnknown" not in entry
+    async with SessionLocal() as db:
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key["id"])
+        assert limit.current_value == (35 if reported else 0)

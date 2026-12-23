@@ -1,12 +1,65 @@
 from __future__ import annotations
 
+import asyncio
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from cryptography.fernet import Fernet
 
+from app.core.crypto import TokenEncryptor
+from app.modules.autologin.local.client import LocalAutologinClient
+from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.supervisor import LocalAutologinSupervisor
 from app.modules.autologin.service import AutologinClient
 
 pytestmark = pytest.mark.integration
+
+
+class _Browser:
+    def __init__(self) -> None:
+        self.closed = False
+        self.clicks = []
+        self._closed = asyncio.Event()
+
+    async def screen(self, width):
+        return {
+            "jpeg_b64": "ZmFrZQ==",
+            "w": width,
+            "screen_w": 1280,
+            "screen_h": 800,
+            "state": "running",
+            "step": "browser",
+            "url_host": "auth.openai.com",
+            "ts": 1000.0,
+        }
+
+    async def click(self, x, y):
+        self.clicks.append((x, y))
+
+    async def reload(self):
+        pass
+
+    async def back(self):
+        pass
+
+    async def wait(self):
+        await self._closed.wait()
+
+    async def close(self):
+        self.closed = True
+        self._closed.set()
+
+
+class _BrowserFactory:
+    def __init__(self) -> None:
+        self.browser = _Browser()
+        self.started = asyncio.Event()
+
+    async def start(self, n, attempt_id, profile_dir, *, allowed_hosts=None):
+        self.started.set()
+        return self.browser
 
 
 def _request_mock(monkeypatch, result=None) -> AsyncMock:
@@ -70,6 +123,7 @@ async def test_autologin_import_forwards_custom_separators_and_profile_policy(as
         "/accounts/import",
         payload={
             "text": "user@example.com::password##JBSWY3DPEHPK3PXP",
+            "provider": "openai",
             "record_separator": "\\n",
             "email_password_separator": "::",
             "password_totp_separator": "##",
@@ -79,6 +133,26 @@ async def test_autologin_import_forwards_custom_separators_and_profile_policy(as
     )
     assert "password" not in response.text
     assert "JBSWY3DPEHPK3PXP" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_autologin_import_forwards_the_requested_provider(async_client, monkeypatch):
+    request = _request_mock(monkeypatch)
+    response = await async_client.post("/api/autologin/import", json={"text": "a@x.org;pw1", "provider": "grok"})
+    assert response.status_code == 200, response.text
+    request.assert_awaited_once_with(
+        "POST",
+        "/accounts/import",
+        payload={
+            "text": "a@x.org;pw1",
+            "provider": "grok",
+            "record_separator": None,
+            "email_password_separator": None,
+            "password_totp_separator": None,
+            "keep_profiles": False,
+            "onboard_codex_lb": True,
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -133,25 +207,35 @@ async def test_autologin_mutation_requires_write_access(async_client, app_instan
 
 @pytest.mark.asyncio
 async def test_autologin_sms_settings_never_expose_existing_key(async_client, monkeypatch):
-    request = _request_mock(monkeypatch, {
-        "provider": "onlinesim",
-        "onlinesim_key_set": True,
-        "onlinesim_country": "27",
-        "links": {"free": 4, "used": 2, "in_use": 0},
-    })
-    response = await async_client.put("/api/autologin/settings", json={
-        "provider": "onlinesim",
-        "onlinesimKey": "new-secret-key",
-        "onlinesimCountry": "267",
-    })
+    request = _request_mock(
+        monkeypatch,
+        {
+            "provider": "onlinesim",
+            "onlinesim_key_set": True,
+            "onlinesim_country": "27",
+            "links": {"free": 4, "used": 2, "in_use": 0},
+        },
+    )
+    response = await async_client.put(
+        "/api/autologin/settings",
+        json={
+            "provider": "onlinesim",
+            "onlinesimKey": "new-secret-key",
+            "onlinesimCountry": "267",
+        },
+    )
     assert response.status_code == 200, response.text
     assert response.json()["onlinesimKeySet"] is True
     assert "new-secret-key" not in response.text
-    request.assert_awaited_once_with("PUT", "/sms/settings", payload={
-        "provider": "onlinesim",
-        "onlinesim_key": "new-secret-key",
-        "onlinesim_country": "267",
-    })
+    request.assert_awaited_once_with(
+        "PUT",
+        "/sms/settings",
+        payload={
+            "provider": "onlinesim",
+            "onlinesim_key": "new-secret-key",
+            "onlinesim_country": "267",
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -170,10 +254,13 @@ async def test_autologin_import_adds_dedicated_sms_links(async_client, monkeypat
         {"created": 0, "queued_login": 0, "errors": [{"line": 1, "reason": "invalid"}]},
         {"added": 2},
     ]
-    response = await async_client.post("/api/autologin/import", json={
-        "text": "invalid",
-        "smsLinks": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
-    })
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={
+            "text": "invalid",
+            "smsLinks": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+        },
+    )
     assert response.status_code == 200, response.text
     assert response.json()["smsLinksAdded"] == 2
     assert request.await_count == 2
@@ -185,14 +272,21 @@ async def test_autologin_import_adds_dedicated_sms_links(async_client, monkeypat
 @pytest.mark.asyncio
 async def test_autologin_adds_links_without_account_import(async_client, monkeypatch):
     request = _request_mock(monkeypatch, {"added": 2, "found": 2})
-    response = await async_client.post("/api/autologin/sms-links", json={
-        "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
-    })
+    response = await async_client.post(
+        "/api/autologin/sms-links",
+        json={
+            "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+        },
+    )
     assert response.status_code == 200, response.text
     assert response.json() == {"added": 2, "found": 2}
-    request.assert_awaited_once_with("POST", "/sms/links", payload={
-        "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
-    })
+    request.assert_awaited_once_with(
+        "POST",
+        "/sms/links",
+        payload={
+            "text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222",
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -218,3 +312,163 @@ async def test_autologin_click_forwards_scaled_browser_input(async_client, monke
         "/accounts/7/input",
         payload={"input": {"kind": "click", "x": 213, "y": 336}},
     )
+
+
+@pytest.fixture
+def mixed_records(app_instance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalAutologinStore:
+    store = LocalAutologinStore(tmp_path / "mixed", TokenEncryptor(key=Fernet.generate_key()))
+    inactive = store.create_account("archived@example.test")
+    store.save_credentials(inactive, email="archived@example.test")
+    store.enqueue(inactive, now=1000)
+    store.save_state(inactive, state="need_sms_code", step="owner", error="private-diagnostic")
+    legacy = store.create_account("legacy@example.test")
+    grok = store.create_account("active@example.test", provider="grok")
+    store.enqueue(grok, now=2000)
+    path = store.root / "registry.json"
+    registry = json.loads(path.read_text())
+    registry["accounts"][str(inactive)]["provider"] = "gemini"
+    del registry["accounts"][str(legacy)]["provider"]
+    path.write_text(json.dumps(registry))
+    client = LocalAutologinClient(store, LocalAutologinSupervisor(store))
+    monkeypatch.setitem(app_instance.dependency_overrides, AutologinClient.from_settings, lambda: client)
+    return store
+
+
+async def test_mixed_registry_only_lists_supported_records_and_visible_positions(async_client, mixed_records) -> None:
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 200
+    records = response.json()["accounts"]
+    assert [(row["n"], row["provider"]) for row in records] == [(2, "openai"), (3, "grok")]
+    assert records[1]["queue"] == {"pos": 1, "total": 1}
+    assert "archived" not in response.text and "private-diagnostic" not in response.text
+    assert mixed_records.get_account(1)["provider"] == "gemini"
+    assert mixed_records.queue_position(1) is None
+
+
+async def test_inactive_unreadable_profile_is_skipped_during_unrelated_import(async_client, mixed_records) -> None:
+    archived = mixed_records.root / "credentials" / "acc1.enc"
+    archived.write_bytes(b"not-readable-by-this-build")
+    before = archived.read_bytes()
+    response = await async_client.post(
+        "/api/autologin/import", json={"provider": "grok", "text": "new@example.test;test-value"}
+    )
+    assert response.status_code == 200
+    assert response.json()["created"] == 1
+    assert response.json()["queue"] == {"length": 2}
+    assert archived.read_bytes() == before
+    assert mixed_records.get_account(1)["provider"] == "gemini"
+    assert [item["n"] for item in json.loads((mixed_records.root / "queue.json").read_text())["items"]] == [1, 3, 4]
+
+
+async def test_inactive_autologin_actions_fail_before_mutation(async_client, mixed_records) -> None:
+    def snapshot() -> dict[Path, bytes]:
+        return {p: p.read_bytes() for p in mixed_records.root.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    for method, suffix, body in [
+        ("POST", "/cancel", None),
+        ("POST", "/retry", None),
+        ("GET", "/screen", None),
+        ("POST", "/sms-control", {"action": "retry"}),
+        ("POST", "/sms", {"code": "000000"}),
+        ("DELETE", "", None),
+    ]:
+        response = await async_client.request(method, f"/api/autologin/1{suffix}", json=body)
+        assert response.status_code == 404, (method, suffix, response.status_code)
+        assert response.json()["error"]["code"] == "autologin_not_found"
+    assert before == snapshot()
+
+
+@pytest.mark.parametrize("existing, owner", [("archived", "gemini"), ("legacy", "openai")])
+async def test_provider_conflict_rejects_all_lines_before_writing(async_client, mixed_records, existing, owner) -> None:
+    before = mixed_records.list_accounts()
+    queue = (mixed_records.root / "queue.json").read_bytes()
+    response = await async_client.post(
+        "/api/autologin/import",
+        json={
+            "provider": "grok",
+            "text": f"unrelated@example.test;test-value\n{existing}@example.test;test-value",
+            "smsLinks": "https://phone.cdkfast.com/cdk/TestValue123",
+        },
+    )
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "autologin_conflict"
+    assert owner in error["message"] and "grok" in error["message"]
+    assert "test-value" not in response.text and "@example.test" not in response.text
+    assert mixed_records.list_accounts() == before
+    assert (mixed_records.root / "queue.json").read_bytes() == queue
+    assert mixed_records.sms_link_counts()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_internal_autologin_api_import_list_delete(async_client, app_instance, tmp_path):
+    store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    factory = _BrowserFactory()
+    supervisor = LocalAutologinSupervisor(store, factory)
+    client = LocalAutologinClient(store, supervisor)
+    app_instance.dependency_overrides[AutologinClient.from_settings] = lambda: client
+
+    imported = await async_client.post(
+        "/api/autologin/import",
+        json={"text": "internal@example.org:test-password:JBSWY3DPEHPK3PXP"},
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["created"] == 1
+    assert "test-password" not in imported.text
+    assert "JBSWY3DPEHPK3PXP" not in imported.text
+
+    listed = await async_client.get("/api/autologin")
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["accounts"][0]["email"] == "internal@example.org"
+    assert listed.json()["accounts"][0]["queue"] == {"pos": 1, "total": 1}
+
+    started = await async_client.post("/api/autologin/1/retry")
+    assert started.status_code == 200, started.text
+    await asyncio.wait_for(factory.started.wait(), timeout=1)
+    screen = await async_client.get("/api/autologin/1/screen?w=960")
+    assert screen.status_code == 200, screen.text
+    assert screen.json()["screenW"] == 1280
+    clicked = await async_client.post("/api/autologin/1/input", json={"kind": "click", "x": 213, "y": 336})
+    assert clicked.status_code == 200, clicked.text
+    assert factory.browser.clicks == [(213, 336)]
+    assert (await async_client.post("/api/autologin/1/reload")).status_code == 200
+    assert (await async_client.post("/api/autologin/1/back")).status_code == 200
+
+    store.save_state(1, state="need_phone", step="phone")
+    phone = await async_client.post("/api/autologin/1/phone", json={"phone": "+267 71 234 567"})
+    assert phone.status_code == 200, phone.text
+    assert phone.json()["country"]["iso"] == "BW"
+    store.save_state(1, state="need_sms_code", step="sms_code")
+    sms = await async_client.post("/api/autologin/1/sms", json={"code": "123456"})
+    assert sms.status_code == 200, sms.text
+    inbox_raw = (store.root / "inbox" / "acc1.enc").read_bytes()
+    assert b"+26771234567" not in inbox_raw
+    assert b"123456" not in inbox_raw
+
+    links = await async_client.post(
+        "/api/autologin/sms-links",
+        json={"text": "https://phone.cdkfast.com/cdk/AAA11111\nhttps://phone.cdkfast.com/cdk/BBB22222"},
+    )
+    assert links.status_code == 200, links.text
+    assert links.json() == {"added": 2, "found": 2}
+    settings = await async_client.put(
+        "/api/autologin/settings",
+        json={"provider": "onlinesim", "onlinesimKey": "test-api-key", "onlinesimCountry": "267"},
+    )
+    assert settings.status_code == 200, settings.text
+    assert settings.json()["onlinesimKeySet"] is True
+    assert "test-api-key" not in settings.text
+    conflict = await async_client.post("/api/autologin/1/sms-control", json={"action": "next_link"})
+    assert conflict.status_code == 409
+
+    deleted = await async_client.delete("/api/autologin/1")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"ok": True}
+    assert factory.browser.closed is True
+    assert store.get_account(1) is None
+
+    empty = await async_client.get("/api/autologin")
+    assert empty.json() == {"accounts": []}
+    app_instance.dependency_overrides.pop(AutologinClient.from_settings, None)
+    await supervisor.close()

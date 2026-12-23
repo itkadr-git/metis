@@ -69,6 +69,8 @@ class ApiKeysRepositoryProtocol(Protocol):
 
     async def get_by_id(self, key_id: str) -> ApiKey | None: ...
 
+    async def get_for_source_update(self, key_id: str, *, reactivate: bool) -> ApiKey | None: ...
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None: ...
 
     async def get_by_hash(self, key_hash: str) -> ApiKey | None: ...
@@ -240,6 +242,10 @@ class ApiKeyInvalidError(ValueError):
     pass
 
 
+class SourcePolicyChangedError(ValueError):
+    pass
+
+
 class ApiKeyValidationError(ValueError):
     """Raised when api_keys service input fails domain validation.
 
@@ -316,6 +322,25 @@ class ApiKeyCreateData:
 
 
 @dataclass(frozen=True, slots=True)
+class SourcePolicySnapshot:
+    source_assignment_scope_enabled: bool
+    assigned_source_ids: frozenset[str]
+    allowed_models: frozenset[str] | None
+    enforced_model: str | None
+    is_active: bool
+
+    def matches(self, row: ApiKey) -> bool:
+        models = _deserialize_allowed_models(row.allowed_models)
+        return (
+            self.source_assignment_scope_enabled == row.source_assignment_scope_enabled
+            and self.assigned_source_ids == {assignment.source_id for assignment in row.source_assignments}
+            and self.allowed_models == (None if models is None else frozenset(models))
+            and self.enforced_model == _normalize_model_slug(row.enforced_model)
+            and self.is_active == row.is_active
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ApiKeyUpdateData:
     name: str | None = None
     name_set: bool = False
@@ -349,6 +374,7 @@ class ApiKeyUpdateData:
     assigned_account_ids_set: bool = False
     assigned_source_ids: list[str] | None = None
     assigned_source_ids_set: bool = False
+    expected_source_policy: SourcePolicySnapshot | None = None
     limits: list[LimitRuleInput] | None = None
     limits_set: bool = False
     reset_usage: bool = False
@@ -645,12 +671,8 @@ class ApiKeysService:
         else:
             assigned_account_ids = None
             account_assignment_scope_enabled = _UNSET
-        if payload.assigned_source_ids_set:
-            assigned_source_ids = await self._resolve_assigned_source_ids(payload.assigned_source_ids)
-            source_assignment_scope_enabled: bool | _Unset = bool(assigned_source_ids)
-        else:
-            assigned_source_ids = None
-            source_assignment_scope_enabled = _UNSET
+        if payload.expected_source_policy is not None and not payload.assigned_source_ids_set:
+            raise ApiKeyValidationError("A source policy preview requires an explicit source list")
 
         if payload.enforced_model_set:
             enforced_model = _normalize_model_slug(payload.enforced_model)
@@ -747,6 +769,18 @@ class ApiKeysService:
             limit_rows = _build_reset_limit_rows(key_id=key_id, now=now, existing_limits=existing_limits)
 
         try:
+            assigned_source_ids: list[str] | None = None
+            source_assignment_scope_enabled: bool | _Unset = _UNSET
+            if payload.assigned_source_ids_set:
+                current = await self._repository.get_for_source_update(
+                    key_id, reactivate=payload.is_active_set and payload.is_active is True
+                )
+                if current is None:
+                    raise ApiKeyNotFoundError(f"API key not found: {key_id}")
+                if payload.expected_source_policy is not None and not payload.expected_source_policy.matches(current):
+                    raise SourcePolicyChangedError("Key access changed. Review the current policy before saving.")
+                assigned_source_ids = await self._resolve_assigned_source_ids(payload.assigned_source_ids)
+                source_assignment_scope_enabled = bool(assigned_source_ids)
             row = await self._repository.update(
                 key_id,
                 name=_normalize_name(payload.name or "") if payload.name_set else _UNSET,

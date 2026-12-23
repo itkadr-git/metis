@@ -109,6 +109,15 @@ export const ApiKeyCreateResponseSchema = ApiKeySchema.extend({
   key: z.string(),
 });
 
+export const SourcePolicySchema = z.object({
+  sourceAssignmentScopeEnabled: z.boolean(),
+  assignedSourceIds: z.array(z.string()),
+  allowedModels: z.array(z.string()).nullable(),
+  enforcedModel: z.string().nullable(),
+  isActive: z.boolean(),
+});
+export type SourcePolicy = z.infer<typeof SourcePolicySchema>;
+
 export const ApiKeyUpdateRequestSchema = z.object({
   name: z.string().min(1).max(128).optional(),
   allowedModels: z.array(z.string()).nullable().optional(),
@@ -131,6 +140,10 @@ export const ApiKeyUpdateRequestSchema = z.object({
   assignedSourceIds: z.array(z.string()).optional(),
   limits: z.array(LimitRuleCreateSchema).optional(),
   resetUsage: z.boolean().optional(),
+  expectedSourcePolicy: SourcePolicySchema.optional(),
+}).refine((payload) => payload.expectedSourcePolicy === undefined || payload.assignedSourceIds !== undefined, {
+  path: ["assignedSourceIds"],
+  message: "assignedSourceIds is required with expectedSourcePolicy",
 });
 
 export const ApiKeyListSchema = z.array(ApiKeySchema);

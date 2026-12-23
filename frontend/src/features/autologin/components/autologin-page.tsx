@@ -8,6 +8,13 @@ import { AlertMessage } from "@/components/alert-message";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -21,6 +28,7 @@ import {
   getAutologinScreen,
   importAutologinBatch,
   listAutologinAccounts,
+  type AutologinProvider,
   reloadAutologin,
   retryAutologin,
   submitAutologinPhone,
@@ -29,6 +37,7 @@ import {
 import type { AutologinImportResponse } from "@/features/autologin/schemas";
 import { SmsSettingsPanel } from "@/features/autologin/components/sms-settings";
 import { decodeSeparator } from "@/features/autologin/utils";
+import { readPreference, savePreference } from "@/lib/appearance-storage";
 import { cn } from "@/lib/utils";
 import { getErrorMessage } from "@/utils/errors";
 
@@ -45,7 +54,7 @@ type ActionInput = {
 
 function loadSeparators() {
   try {
-    return JSON.parse(localStorage.getItem(SEPARATORS_KEY) ?? "{}") as {
+    return JSON.parse(readPreference(SEPARATORS_KEY) ?? "{}") as {
       record?: string;
       emailPassword?: string;
       passwordTotp?: string;
@@ -55,15 +64,16 @@ function loadSeparators() {
   }
 }
 
-export function AutologinPage() {
+export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [savedSeparators] = useState(() => loadSeparators());
   const [selectedN, setSelectedN] = useState<number | null>(() => {
-    const stored = Number(localStorage.getItem(SELECTED_KEY));
+    const stored = Number(readPreference(SELECTED_KEY));
     return Number.isInteger(stored) && stored > 0 ? stored : null;
   });
   const [text, setText] = useState("");
+  const [provider, setProvider] = useState<AutologinProvider>("openai");
   const [smsLinks, setSmsLinks] = useState("");
   const [recordSeparator, setRecordSeparator] = useState(savedSeparators.record ?? "");
   const [emailPasswordSeparator, setEmailPasswordSeparator] = useState(savedSeparators.emailPassword ?? "");
@@ -86,12 +96,12 @@ export function AutologinPage() {
 
   useEffect(() => {
     if (selectedN !== null) {
-      localStorage.setItem(SELECTED_KEY, String(selectedN));
+      savePreference(SELECTED_KEY, String(selectedN));
     }
   }, [selectedN]);
 
   useEffect(() => {
-    localStorage.setItem(SEPARATORS_KEY, JSON.stringify({
+    savePreference(SEPARATORS_KEY, JSON.stringify({
       record: recordSeparator,
       emailPassword: emailPasswordSeparator,
       passwordTotp: passwordTotpSeparator,
@@ -192,6 +202,7 @@ export function AutologinPage() {
     setImportResult(null);
     importMutation.mutate({
       text,
+      provider,
       recordSeparator: recordSeparator ? decodeSeparator(recordSeparator) : undefined,
       emailPasswordSeparator: emailPasswordSeparator ? decodeSeparator(emailPasswordSeparator) : undefined,
       passwordTotpSeparator: passwordTotpSeparator ? decodeSeparator(passwordTotpSeparator) : undefined,
@@ -212,10 +223,12 @@ export function AutologinPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
-      </div>
+      {embedded ? null : (
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
+        </div>
+      )}
 
       {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage> : null}
 
@@ -230,15 +243,27 @@ export function AutologinPage() {
           <h2 className="text-sm font-semibold">{t("autologin.import.title")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">{t("autologin.import.description")}</p>
           <form className="mt-4 space-y-4" onSubmit={submitImport}>
+            <div className="space-y-1 text-xs">
+              <span>{t("autologin.import.provider")}</span>
+              <Select value={provider} onValueChange={(value) => setProvider(value as AutologinProvider)} disabled={importMutation.isPending}>
+                <SelectTrigger className="w-full" aria-label={t("autologin.import.provider")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="openai">{t("autologin.import.providerOpenai")}</SelectItem>
+                  <SelectItem value="grok">{t("autologin.import.providerGrok")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <textarea
               className="min-h-36 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={t("autologin.import.placeholder")}
+              placeholder={t(provider === "grok" ? "autologin.import.placeholderGrok" : "autologin.import.placeholder")}
               aria-label={t("autologin.import.batchLabel")}
               required
             />
-            <label className="block space-y-1 text-xs">
+            {provider === "openai" ? <label className="block space-y-1 text-xs">
               <span>{t("autologin.import.smsLinks")}</span>
               <textarea
                 className="min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -255,7 +280,7 @@ export function AutologinPage() {
               >
                 {linksMutation.isPending ? t("autologin.import.running") : t("autologin.import.smsLinksSubmit")}
               </Button>
-            </label>
+            </label> : null}
             <div className="grid gap-3 sm:grid-cols-3">
               <label className="space-y-1 text-xs">
                 <span>{t("autologin.import.recordSeparator")}</span>

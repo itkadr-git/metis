@@ -37,11 +37,11 @@ on a limited key settles at the estimate (a key must not consume most of an
 answer and disconnect unmetered); a cancel before it, and every
 ``error``, release. A stream the source ends with a failure terminal, or
 closes without any terminal the client could complete on, is an ``error``
-(``model_source_response_failed`` / ``model_source_stream_truncated``) and
-releases: the client received a failure, so nothing is charged. Estimates are
-never written to the request-log row
-as usage -- they are visible through the WARN line and the
-``codex_lb_model_source_usage_estimated_total`` counter.
+and releases. A recognized Grok failure takes precedence over a disconnect
+at the terminal, and its health update follows the key release. The WARN line
+and ``codex_lb_model_source_usage_estimated_total`` track estimate attempts.
+Grok logs mark successful estimated settlement in ``usage_origin`` while
+reserving the token counts for provider observations.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from fastapi import Request
 from fastapi.responses import StreamingResponse
@@ -63,6 +63,7 @@ from app.core.metrics.prometheus import (
     model_source_timeout_total,
     model_source_usage_estimated_total,
 )
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.core.openai.parsing import classify_event_type
 from app.core.request_locality import resolve_request_client_host
 from app.core.types import JsonValue
@@ -75,6 +76,7 @@ from app.core.utils.shared_future import (
 from app.core.utils.sse import _SSE_LINE_BOUNDARY, parse_sse_data_json
 from app.db.models import ModelSource
 from app.db.session import get_background_session
+from app.modules.account_providers.serving import ServingRoute
 from app.modules.api_keys.service import (
     API_KEY_USAGE_RESERVATION_DEFAULT_INPUT_TOKENS,
     API_KEY_USAGE_RESERVATION_DEFAULT_OUTPUT_TOKENS,
@@ -84,6 +86,9 @@ from app.modules.api_keys.service import (
 )
 from app.modules.model_sources.catalog import source_model_cost_usd
 from app.modules.model_sources.forwarding import (
+    ERROR_MODEL_SOURCE_RESPONSE_FAILED,
+    ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+    ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
     ModelSourceForwardingError,
     SourceChatStream,
     SourceResponsesStream,
@@ -93,9 +98,12 @@ from app.modules.model_sources.forwarding import (
     TimeoutPhase,
     classify_responses_frame,
 )
+from app.modules.model_sources.grok_ownership import GrokStateTurn
+from app.modules.model_sources.grok_tools import GrokToolObservation
 from app.modules.proxy._service.support import _request_log_client_fields
 from app.modules.proxy.affinity import _owner_lookup_session_id_from_headers
 from app.modules.proxy.source_admission import SourceAdmission
+from app.modules.proxy.thread_anchors import PendingThreadAnchor
 from app.modules.request_logs.repository import RequestLogsRepository
 
 logger = logging.getLogger(__name__)
@@ -123,17 +131,6 @@ ABANDON_CLIENT_DISCONNECTED_BEFORE_BODY = "client_disconnected_before_body"
 ABANDON_DISPATCH_INTERRUPTED = "dispatch_interrupted"
 ERROR_USAGE_SETTLEMENT_FAILED = "usage_settlement_failed"
 ERROR_MODEL_SOURCE_STREAM = "model_source_stream_error"
-# The source ended the stream with ``response.failed`` / ``error``: no answer was
-# delivered, so the attempt is an error and the reservation is released.
-ERROR_MODEL_SOURCE_RESPONSE_FAILED = "model_source_response_failed"
-# The source closed the stream without any terminal frame (the public wrapper
-# synthesizes ``response.failed`` for SDK clients): no answer was delivered.
-ERROR_MODEL_SOURCE_STREAM_TRUNCATED = "model_source_stream_truncated"
-# The source ended with a success terminal the public contract could not accept
-# (``response`` not an object, invalid output items): the wrapper relayed
-# ``response.failed`` in its place, so the client received a failure and no
-# answer was delivered.
-ERROR_MODEL_SOURCE_RESPONSE_INVALID = "model_source_response_invalid"
 _FAILURE_TERMINAL_KINDS = frozenset({"failed", "error"})
 _SUCCESS_TERMINAL_KINDS = frozenset({"completed", "incomplete"})
 _RELAYED_TERMINAL_KINDS: Mapping[str, str] = {
@@ -170,6 +167,18 @@ class CleanupScheduler(Protocol):
         action: str,
         request_id: str,
     ) -> asyncio.Task[None]: ...
+
+
+@runtime_checkable
+class _StreamReleaseRetry(Protocol):
+    async def _release_unsettled_stream_api_key_usage(
+        self,
+        *,
+        api_key: ApiKeyData,
+        api_key_reservation: ApiKeyUsageReservationData,
+        request_id: str,
+        retry_persistence_failures: bool,
+    ) -> bool: ...
 
 
 class ReservationSettler(Protocol):
@@ -272,18 +281,24 @@ def error_message_from_payload(payload: Mapping[str, JsonValue]) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def source_usage_cost_usd(source: ModelSource, model: str, usage: SourceUsage | None) -> float | None:
-    """Source pricing for ``usage``; unpriced entries cost ``0.0`` (never ``None`` for known usage)."""
+def source_usage_cost_usd(
+    source: ModelSource, model: str, usage: SourceUsage | None, *, for_log: bool = False
+) -> float | None:
+    """Keep the explicit settlement override separate from Grok's nullable catalog valuation."""
 
     if usage is None:
         return None
+    grok_log = for_log and source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
     cost_usd = source_model_cost_usd(
         source,
         model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cached_input_tokens=usage.cached_input_tokens,
+        cached_input_tokens=usage.cached_input_tokens if not grok_log or usage.cache_reported else None,
+        require_complete_rates=grok_log,
     )
+    if grok_log:
+        return cost_usd
     return 0.0 if cost_usd is None else cost_usd
 
 
@@ -345,12 +360,20 @@ class SourceDispatch:
     settle_reservation: ReservationSettler | None = None
     release_reservation: ReservationReleaser | None = None
     request_id: str | None = None
+    upstream_transport: str = "openai_compatible_http"
     # Outermost body iterator handed to ``SourceStreamingResponse`` (closed by ``finalize_transport``).
     body: AsyncIterator[str] | None = None
     # Non-stream completions carry the source response id in the JSON body
     # (streams expose it through the usage holder).
     source_response_id: str | None = None
     settlement_failed: bool = False
+    pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
+    grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
+    grok_tools: GrokToolObservation | None = field(default=None, init=False, repr=False)
+    _grok_route: ServingRoute | None = field(default=None, init=False, repr=False)
+    _pending_failure_health: Callable[[bool], Awaitable[None]] | None = field(default=None, init=False, repr=False)
+    _release_confirmed: bool = field(default=False, init=False, repr=False)
+    _settled_at_estimate: bool = field(default=False, init=False, repr=False)
     _source_closed: bool = field(default=False, init=False, repr=False)
     _reservation_done: bool = field(default=False, init=False, repr=False)
     _claims_released: bool = field(default=False, init=False, repr=False)
@@ -362,6 +385,12 @@ class SourceDispatch:
             self.request_id = ensure_request_id()
 
     # -- observations -----------------------------------------------------------
+
+    def record_grok_route(self, route: ServingRoute) -> None:
+        self._grok_route = route
+
+    def defer_failure_health(self, apply: Callable[[bool], Awaitable[None]]) -> None:
+        self._pending_failure_health = apply
 
     @property
     def usage_holder(self) -> SourceUsageHolder | None:
@@ -401,6 +430,14 @@ class SourceDispatch:
                 self.source.id,
                 exc_info=True,
             )
+
+    async def _settle_key_and_health(self, status: DispatchStatus, usage: SourceUsage | None) -> None:
+        try:
+            await self.settle_or_release(status, usage)
+        finally:
+            apply, self._pending_failure_health = self._pending_failure_health, None
+            if apply is not None:
+                await apply(self.reservation is None or self._release_confirmed)
 
     async def settle_or_release(self, status: DispatchStatus, usage: SourceUsage | None) -> None:
         if self._reservation_done:
@@ -453,12 +490,11 @@ class SourceDispatch:
             return
         if cause is not None:
             logger.warning(
-                "source_usage_missing_settled_at_estimate cause=%s request_id=%s source_id=%s key_id=%s model=%s "
+                "source_usage_missing_settled_at_estimate cause=%s request_id=%s source_id=%s model=%s "
                 "input_tokens=%d output_tokens=%d delta_chars=%d",
                 cause,
                 self.request_id,
                 self.source.id,
-                self.api_key.id if self.api_key is not None else None,
                 self.model,
                 usage.input_tokens,
                 usage.output_tokens,
@@ -487,6 +523,8 @@ class SourceDispatch:
             await self._release_reservation_step(reservation)
         if not settled:
             self.settlement_failed = True
+        elif cause is not None:
+            self._settled_at_estimate = True
 
     async def _release_reservation_step(self, reservation: ApiKeyUsageReservationData) -> None:
         release = self.release_reservation
@@ -498,21 +536,36 @@ class SourceDispatch:
                 getattr(reservation, "reservation_id", None),
             )
             return
-        try:
-            await _await_cleanup_deferring_cancellation(release(reservation), scheduler=self.scheduler)
-        except Exception:
-            logger.warning(
-                "source_dispatch_release_failed request_id=%s source_id=%s",
-                self.request_id,
-                self.source.id,
-                exc_info=True,
-            )
-            if self.cleanup_scheduler is not None:
-                self.cleanup_scheduler._schedule_cancel_safe_cleanup(
-                    release(reservation),
-                    action="source_dispatch_release_retry",
-                    request_id=self.request_id or ensure_request_id(),
+        ordered = self._pending_failure_health is not None
+        for _ in range(2 if ordered else 1):
+            try:
+                await _await_cleanup_deferring_cancellation(release(reservation), scheduler=self.scheduler)
+                self._release_confirmed = True
+                return
+            except Exception:
+                logger.warning(
+                    "source_dispatch_release_failed request_id=%s source_id=%s", self.request_id, self.source.id
                 )
+
+        cleanup = self.cleanup_scheduler
+        if cleanup is None:
+            return
+        request_id = self.request_id or ensure_request_id()
+        key = self.api_key
+        if ordered and key is not None and isinstance(cleanup, _StreamReleaseRetry):
+            # Hand off only the reservation. A late commit cannot penalize an account.
+            async def retry_release() -> None:
+                await cleanup._release_unsettled_stream_api_key_usage(
+                    api_key=key, api_key_reservation=reservation, request_id=request_id, retry_persistence_failures=True
+                )
+
+            cleanup._schedule_cancel_safe_cleanup(
+                retry_release(), action="release_stream_api_key_reservation_after_source_failure", request_id=request_id
+            )
+        else:
+            cleanup._schedule_cancel_safe_cleanup(
+                release(reservation), action="source_dispatch_release_retry", request_id=request_id
+            )
 
     def release_claims(self) -> None:
         if self._claims_released:
@@ -523,10 +576,28 @@ class SourceDispatch:
         except Exception:
             logger.warning("source_dispatch_claims_release_failed request_id=%s", self.request_id, exc_info=True)
 
-    def record_result(self, status: DispatchStatus) -> None:
+    def record_result(self, status: DispatchStatus, usage: SourceUsage | None) -> None:
         if self._result_recorded:
             return
         self._result_recorded = True
+        pending, self.pending_thread_anchor = self.pending_thread_anchor, None
+        if status == "success" and pending is not None:
+            try:
+                pending.commit()
+            except Exception:
+                logger.warning("model_source_history_commit_failed")
+        state, self.grok_state = self.grok_state, None
+        if status == "success" and state is not None:
+            try:
+                state.commit()
+            except Exception:
+                logger.warning("grok_state_commit_failed")
+        tools, self.grok_tools = self.grok_tools, None
+        if status == "success" and tools is not None:
+            try:
+                tools.commit(usage)
+            except Exception:
+                logger.warning("grok_tools_observation_failed")
         _inc(model_source_dispatch_total, kind=DISPATCH_KIND, status=status)
 
     async def write_row(
@@ -550,6 +621,14 @@ class SourceDispatch:
         if source_response_id is None and holder is not None and holder.response_id:
             source_response_id = holder.response_id
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
+        cache_reported = None
+        usage_origin = None
+        if self.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+            cache_reported = usage is not None and usage.cache_reported
+            if usage is not None:
+                usage_origin = "provider"
+            else:
+                usage_origin = "estimated" if self._settled_at_estimate else "unavailable"
         try:
             async with get_background_session() as session:
                 await RequestLogsRepository(session).add_log(
@@ -558,14 +637,20 @@ class SourceDispatch:
                     archive_request_id=proxy_request_id,
                     model_source_id=self.source.id,
                     model_source_kind=self.source.kind,
+                    provider_account_ref=self._grok_route.account_ref if self._grok_route else None,
+                    route_reason=self._grok_route.reason if self._grok_route else None,
+                    usage_origin=usage_origin,
                     api_key_id=self.api_key.id if self.api_key is not None else None,
                     session_id=_owner_lookup_session_id_from_headers(headers),
                     model=self.model,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None else None,
-                    cached_input_tokens=usage.cached_input_tokens if usage is not None else None,
+                    cached_input_tokens=usage.cached_input_tokens
+                    if usage is not None and cache_reported is not False
+                    else None,
+                    cache_reported=cache_reported,
                     reasoning_tokens=usage.reasoning_tokens if usage is not None else None,
-                    cost_usd=source_usage_cost_usd(self.source, self.model, usage),
+                    cost_usd=source_usage_cost_usd(self.source, self.model, usage, for_log=True),
                     latency_ms=timings.latency_ms if timings is not None else None,
                     latency_first_token_ms=timings.latency_first_token_ms if timings is not None else None,
                     status=status,
@@ -573,7 +658,7 @@ class SourceDispatch:
                     error_message=error_message,
                     upstream_status_code=upstream_status_code,
                     transport="http",
-                    upstream_transport="openai_compatible_http",
+                    upstream_transport=self.upstream_transport,
                     source=REQUEST_LOG_SOURCE,
                     requested_service_tier=self.requested_service_tier,
                     service_tier=None,
@@ -603,9 +688,10 @@ class SourceDispatch:
         upstream_status_code: int | None = None,
         timings: SourceTimings | None = None,
     ) -> None:
-        """``close_source -> settle_or_release -> release_claims + record_result -> write_row``.
+        """Close the source, settle the key, apply deferred failure health, release claims and log once.
 
-        Idempotent (``finished`` is the latch).
+        Idempotent (``finished`` is the latch). A classified failure observed
+        before a consumer disconnect wins over a cancellation estimate.
 
         Every step is awaited with cancellation deferred and isolated from the
         others: a failing release never skips the row, a failing row write
@@ -617,6 +703,10 @@ class SourceDispatch:
             return
         self.finished = True
         holder = self.observe_stream()
+        if holder is not None and holder.terminal_failure is not None:
+            status = "error"
+            error_code = holder.terminal_failure.code
+            error_message = holder.terminal_failure.message
         if usage is None and holder is not None:
             usage = holder.usage
         if timings is None and holder is not None:
@@ -628,7 +718,7 @@ class SourceDispatch:
         finally:
             try:
                 await _await_cleanup_deferring_cancellation(
-                    self.settle_or_release(status, usage), scheduler=self.scheduler
+                    self._settle_key_and_health(status, usage), scheduler=self.scheduler
                 )
             finally:
                 if self.settlement_failed:
@@ -637,7 +727,7 @@ class SourceDispatch:
                     error_message = "source usage settlement failed"
                 try:
                     self.release_claims()
-                    self.record_result(status)
+                    self.record_result(status, usage)
                 finally:
                     await _await_cleanup_deferring_cancellation(
                         self.write_row(

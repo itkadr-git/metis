@@ -10,7 +10,7 @@ expose its internal Responses host model.
 #### Scenario: Compatible image generation request returns a JSON envelope
 
 - **WHEN** a client sends `POST /v1/images/generations` with `model=gpt-image-2`, a non-empty `prompt`, and no `stream`
-- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], usage}` containing exactly one entry
+- **THEN** the service returns 200 with a JSON body of shape `{created, data: [{b64_json, revised_prompt}], output_format, usage}` containing exactly one entry
 
 #### Scenario: Unsupported model is rejected
 

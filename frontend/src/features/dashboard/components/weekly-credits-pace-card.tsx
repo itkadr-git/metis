@@ -466,8 +466,8 @@ function LegacyWeeklyCreditsPaceCard({ pace }: { pace: WeeklyCreditPace }) {
       </div>
 
       <div className="space-y-4">
-        <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-2 text-xs">
+        <div className="@container space-y-3">
+          <div className="grid grid-cols-2 gap-2 text-xs [overflow-wrap:anywhere] @min-[20rem]:grid-cols-3">
             <div className="min-w-0 rounded-md bg-muted/30 px-3 py-2">
 	              <p className="text-muted-foreground">{t("dashboard.weeklyPace.usedNow")}</p>
               <p className="mt-1 text-sm font-semibold tabular-nums">{formatPercent(pace.actualUsedPercent)}</p>
@@ -476,8 +476,8 @@ function LegacyWeeklyCreditsPaceCard({ pace }: { pace: WeeklyCreditPace }) {
 	              <p className="text-muted-foreground">{t("dashboard.weeklyPace.scheduledByNow")}</p>
               <p className="mt-1 text-sm font-semibold tabular-nums">{formatPercent(pace.scheduledUsedPercent)}</p>
             </div>
-            <div className="min-w-0 rounded-md bg-muted/30 px-3 py-2">
-	              <p className="text-muted-foreground">{t("dashboard.weeklyPace.paceGap")}</p>
+            <div className="col-span-2 min-w-0 rounded-md bg-muted/30 px-3 py-2 @min-[20rem]:col-span-1">
+              <p className="text-muted-foreground">{t("dashboard.weeklyPace.paceGap")}</p>
 	              <p className="mt-1 text-sm font-semibold tabular-nums">{statusLabel(pace, t)}</p>
             </div>
           </div>

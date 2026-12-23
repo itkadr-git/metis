@@ -20,6 +20,7 @@ import {
   formatCurrency,
   formatNumber,
   formatRate,
+  formatWindowLabel,
   formatWindowMinutes,
 } from "@/utils/formatters";
 
@@ -386,14 +387,6 @@ function buildBurnTrend(points: TrendPoint[], currentValue: number | null): { va
   return points.map((point) => ({ value: Math.max(0, point.v * scale) }));
 }
 
-function formatBurnWindowLabel(windowKey: "primary" | "secondary", windowMinutes: number | null | undefined): string {
-  const formatted = formatWindowMinutes(windowMinutes ?? null);
-  if (formatted !== "--") {
-    return formatted;
-  }
-  return windowKey === "primary" ? "5h" : "7d";
-}
-
 const TREND_COLORS = ["#3b82f6", "#8b5cf6", "#10b981", "#ef4444", "#f59e0b"];
 const PRO_WEEKLY_CAPACITY_CREDITS = 50_400;
 
@@ -758,8 +751,8 @@ export function buildDashboardView(
       : t("dashboard.stats.avgPerDay", { value: formatCurrency(avgPerUnit(cost, timeframeDays)) });
   const costMeta = costAverage;
   const trends = overview.trends;
-  const primaryBurnLabel = formatBurnWindowLabel("primary", overview.summary.primaryWindow.windowMinutes);
-  const secondaryBurnLabel = formatBurnWindowLabel("secondary", overview.summary.secondaryWindow?.windowMinutes);
+  const primaryBurnLabel = formatWindowLabel("primary", overview.summary.primaryWindow.windowMinutes);
+  const secondaryBurnLabel = formatWindowLabel("secondary", overview.summary.secondaryWindow?.windowMinutes);
   const primaryBurnEquivalent = plusAccountsBurnEquivalent(overview, "primary");
   const secondaryBurnEquivalent = plusAccountsBurnEquivalent(overview, "secondary");
   const combinedBurnEquivalent =

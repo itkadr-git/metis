@@ -63,3 +63,21 @@ never stored. Keep the source's instruction and capability fields when importing
 models. Clients with a pinned `model_catalog_json` file need to refresh that file
 to receive catalog changes. Instruction projection does not infer namespace,
 WebSocket or Responses Lite support; those retain their existing contracts.
+
+## Grok model discovery
+
+[Managed Grok inventory](../grok-model-source/spec.md) is account-specific. The
+picker can offer a model before a key has been assigned. A client sees it only
+through a permitted assignment. For example, an upstream ID `internal-alpha`
+mapped to `grok/public-alpha` appears as `grok/public-alpha` in both model lists
+and at `/v1/models/grok/public-alpha`. Generic source and subscription metadata
+cannot supply a fallback for that name. After the last matching account is
+paused, the next list omits it and retrieval returns `404 model_not_found`.
+
+The catalog reads only local observations. Grok items advertise
+`api_types: ["responses"]` and `protocol: "response"`. The managed Kimi Code
+parser processes the complete `data` array, so all items, including Codex
+models, expose the resolved context budget in `limit.context`.
+Raw operator JSON stays on the server. Model
+catalog cache headers distinguish clients by authorization and require
+revalidation independently of the prompt cache.

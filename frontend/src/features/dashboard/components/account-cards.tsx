@@ -42,7 +42,7 @@ export function AccountCards({ accounts, expanded = false, readOnly = false, onA
     <div
       data-testid="dashboard-account-cards"
       className={cn(
-        "grid gap-4 pr-1 sm:grid-cols-2 lg:grid-cols-3",
+        "grid min-w-0 grid-cols-1 gap-4 pr-1 sm:grid-cols-2 xl:grid-cols-3",
         expanded ? "content-start" : "overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
       )}
       style={expanded ? undefined : {
@@ -50,7 +50,7 @@ export function AccountCards({ accounts, expanded = false, readOnly = false, onA
       }}
     >
       {accounts.map((account, index) => (
-        <div key={account.accountId} className="animate-fade-in-up" style={{ animationDelay: `${index * 75}ms` }}>
+        <div key={account.accountId} className="animate-fade-in-up min-w-0" style={{ animationDelay: `${index * 75}ms` }}>
           <AccountCard
             account={account}
             showAccountId={account.isEmailDuplicate === true}
