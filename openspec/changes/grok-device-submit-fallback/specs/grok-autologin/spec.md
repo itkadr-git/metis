@@ -11,6 +11,17 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 - **THEN** it tries at most three existing captcha clicks and leaves the browser open for the owner
 - **AND** the password submission count does not increase
 
+#### Scenario: Turnstile is inside a closed shadow root
+
+- **GIVEN** a Cloudflare iframe nested in a closed shadow root
+- **WHEN** the browser agent receives the captcha action
+- **THEN** it locates the iframe through CDP and clicks its measured coordinates
+
+#### Scenario: Turnstile is not available
+
+- **WHEN** the browser agent cannot locate a visible Cloudflare iframe
+- **THEN** it reports `false` without clicking fixed fallback coordinates
+
 
 ### Requirement: The xAI driver automates the sign-in screens
 

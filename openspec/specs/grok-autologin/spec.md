@@ -149,6 +149,17 @@ The confirmed Cloudflare human-verification challenge SHALL allow at most three 
 - **THEN** it leaves the browser open for the owner and keeps the password
   submission count unchanged
 
+#### Scenario: Turnstile is inside a closed shadow root
+
+- **GIVEN** a Cloudflare iframe nested in a closed shadow root
+- **WHEN** the browser agent receives the captcha action
+- **THEN** it locates the iframe through CDP and clicks its measured coordinates
+
+#### Scenario: Turnstile is not available
+
+- **WHEN** the browser agent cannot locate a visible Cloudflare iframe
+- **THEN** it reports `false` without clicking fixed fallback coordinates
+
 ### Requirement: Browser navigation changes block secret input
 
 After focusing a field, the driver SHALL re-read the page and verify both an
