@@ -292,7 +292,7 @@ class GrokSignInDriver:
 
     async def _secret_value(self, secret: str, fresh_window: bool) -> str:
         if secret == "user_code":
-            return self._user_code
+            return self._user_code.replace("-", "")
         if secret == "totp":
             if fresh_window:
                 left = seconds_left(self._wall_clock())

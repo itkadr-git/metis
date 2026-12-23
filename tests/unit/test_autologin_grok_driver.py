@@ -192,7 +192,7 @@ async def test_full_signin_types_credentials_user_code_and_confirms(tmp_path) ->
     await _driver(store, n, attempt_id, browser).run()
 
     assert browser.gotos == [VERIFICATION_URL]
-    assert EMAIL in browser.typed and PASSWORD in browser.typed and USER_CODE in browser.typed
+    assert EMAIL in browser.typed and PASSWORD in browser.typed and USER_CODE.replace("-", "") in browser.typed
     assert any("authorize" in texts[0].lower() for texts in browser.clicked)
     assert store.load_state(n)["step"] == "await_token"
 
@@ -205,7 +205,7 @@ async def test_signed_in_profile_skips_credentials(tmp_path) -> None:
     await _driver(store, n, attempt_id, browser).run()
 
     assert PASSWORD not in browser.typed and EMAIL not in browser.typed
-    assert USER_CODE in browser.typed
+    assert USER_CODE.replace("-", "") in browser.typed
 
 
 @pytest.mark.asyncio
@@ -327,7 +327,7 @@ async def test_device_form_uses_next_without_native_submit_or_return(tmp_path) -
 
     await _driver(store, n, attempt_id, browser).run()
 
-    assert browser.typed == [USER_CODE]
+    assert browser.typed == [USER_CODE.replace("-", "")]
     assert ["continue", "next", "submit", "продолжить", "подтвердить"] in browser.clicked
     assert any("authorize" in texts for texts in browser.clicked)
     assert "Return" not in browser.keys
