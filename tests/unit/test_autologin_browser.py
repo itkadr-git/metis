@@ -478,6 +478,11 @@ async def test_captcha_click_uses_agent_and_coordinate_fallback() -> None:
     assert [call[1] for call in fallback.calls] == ["/captcha_click", "/click"]
     assert fallback.calls[1][2]["json"] == {"x": 213, "y": 336}
 
+    rejected = _Session(_json({"ok": False}), _json({"ok": True}))
+    assert await _client(rejected).captcha_click(213, 336) is True
+    assert [call[1] for call in rejected.calls] == ["/captcha_click", "/click"]
+    assert rejected.calls[1][2]["json"] == {"x": 213, "y": 336}
+
 
 @pytest.mark.asyncio
 async def test_phone_country_filters_payload_and_response_and_supports_old_agent() -> None:
