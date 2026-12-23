@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Run focused Ruff, ty, pytest and frontend checks.
+- [x] 2.1 Run focused Ruff, ty, pytest and frontend checks.
 - [x] 2.2 Validate the delta and owning canonical spec with OpenSpec strict mode.
