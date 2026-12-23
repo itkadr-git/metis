@@ -577,7 +577,7 @@ class AccountsService:
             opencode_auth_json=opencode_auth_json,
         )
 
-    async def import_account(self, raw: bytes) -> AccountImportResponse:
+    async def import_account(self, raw: bytes, *, reauthorize: bool = False) -> AccountImportResponse:
         try:
             auth = parse_auth_json(raw)
         except (json.JSONDecodeError, ValidationError, UnicodeDecodeError, TypeError) as exc:
@@ -606,7 +606,11 @@ class AccountsService:
             deactivation_reason=None,
         )
 
-        saved = await self._repo.upsert_account_slot(account)
+        saved = (
+            await self._repo.upsert(account, merge_by_chatgpt_identity=True)
+            if reauthorize
+            else await self._repo.upsert_account_slot(account)
+        )
         import_usage_refresh_allowed = await self._import_usage_refresh_allowed(saved)
         if not import_usage_refresh_allowed:
             await self._repo.update_status(

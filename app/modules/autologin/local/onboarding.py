@@ -19,7 +19,7 @@ class LocalAutologinOnboarding:
             raise ValueError("OAuth payload is empty or too large")
         try:
             _validate_identity(self._store.get_account(n) or {}, raw)
-            imported = await self._accounts.import_account(raw)
+            imported = await self._accounts.import_account(raw, reauthorize=True)
             self._store.set_account_email(n, imported.email)
             return self._store.mark_onboarding(n, "done", account_id=imported.account_id)
         except Exception as exc:

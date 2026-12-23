@@ -59,6 +59,8 @@ class MetisAccountView:
     account_id: str
     email: str
     status: AccountStatus
+    chatgpt_account_id: str | None = None
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +98,14 @@ async def load_metis_account_views() -> list[MetisAccountView]:
     async with get_background_session() as session:
         accounts = await AccountsRepository(session).list_accounts()
         views = [
-            MetisAccountView(account_id=account.id, email=account.email, status=account.status) for account in accounts
+            MetisAccountView(
+                account_id=account.id,
+                email=account.email,
+                status=account.status,
+                chatgpt_account_id=account.chatgpt_account_id,
+                workspace_id=account.workspace_id,
+            )
+            for account in accounts
         ]
         detach_session_objects(session)
         return views
@@ -123,6 +132,7 @@ def plan_auto_relogin(
         elif record.email:
             by_email.setdefault(record.email.strip().casefold(), []).append(record.n)
 
+    accounts_by_id = {account.account_id: account for account in accounts}
     plan: list[tuple[str, int]] = []
     suppressed: set[int] = {record.n for record in records if record.in_queue or record.active}
     for account in accounts:
@@ -134,7 +144,20 @@ def plan_auto_relogin(
             skipped[_AMBIGUOUS_IDENTITY] += 1
             continue
         if not matched:
-            candidates = by_email.get(account.email.strip().casefold(), [])
+            account_email = account.email.strip().casefold()
+            candidates = by_email.get(account_email, [])
+            if not candidates and account.chatgpt_account_id:
+                candidates = [
+                    record.n
+                    for record in records
+                    if record.onboarding_account_id
+                    and record.email
+                    and record.email.strip().casefold() == account_email
+                    and (owner := accounts_by_id.get(record.onboarding_account_id)) is not None
+                    and owner.chatgpt_account_id == account.chatgpt_account_id
+                    and owner.workspace_id == account.workspace_id
+                    and owner.email.strip().casefold() == account_email
+                ]
             if not candidates:
                 skipped[_NO_AUTOLOGIN_RECORD] += 1
                 continue

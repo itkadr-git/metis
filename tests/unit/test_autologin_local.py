@@ -104,7 +104,7 @@ async def test_onboarding_imports_auth_directly_through_accounts_service(store) 
 
     result = await onboarding.import_auth(n, raw)
 
-    accounts.import_account.assert_awaited_once_with(raw)
+    accounts.import_account.assert_awaited_once_with(raw, reauthorize=True)
     assert result["state"] == "done"
     assert result["account_id"] == "account-1"
     assert store.get_account(n)["email"] == "imported@example.org"

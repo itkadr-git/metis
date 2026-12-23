@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import datetime
 
 import pytest
 from cryptography.fernet import Fernet
 
 from app.core.clients.oauth import DeviceCode, OAuthTokens
 from app.core.crypto import TokenEncryptor
+from app.core.utils.time import utcnow
+from app.db.models import Account, AccountStatus
 from app.db.session import get_background_session
 from app.dependencies import get_accounts_context
 from app.modules.accounts.repository import AccountsRepository
@@ -87,3 +90,71 @@ async def test_worker_onboards_real_auth_into_the_current_accounts_db(async_clie
         accounts = get_accounts_context(session).service
         await LocalAutologinOnboarding(store, accounts).remove(n)
     assert store.get_account(n) is None
+
+
+@pytest.mark.asyncio
+async def test_onboarding_consolidates_exact_identity_duplicate(async_client, tmp_path) -> None:
+    store = LocalAutologinStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
+    n = store.create_account("first@example.org")
+    store.mark_onboarding(n, "done", account_id="canonical-account")
+    encryptor = TokenEncryptor()
+    async with get_background_session() as session:
+        session.add_all(
+            [
+                Account(
+                    id="canonical-account",
+                    chatgpt_account_id="upstream-duplicate",
+                    email="first@example.org",
+                    plan_type="plus",
+                    access_token_encrypted=encryptor.encrypt("old-access"),
+                    refresh_token_encrypted=encryptor.encrypt("old-refresh"),
+                    id_token_encrypted=encryptor.encrypt("old-id"),
+                    last_refresh=utcnow(),
+                    created_at=datetime(2026, 1, 1),
+                    status=AccountStatus.ACTIVE,
+                ),
+                Account(
+                    id="reauth-duplicate",
+                    chatgpt_account_id="upstream-duplicate",
+                    email="first@example.org",
+                    plan_type="plus",
+                    access_token_encrypted=encryptor.encrypt("stale-access"),
+                    refresh_token_encrypted=encryptor.encrypt("stale-refresh"),
+                    id_token_encrypted=encryptor.encrypt("stale-id"),
+                    last_refresh=utcnow(),
+                    created_at=datetime(2026, 1, 2),
+                    status=AccountStatus.REAUTH_REQUIRED,
+                ),
+            ]
+        )
+        await session.commit()
+
+    payload = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {
+                    "email": "first@example.org",
+                    "https://api.openai.com/auth": {"chatgpt_account_id": "upstream-duplicate"},
+                }
+            ).encode()
+        )
+        .decode()
+        .rstrip("=")
+    )
+    raw = auth_file_bytes(
+        OAuthTokens(
+            access_token="fresh-access-test",
+            refresh_token="fresh-refresh-test",
+            id_token=f"header.{payload}.signature",
+        )
+    )
+
+    marker = await onboard_local_auth(store, n, raw)
+
+    assert marker["account_id"] == "canonical-account"
+    assert marker["state"] == "done"
+    async with get_background_session() as session:
+        accounts = await AccountsRepository(session).list_accounts()
+        assert [account.id for account in accounts] == ["canonical-account"]
+        assert accounts[0].status is AccountStatus.ACTIVE
+        assert accounts[0].chatgpt_account_id == "upstream-duplicate"

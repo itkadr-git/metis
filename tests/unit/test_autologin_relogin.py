@@ -44,8 +44,21 @@ class NoAttemptStore(LocalAutologinStore):
         raise AssertionError("scheduler attempted to finish a sign-in attempt")
 
 
-def _view(email: str, account_id: str, status: AccountStatus = AccountStatus.REAUTH_REQUIRED) -> MetisAccountView:
-    return MetisAccountView(account_id=account_id, email=email, status=status)
+def _view(
+    email: str,
+    account_id: str,
+    status: AccountStatus = AccountStatus.REAUTH_REQUIRED,
+    *,
+    chatgpt_account_id: str | None = None,
+    workspace_id: str | None = None,
+) -> MetisAccountView:
+    return MetisAccountView(
+        account_id=account_id,
+        email=email,
+        status=status,
+        chatgpt_account_id=chatgpt_account_id,
+        workspace_id=workspace_id,
+    )
 
 
 def _loader(views: list[MetisAccountView]):
@@ -97,6 +110,50 @@ async def test_email_fallback_maps_account_without_onboarding_marker(store) -> N
 
     assert report.enqueued_records == (n,)
     assert report.skipped == {}
+
+
+async def test_exact_identity_duplicate_uses_the_record_owned_by_active_row(store) -> None:
+    n = _record(store, "seat@example.org", account_id="acc-active")
+    views = [
+        _view(
+            "seat@example.org",
+            "acc-active",
+            AccountStatus.ACTIVE,
+            chatgpt_account_id="upstream-1",
+        ),
+        _view(
+            "SEAT@example.org",
+            "acc-reauth",
+            chatgpt_account_id="upstream-1",
+        ),
+    ]
+
+    report = await _scheduler(store, views).tick()
+
+    assert report.enqueued_records == (n,)
+    assert report.skipped == {"not_reauth_required": 1}
+
+
+async def test_owned_record_does_not_follow_email_to_another_upstream_identity(store) -> None:
+    _record(store, "seat@example.org", account_id="acc-active")
+    views = [
+        _view(
+            "seat@example.org",
+            "acc-active",
+            AccountStatus.ACTIVE,
+            chatgpt_account_id="upstream-1",
+        ),
+        _view(
+            "seat@example.org",
+            "acc-reauth",
+            chatgpt_account_id="upstream-2",
+        ),
+    ]
+
+    report = await _scheduler(store, views).tick()
+
+    assert report.enqueued_records == ()
+    assert report.skipped == {"not_reauth_required": 1, "no_autologin_record": 1}
 
 
 async def test_codex_scheduler_never_uses_a_grok_record_with_the_same_email(store) -> None:
