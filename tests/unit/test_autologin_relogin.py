@@ -538,3 +538,36 @@ async def test_scheduler_tick_feeds_supervisor_queue_drain(tmp_path) -> None:
         assert store.current_attempt() is None
     finally:
         await supervisor.close()
+
+
+async def test_primary_pending_record_with_credentials_is_enqueued(store) -> None:
+    n = _record(store, "pending@example.org")
+    store.request_onboarding(n)
+    store.save_state(n, last_attempt=_NOW - 1801)
+
+    report = await _scheduler(store, []).tick()
+
+    assert report.enqueued_records == (n,)
+    assert store.queue_position(n) == (1, 1)
+
+
+async def test_pending_eligibility_preserves_queue_cooldown_halt_and_failure_gates(store) -> None:
+    queued = _record(store, "queued@example.org")
+    store.request_onboarding(queued)
+    store.enqueue(queued)
+    cooling = _record(store, "cooling@example.org")
+    store.request_onboarding(cooling)
+    store.save_state(cooling, last_attempt=_NOW - 100)
+    halted = _record(store, "halted@example.org")
+    store.request_onboarding(halted)
+    store.save_state(halted, halt=True)
+    exhausted = _record(store, "exhausted@example.org")
+    store.request_onboarding(exhausted)
+    store.save_state(exhausted, failures=3)
+    incomplete = _record(store, "incomplete@example.org", complete=False)
+    store.request_onboarding(incomplete)
+
+    report = await _scheduler(store, []).tick()
+
+    assert report.enqueued_records == ()
+    assert [item["n"] for item in store.queue_items()] == [queued]

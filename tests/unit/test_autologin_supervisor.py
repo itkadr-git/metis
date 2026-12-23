@@ -647,3 +647,39 @@ async def test_startup_without_active_attempt_does_not_touch_browsers(tmp_path) 
     assert await supervisor.reconcile_startup() is True
 
     factory.cleanup_stale.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_startup_recovers_expired_running_state_without_current_lease(tmp_path) -> None:
+    store, n = _store(tmp_path)
+    store.claim_attempt(n, manual=True)
+    store.save_state(n, failures=2)
+    store._write_json(store._path("state", n), {**store.load_state(n), "updated": 0})
+    assert store.current_attempt() is None
+    assert [item["n"] for item in store.stale_active_attempts()] == [n]
+    factory = FakeFactory()
+    factory.cleanup_stale = AsyncMock(return_value=True)
+    supervisor = LocalAutologinSupervisor(store, factory)
+
+    assert await supervisor.reconcile_startup() is True
+
+    factory.cleanup_stale.assert_awaited_once_with(n)
+    state = store.load_state(n)
+    assert state["state"] == "failed"
+    assert state["step"] == "cancelled"
+    assert state["failures"] == 2
+
+
+@pytest.mark.asyncio
+async def test_expired_running_cleanup_failure_keeps_stale_state(tmp_path) -> None:
+    store, n = _store(tmp_path)
+    store.claim_attempt(n, manual=True)
+    store._write_json(store._path("state", n), {**store.load_state(n), "updated": 0})
+    factory = FakeFactory()
+    factory.cleanup_stale = AsyncMock(return_value=False)
+    supervisor = LocalAutologinSupervisor(store, factory)
+
+    assert await supervisor.reconcile_startup() is False
+
+    assert store.load_state(n)["state"] == "running"
+    assert [item["n"] for item in store.stale_active_attempts()] == [n]

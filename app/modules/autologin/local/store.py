@@ -275,6 +275,17 @@ class LocalAutologinStore:
             return None
         return {"n": n, "attempt_id": attempt_id}
 
+    def stale_active_attempts(self, now: float | None = None) -> list[dict[str, Any]]:
+        timestamp = time.time() if now is None else now
+        stale: list[dict[str, Any]] = []
+        for account in self.list_accounts():
+            n = int(account["n"])
+            state = self.load_state(n)
+            attempt_id = state.get("attempt_id")
+            if state.get("state") in _ACTIVE_STATES and attempt_id and not self.is_active(n, timestamp):
+                stale.append({"n": n, "attempt_id": str(attempt_id)})
+        return stale
+
     def claim_attempt(self, n: int, *, manual: bool = False, now: float | None = None) -> dict[str, Any]:
         timestamp = time.time() if now is None else now
         with self._locked():
@@ -363,12 +374,21 @@ class LocalAutologinStore:
         error: str | None = None,
         halt: bool | None = None,
         now: float | None = None,
+        stale: bool = False,
     ) -> bool:
         if status not in {"done", "failed", "parked"}:
             raise ValueError("Invalid terminal autologin state")
         timestamp = time.time() if now is None else now
         with self._locked():
-            if self.current_attempt(timestamp) != {"n": n, "attempt_id": attempt_id}:
+            if stale:
+                current = self.load_state(n)
+                if (
+                    current.get("attempt_id") != attempt_id
+                    or current.get("state") not in _ACTIVE_STATES
+                    or self.is_active(n, timestamp)
+                ):
+                    return False
+            elif self.current_attempt(timestamp) != {"n": n, "attempt_id": attempt_id}:
                 return False
             current = self.load_state(n)
             fields: dict[str, Any] = {
