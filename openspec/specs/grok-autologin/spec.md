@@ -66,6 +66,7 @@ The driver SHALL use the captured verification URL, dismiss cookies, choose emai
 
 - **WHEN** neither the native form nor any recognized text control can submit the device form
 - **THEN** the attempt fails with the fixed safe error and never falls back to raw Return
+- **AND** the diagnostic log contains only button labels, input types and filled flags, without values, URL or credentials
 
 #### Scenario: The operator sees the verification facts
 

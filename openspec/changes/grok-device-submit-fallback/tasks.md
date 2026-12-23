@@ -2,6 +2,7 @@
 
 - [x] 1.1 Prove `next` completes a signed-in device flow without native submit or raw Return.
 - [x] 1.2 Extend device-code text controls only; preserve failure when no safe control exists.
+- [x] 1.3 Log only safe form shape on submit failure: button labels, input types and filled flags without values, URL or credentials.
 
 ## 2. Verification and delivery
 

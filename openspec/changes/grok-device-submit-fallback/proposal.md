@@ -8,6 +8,7 @@ Two live automatic attempts reached the xAI device-code form and failed as `subm
 
 - Extend only the device-code text-submit fallbacks with `next`, `submit`, and their confirmation variants.
 - Preserve the native form submit attempt and the prohibition on raw Return.
+- Record safe form diagnostics on failure: button labels, input types and filled flags only, never values, URL or credentials.
 - Add a regression that completes a signed-in device flow through `next` and another proving unavailable controls still fail without Return.
 
 ## Capabilities

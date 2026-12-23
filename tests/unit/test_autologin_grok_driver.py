@@ -334,7 +334,7 @@ async def test_device_form_uses_next_without_native_submit_or_return(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_unavailable_submit_does_not_fall_back_to_return(tmp_path) -> None:
+async def test_unavailable_submit_does_not_fall_back_to_return(tmp_path, caplog) -> None:
     class NoSubmitBrowser(FakeBrowser):
         async def submit(self) -> bool:
             return False
@@ -346,11 +346,16 @@ async def test_unavailable_submit_does_not_fall_back_to_return(tmp_path) -> None
     store, n, attempt_id = _store(tmp_path)
     browser = NoSubmitBrowser([BLANK, DEVICE_PAGE])
 
-    with pytest.raises(AttemptFailed) as exc_info:
-        await _driver(store, n, attempt_id, browser).run()
+    with caplog.at_level("WARNING"):
+        with pytest.raises(AttemptFailed) as exc_info:
+            await _driver(store, n, attempt_id, browser).run()
 
     assert exc_info.value.code == "submit_unavailable"
     assert "Return" not in browser.keys
+    assert "buttons=" in caplog.text
+    assert "inputs=" in caplog.text
+    assert USER_CODE not in caplog.text
+    assert PASSWORD not in caplog.text
 
 
 @pytest.mark.asyncio

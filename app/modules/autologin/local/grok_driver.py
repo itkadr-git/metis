@@ -22,6 +22,7 @@ the already-permitted verification URL and user code.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -31,6 +32,8 @@ from app.modules.autologin.local.driver import AttemptFailed, AttemptParked, Bro
 from app.modules.autologin.local.screens import PageSnapshot
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 from app.modules.autologin.local.totp import seconds_left, totp
+
+logger = logging.getLogger(__name__)
 
 _RUN_BUDGET_SECONDS = 15 * 60
 _OWNER_WAIT_SECONDS = 20 * 60
@@ -53,6 +56,15 @@ _SUBMIT_TEXTS: dict[str, tuple[str, ...]] = {
     "totp": ("verify", "continue", "подтвердить", "продолжить"),
     "user_code": ("continue", "next", "submit", "продолжить", "подтвердить"),
 }
+
+
+def _log_submit_unavailable(secret: str, page: PageSnapshot) -> None:
+    logger.warning(
+        "Grok submit controls unavailable secret=%s buttons=%s inputs=%s",
+        secret,
+        page.buttons[:10],
+        [(item.type, item.filled) for item in page.inputs[:10]],
+    )
 
 
 def _has_focus_target(page: PageSnapshot, kinds: Sequence[str]) -> bool:
@@ -205,6 +217,7 @@ class GrokSignInDriver:
         if not submitted:
             submitted = await self._browser.click_texts(list(_SUBMIT_TEXTS["totp"]))
         if not submitted:
+            _log_submit_unavailable("totp", page)
             raise AttemptFailed("submit_unavailable", grok_screens.FAIL_MSG["submit_unavailable"])
         flow.mark("totp", now)
         return True
@@ -272,6 +285,7 @@ class GrokSignInDriver:
             if not submitted:
                 submitted = await self._browser.click_texts(list(_SUBMIT_TEXTS.get(secret, ())))
             if not submitted:
+                _log_submit_unavailable(secret, page)
                 raise AttemptFailed("submit_unavailable", grok_screens.FAIL_MSG["submit_unavailable"])
         await self._sleep(2)
 
