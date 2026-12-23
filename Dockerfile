@@ -81,6 +81,8 @@ COPY --chown=app:app config config
 COPY --chown=app:app scripts scripts
 COPY --chown=app:app --from=frontend-build /app/app/static app/static
 
+RUN chmod -R a+rX /app/app /app/config /app/scripts
+
 # The runtime image copies source files instead of installing the project, so
 # recreate the console-script entry point that pyproject would normally install.
 RUN chmod +x /app/scripts/docker-entrypoint.sh \
