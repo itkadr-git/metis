@@ -1,0 +1,9 @@
+## 1. Regression and implementation
+
+- [x] 1.1 Prove `next` completes a signed-in device flow without native submit or raw Return.
+- [x] 1.2 Extend device-code text controls only; preserve failure when no safe control exists.
+
+## 2. Verification and delivery
+
+- [x] 2.1 Run focused Grok/autologin tests, lint, type and strict OpenSpec validation.
+- [ ] 2.2 Publish the revision, deploy it and run live record 38 through OAuth and catalog synchronization without exceeding the failure budget.

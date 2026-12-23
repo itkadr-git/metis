@@ -1,0 +1,40 @@
+## MODIFIED Requirements
+
+### Requirement: The xAI driver automates the sign-in screens
+
+The driver SHALL use the captured verification URL, dismiss cookies, choose email sign-in, complete split or combined credentials, enter the device code and consent, and stop at success. Recognition SHALL use stable form facts and confirmed transitions. Device submission SHALL try native and text controls for `continue`, `next`, `submit`, and confirmation variants; raw Return is forbidden without a safe control.
+
+#### Scenario: An already-signed-in profile skips the login form
+
+- **GIVEN** a browser profile with an xAI session
+- **WHEN** the driver reaches the verification URL
+- **THEN** the user code is entered and the consent confirmed without any credential typing
+
+#### Scenario: Device form submits through next
+
+- **GIVEN** a device form without a native submit control and with a visible `next` control
+- **WHEN** the stored user code has been typed
+- **THEN** the driver clicks `next` and continues to consent without a raw Return
+
+#### Scenario: No safe submit control
+
+- **WHEN** neither the native form nor any recognized text control can submit the device form
+- **THEN** the attempt fails with the fixed safe error and never falls back to raw Return
+
+#### Scenario: The operator sees the verification facts
+
+- **GIVEN** a started attempt
+- **WHEN** the attempt state is read during the sign-in
+- **THEN** it carries the xAI verification URL and the user code
+
+#### Scenario: The observed email-method screen does not stall
+
+- **GIVEN** the confirmed xAI screen with `Login with email` and other sign-in methods, with or without the cookie banner
+- **WHEN** the driver processes the screen
+- **THEN** it dismisses the banner when present and chooses email sign-in instead of degrading the known screen to owner help
+
+#### Scenario: A lost link fails fast
+
+- **GIVEN** an attempt whose state lost the verification URL
+- **WHEN** the driver starts
+- **THEN** the attempt fails with a fixed safe message and navigates nowhere

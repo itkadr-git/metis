@@ -313,6 +313,27 @@ async def test_navigation_away_after_focus_blocks_typing(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_device_form_uses_next_without_native_submit_or_return(tmp_path) -> None:
+    class NextBrowser(FakeBrowser):
+        async def submit(self) -> bool:
+            return False
+
+        async def click_texts(self, texts: list[str]) -> bool:
+            self.clicked.append(list(texts))
+            return "next" in texts or "authorize" in texts
+
+    store, n, attempt_id = _store(tmp_path)
+    browser = NextBrowser([BLANK, DEVICE_PAGE, CONSENT_PAGE, DONE_PAGE])
+
+    await _driver(store, n, attempt_id, browser).run()
+
+    assert browser.typed == [USER_CODE]
+    assert ["continue", "next", "submit", "продолжить", "подтвердить"] in browser.clicked
+    assert any("authorize" in texts for texts in browser.clicked)
+    assert "Return" not in browser.keys
+
+
+@pytest.mark.asyncio
 async def test_unavailable_submit_does_not_fall_back_to_return(tmp_path) -> None:
     class NoSubmitBrowser(FakeBrowser):
         async def submit(self) -> bool:

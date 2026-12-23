@@ -51,7 +51,7 @@ _SUBMIT_TEXTS: dict[str, tuple[str, ...]] = {
     "email": ("log in", "sign in", "continue", "next", "войти", "продолжить", "далее"),
     "password": ("log in", "sign in", "continue", "войти", "продолжить"),
     "totp": ("verify", "continue", "подтвердить", "продолжить"),
-    "user_code": ("continue", "продолжить"),
+    "user_code": ("continue", "next", "submit", "продолжить", "подтвердить"),
 }
 
 

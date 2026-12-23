@@ -1,0 +1,21 @@
+# Grok device submit fallback
+
+## Why
+
+Two live automatic attempts reached the xAI device-code form and failed as `submit_unavailable`. The focused form has no native submit control, and the only text fallback is `continue`, while the current flow can expose `next` or `submit`. A blind Return is explicitly forbidden because it can submit the wrong stage.
+
+## What Changes
+
+- Extend only the device-code text-submit fallbacks with `next`, `submit`, and their confirmation variants.
+- Preserve the native form submit attempt and the prohibition on raw Return.
+- Add a regression that completes a signed-in device flow through `next` and another proving unavailable controls still fail without Return.
+
+## Capabilities
+
+### Modified Capabilities
+
+- `grok-autologin`: safe device-code submit controls for the current xAI form.
+
+## Impact
+
+One driver fallback table, focused unit tests and OpenSpec. No API, credential or lifecycle changes.

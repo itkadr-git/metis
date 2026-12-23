@@ -47,12 +47,7 @@ transfer.
 
 ### Requirement: The xAI driver automates the sign-in screens
 
-The driver SHALL navigate to the attempt's verification URL captured from the
-device flow (the stable onboarding link), dismiss the observed cookie banner,
-choose the observed `Login with email` method, sign in over the identifier and
-password forms (split or combined), enter the device user code, press the
-authorize consent, and stop at the success confirmation. Recognition SHALL
-use stable form facts and SHALL cover the confirmed xAI transitions.
+The driver SHALL use the captured verification URL, dismiss cookies, choose email sign-in, complete split or combined credentials, enter the device code and consent, and stop at success. Recognition SHALL use stable form facts and confirmed transitions. Device submission SHALL try native and text controls for `continue`, `next`, `submit`, and confirmation variants; raw Return is forbidden without a safe control.
 
 #### Scenario: An already-signed-in profile skips the login form
 
@@ -60,6 +55,17 @@ use stable form facts and SHALL cover the confirmed xAI transitions.
 - **WHEN** the driver reaches the verification URL
 - **THEN** the user code is entered and the consent confirmed without any
   credential typing
+
+#### Scenario: Device form submits through next
+
+- **GIVEN** a device form without a native submit control and with a visible `next` control
+- **WHEN** the stored user code has been typed
+- **THEN** the driver clicks `next` and continues to consent without a raw Return
+
+#### Scenario: No safe submit control
+
+- **WHEN** neither the native form nor any recognized text control can submit the device form
+- **THEN** the attempt fails with the fixed safe error and never falls back to raw Return
 
 #### Scenario: The operator sees the verification facts
 
