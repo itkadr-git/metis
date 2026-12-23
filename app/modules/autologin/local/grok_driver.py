@@ -285,6 +285,7 @@ class GrokSignInDriver:
             if not submitted:
                 submitted = await self._browser.click_texts(list(_SUBMIT_TEXTS.get(secret, ())))
             if not submitted:
+                page = await self._browser.snapshot()
                 _log_submit_unavailable(secret, page)
                 raise AttemptFailed("submit_unavailable", grok_screens.FAIL_MSG["submit_unavailable"])
         await self._sleep(2)

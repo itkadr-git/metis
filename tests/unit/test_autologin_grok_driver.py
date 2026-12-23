@@ -344,7 +344,7 @@ async def test_unavailable_submit_does_not_fall_back_to_return(tmp_path, caplog)
             return False
 
     store, n, attempt_id = _store(tmp_path)
-    browser = NoSubmitBrowser([BLANK, DEVICE_PAGE])
+    browser = NoSubmitBrowser([BLANK, DEVICE_PAGE, DEVICE_PAGE])
 
     with caplog.at_level("WARNING"):
         with pytest.raises(AttemptFailed) as exc_info:
