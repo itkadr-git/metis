@@ -1,5 +1,7 @@
 FROM chatgpt-login:1
+USER root
 COPY rb_cdp.py /opt/rb_cdp.py
 COPY entrypoint-cdp.sh /opt/entrypoint-cdp.sh
 RUN chmod 755 /opt/entrypoint-cdp.sh && chmod 644 /opt/rb_cdp.py
+USER chrome
 ENTRYPOINT ["/opt/entrypoint-cdp.sh"]
