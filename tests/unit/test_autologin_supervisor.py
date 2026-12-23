@@ -602,3 +602,48 @@ async def test_relogin_loop_single_owner_and_shutdown_cancels(tmp_path) -> None:
         assert scheduler.ticks == ticks_before_close
     finally:
         await supervisor.close()
+
+
+@pytest.mark.asyncio
+async def test_startup_recovers_only_stale_owned_attempt(tmp_path) -> None:
+    store, n = _store(tmp_path)
+    store.claim_attempt(n, manual=True)
+    store.save_state(n, failures=2)
+    factory = FakeFactory()
+    factory.cleanup_stale = AsyncMock(return_value=True)
+    supervisor = LocalAutologinSupervisor(store, factory)
+
+    assert await supervisor.reconcile_startup() is True
+
+    factory.cleanup_stale.assert_awaited_once_with(n)
+    state = store.load_state(n)
+    assert state["state"] == "failed"
+    assert state["step"] == "cancelled"
+    assert state["failures"] == 2
+
+
+@pytest.mark.asyncio
+async def test_startup_cleanup_failure_preserves_active_gate(tmp_path) -> None:
+    store, n = _store(tmp_path)
+    store.claim_attempt(n, manual=True)
+    factory = FakeFactory()
+    factory.cleanup_stale = AsyncMock(return_value=False)
+    supervisor = LocalAutologinSupervisor(store, factory)
+
+    assert await supervisor.reconcile_startup() is False
+
+    assert store.current_attempt() is not None
+    assert store.load_state(n)["state"] == "running"
+    factory.cleanup_stale.assert_awaited_once_with(n)
+
+
+@pytest.mark.asyncio
+async def test_startup_without_active_attempt_does_not_touch_browsers(tmp_path) -> None:
+    store, _ = _store(tmp_path)
+    factory = FakeFactory()
+    factory.cleanup_stale = AsyncMock(return_value=True)
+    supervisor = LocalAutologinSupervisor(store, factory)
+
+    assert await supervisor.reconcile_startup() is True
+
+    factory.cleanup_stale.assert_not_awaited()

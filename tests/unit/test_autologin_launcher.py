@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
+from app.modules.autologin.local import launcher
 from app.modules.autologin.local.browser import BrowserAgentClient
 from app.modules.autologin.local.launcher import ChromiumBrowserFactory
 from app.modules.autologin.local.store import LocalAutologinStore
@@ -260,6 +261,41 @@ async def test_stop_timeout_reaps_owned_processes(
     await browser.close()
     assert docker.commands.count("rm") == 1
     assert docker.processes["rm"].killed and docker.processes["wait"].killed
+
+
+@pytest.mark.asyncio
+async def test_cleanup_stale_removes_only_owned_record_containers(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    async def command(docker, *args, token=None, captcha_key=None):
+        calls.append(args)
+        if args[:2] == ("container", "ls"):
+            return 0, (_CID + "\n").encode()
+        return 0, b""
+
+    monkeypatch.setattr(launcher, "_docker_command", command)
+    factory = ChromiumBrowserFactory(_IMAGE, network=_NETWORK)
+
+    assert await factory.cleanup_stale(38) is True
+    assert calls[0][:2] == ("container", "ls")
+    assert "label=io.metis.autologin.owner" in calls[0]
+    assert "name=metis-login-38-" in calls[0]
+    assert calls[1] == ("container", "rm", "--force", "--volumes", _CID)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_stale_fails_without_removing_on_docker_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    async def command(docker, *args, token=None, captcha_key=None):
+        calls.append(args)
+        return 1, b""
+
+    monkeypatch.setattr(launcher, "_docker_command", command)
+    factory = ChromiumBrowserFactory(_IMAGE, network=_NETWORK)
+
+    assert await factory.cleanup_stale(38) is False
+    assert len(calls) == 1
 
 
 def test_mutable_image_ref_rejected() -> None:

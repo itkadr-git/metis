@@ -116,6 +116,34 @@ class ChromiumBrowserFactory:
                 raise BrowserControlError("Chromium startup timed out") from None
             raise
 
+    async def cleanup_stale(self, n: int) -> bool:
+        if type(n) is not int or n < 1:
+            raise ValueError("Invalid Chromium record")
+        code, stdout = await _docker_command(
+            self._docker,
+            "container",
+            "ls",
+            "--all",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            f"label={_OWNER_LABEL}",
+            "--filter",
+            f"name=metis-login-{n}-",
+        )
+        if code != 0:
+            return False
+        containers = stdout.splitlines()
+        if len(containers) > 8 or any(not _CONTAINER_ID.fullmatch(item) for item in containers):
+            return False
+        for container_id in containers:
+            code, _ = await _docker_command(
+                self._docker, "container", "rm", "--force", "--volumes", container_id.decode("ascii")
+            )
+            if code != 0:
+                return False
+        return True
+
     def _create_args(
         self,
         name: str,

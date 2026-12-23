@@ -1026,6 +1026,7 @@ async def lifespan(app: FastAPI):
         )
     if settings.autologin_backend == "internal":
         autologin_supervisor = get_local_autologin_supervisor()
+        await autologin_supervisor.reconcile_startup()
         autologin_supervisor.start_autopilot()
         # One owned loop for the auto-relogin scheduler tick plus the bounded
         # queue drain; shutdown cancels and awaits it (with the SMS loop and

@@ -132,6 +132,21 @@ class LocalAutologinSupervisor:
         self._lock = asyncio.Lock()
         self._accepting = True
 
+    async def reconcile_startup(self) -> bool:
+        if self._attempts or self._browser_factory is None:
+            return True
+        current = self.store.current_attempt()
+        if current is None:
+            return True
+        n = int(current["n"])
+        cleanup = getattr(self._browser_factory, "cleanup_stale", None)
+        if cleanup is not None and not await cleanup(n):
+            logger.warning("Stale autologin browser cleanup failed for record %d", n)
+            return False
+        if self.store.finish_attempt(n, str(current["attempt_id"]), status="failed", step="cancelled"):
+            logger.info("Recovered stale autologin attempt for record %d", n)
+        return True
+
     async def start(self, n: int) -> dict[str, Any]:
         if not self._accepting or self._browser_factory is None:
             raise LocalAutologinConflictError("Internal browser worker is not available")
