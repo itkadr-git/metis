@@ -86,6 +86,23 @@ def test_fresh_browser_starts_at_chatgpt_login(url: str) -> None:
     assert flow.decide(PageSnapshot(url=url), 0) == {"do": "goto", "url": s.CHATGPT_LOGIN_URL}
 
 
+def test_google_identifier_recovers_to_native_login_once() -> None:
+    page = PageSnapshot(
+        url="https://accounts.google.com/v3/signin/identifier?flowName=example",
+        text="Sign in to continue",
+        inputs=(InputSnapshot(type="email", ph="Email or phone"),),
+    )
+    flow = Flow()
+
+    assert s.classify(page) == "google_identifier"
+    assert flow.decide(page, 0) == {"do": "goto", "url": s.LOGIN_URL}
+    assert flow.decide(EMAIL, 4)["secret"] == "email"
+    assert flow.decide(SERVER_ERROR, 6)["do"] == "goto"
+    assert flow.decide(page, 10) == {"do": "help", "why": "federated_sign_in"}
+    assert flow.decide(PHONE, 12) == {"do": "need", "what": "phone"}
+    assert s.classify(replace(page, url=f"{AUTH}/v3/signin/identifier")) == "phone"
+
+
 def test_known_initial_sign_in_page_does_not_add_navigation() -> None:
     flow = Flow()
 

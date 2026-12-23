@@ -114,6 +114,7 @@ type Screen = (
         "device_switch_off",
         "device_consent",
         "email_code",
+        "google_identifier",
         "code_unknown",
         "unknown",
     ]
@@ -318,6 +319,8 @@ def classify(p: PageSnapshot) -> Screen:
 
     inputs = [i for i in p.inputs if not i.disabled and i.type.lower() not in ("file", "hidden")]
     host, path = _host_path(p.url)
+    if host == "accounts.google.com" and path == "/v3/signin/identifier":
+        return "google_identifier"
     if _is_cloudflare(p, host, path):
         return "cloudflare"
     frames = " ".join(frame.src.lower() for frame in p.frames)
@@ -485,6 +488,7 @@ HELP_RU = {
         "введите номер в окне."
     ),
     "email_code": "OpenAI просит код из письма. Введите его в окне (код придёт на почту аккаунта).",
+    "federated_sign_in": "OpenAI снова перенаправил вход в Google. Завершите вход через Google в окне.",
     "sms_channel_not_set": (
         "Не удалось выбрать отправку кода по SMS (OpenAI предлагает WhatsApp). Выберите «Text Message» в окне "
         "и нажмите Continue."
@@ -537,6 +541,7 @@ class Flow:
         self.last_fill: AuthScreen | None = None
         self.loading_since: float | None = None
         self.login_redirects = 0
+        self.google_recovery_used = False
         self.cookie_clicks = 0
         self.last_cookie = float("-inf")
         self.rejections = 0
@@ -551,10 +556,12 @@ class Flow:
         self.captcha_clicks = 0
 
     def _restart(self) -> None:
-        """Back to the state of a fresh sign-in (same window, same device code); only the restart counter survives."""
+        """Reset sign-in state without replenishing the attempt's recovery limits."""
         n = self.server_errors
+        google_recovery_used = self.google_recovery_used
         self.__init__(self.device_url, self.start_url)
         self.server_errors = n
+        self.google_recovery_used = google_recovery_used
 
     # called by the driver after it has typed / provided a value
     def mark(self, kind: Literal["phone", "sms"], now: float) -> None:
@@ -570,6 +577,15 @@ class Flow:
         errs = detect_errors(p)
         if self.gotos == 0 and p.url in {"about:blank", "chrome://newtab/", "https://start.duckduckgo.com/"}:
             return self._goto(self.start_url, now)
+        if kind == "google_identifier":
+            if self.google_recovery_used:
+                return {"do": "help", "why": "federated_sign_in"}
+            self.google_recovery_used = True
+            self.sub = None
+            self.last_fill = None
+            self.unknown_since = None
+            self.phase = "login"
+            return self._goto(LOGIN_URL, now)
         for k in ("too_many", "account_blocked"):
             if k in errs and kind != "logged_in":
                 return fail(k, FAIL_MSG[k])
