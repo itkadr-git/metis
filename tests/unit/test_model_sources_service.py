@@ -279,7 +279,7 @@ async def test_create_grok_subscription_rejects_source_api_key() -> None:
 async def test_create_grok_subscription_rejects_responses_disabled() -> None:
     service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
 
-    with pytest.raises(ModelSourceValidationError, match="Responses streaming only"):
+    with pytest.raises(ModelSourceValidationError, match="Responses only"):
         await service.create_source(_grok_create_request(supports_responses=False))
 
 
