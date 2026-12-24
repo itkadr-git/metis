@@ -269,6 +269,11 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     return result;
   }, [categorized]);
   const active = categorized.find(({ category }) => category === "running")?.account ?? null;
+  const healthCounts = useMemo(() => ({
+    reauth: accounts.filter((account) => account.state === "reauth_required").length,
+    emailHalt: accounts.filter((account) => account.auto.halt && account.auto.step === "email_code").length,
+    halted: accounts.filter((account) => account.auto.halt).length,
+  }), [accounts]);
   const nextQueued = queued[0] ?? null;
   const visibleAccounts = filter === "all"
     ? accounts
@@ -317,6 +322,9 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
             );
           })}
         </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          {t("autologin.summary.health", healthCounts)}
+        </p>
       </section>
 
       <div className="grid gap-5 xl:grid-cols-2">

@@ -389,4 +389,30 @@ describe("AutologinPage", () => {
     await user.click(screen.getByRole("button", { name: "Retry sign-in" }));
     await waitFor(() => expect(retried).toBe(true));
   });
+
+  it("shows pool reauth and halted email-code counts separately", async () => {
+    server.use(http.get("/api/autologin", () => HttpResponse.json({
+      accounts: [
+        {
+          n: 1,
+          label: "reauth@example.com",
+          email: "reauth@example.com",
+          state: "reauth_required",
+          auto: { state: "parked", step: "email_code", failures: 0, halt: true, window: false, error: null },
+        },
+        {
+          n: 2,
+          label: "failed@example.com",
+          email: "failed@example.com",
+          state: "active",
+          auto: { state: "failed", step: "browser", failures: 1, halt: true, window: false, error: "BrowserControlError" },
+        },
+      ],
+    })));
+
+    renderPage();
+
+    expect(await screen.findByText("Pool: reauth 1 · email-code halted 1 · total halted 2")).toBeInTheDocument();
+  });
+
 });

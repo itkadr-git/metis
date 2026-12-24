@@ -1535,6 +1535,7 @@
   "autologin.summary.active": "Сейчас выполняется: acc{{n}} · {{name}}",
   "autologin.summary.idle": "Сейчас ничего не выполняется.",
   "autologin.summary.nextInQueue": "Первый в очереди: acc{{n}} · позиция {{pos}} из {{total}}",
+  "autologin.summary.health": "Пул: повторный вход {{reauth}} · остановлено на email-коде {{emailHalt}} · всего остановлено {{halted}}",
   "autologin.filter.label": "Показать",
   "autologin.filter.running": "Выполняется",
   "autologin.filter.queued": "В очереди",

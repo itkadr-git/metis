@@ -2205,6 +2205,7 @@
   "autologin.summary.active": "Now signing in: acc{{n}} · {{name}}",
   "autologin.summary.idle": "Nothing is signing in right now.",
   "autologin.summary.nextInQueue": "First in queue: acc{{n}} · position {{pos}} of {{total}}",
+  "autologin.summary.health": "Pool: reauth {{reauth}} · email-code halted {{emailHalt}} · total halted {{halted}}",
   "autologin.filter.label": "Show",
   "autologin.filter.running": "Running",
   "autologin.filter.queued": "Queued",
