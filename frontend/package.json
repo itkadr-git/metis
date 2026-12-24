@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "bun node_modules/@typescript/native/bin/tsc -b && vite build",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "NODE_ENV=development vitest run --coverage",
     "lint": "eslint .",
     "doctor": "react-doctor . --diff false --no-score --blocking none",
     "doctor:score": "react-doctor . --diff false --blocking none --score",

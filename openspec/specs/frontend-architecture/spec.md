@@ -3837,6 +3837,16 @@ The dashboard request-log API and UI MUST preserve and render the upstream-provi
 - **WHEN** the dashboard renders the row and its details
 - **THEN** the dashboard does not derive a reasoning count from output text, reasoning summaries, or total output tokens
 
+### Requirement: Frontend coverage selects its JSX runtime
+
+The checked-in `bun run test:coverage` command and the `make frontend-test` target SHALL select the development JSX runtime required by Vite coverage instrumentation. They MUST NOT depend on the caller setting `NODE_ENV` manually. Component tests MUST execute with their normal assertions and the configured coverage thresholds.
+
+#### Scenario: Coverage runs without a caller environment override
+
+- **WHEN** a developer invokes `make frontend-test` or `bun run test:coverage` without setting `NODE_ENV`
+- **THEN** component JSX executes without `jsxDEV is not a function`
+- **AND** the suite reaches its normal test and coverage-threshold result
+
 ### Requirement: Reports expose reasoning-token totals
 
 `GET /api/reports` MUST expose the sum of reported reasoning counts as `totalReasoningTokens` in its summary and nullable `reasoningTokens` in each daily row, using the same date, account, model, and user-agent filters as the existing token totals. The summary MUST expose `reasoningUsageKnownRequests`, counting rows whose upstream reasoning count is known, including known zeroes. The reports UI MUST label the aggregate as reported reasoning, show its known-request coverage, render it in the daily breakdown, and export it in the daily CSV. A daily row with requests but no reported reasoning counts MUST preserve `reasoningTokens=null`; known zero MUST remain zero. Existing total-token comparisons MUST remain input tokens plus inclusive output tokens, with a stored reasoning count serving as the output fallback when an older row has no output total.

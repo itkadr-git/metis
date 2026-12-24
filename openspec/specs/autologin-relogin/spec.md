@@ -257,7 +257,7 @@ Startup reconciliation SHALL also find active-looking states whose heartbeat is 
 
 The internal autologin coverage SHALL count records requiring an operator action separately from records in an error state using the console's precedence: active browser work is excluded, phone/SMS/help/owner-wait/parked records require action, and failed/rate-limited/halted/error-carrying records are errors unless already classified as active or requiring action. Done, idle, queued and otherwise healthy records MUST NOT inflate the total. The classification SHALL include supported non-OpenAI records while automatic Codex scheduling remains restricted to OpenAI records.
 
-The dashboard pool summary SHALL expose total autologin attention as the sum of those needs-action and error counts and SHALL expose both components. Existing pool `reauth_required`, scheduler-ready, pending, stopped and missing-credential counters SHALL retain their distinct meanings. The dashboard SHALL display all three autologin values in English and Russian.
+The dashboard pool summary SHALL expose total autologin attention as the sum of those needs-action and error counts and SHALL expose both components. Existing pool `reauth_required`, scheduler-ready, pending, stopped and missing-credential counters SHALL retain their distinct meanings. The dashboard SHALL display all three autologin values in every shipped locale.
 
 #### Scenario: Dashboard and console reconcile
 
