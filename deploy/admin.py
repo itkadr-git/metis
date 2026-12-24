@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Local administration for codex-lb. Secret values are never printed."""
+
 import base64
 import datetime as dt
 import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
 import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
 from http.cookiejar import CookieJar
+from pathlib import Path
 
 BASE = os.environ.get("CODEX_LB_URL", "http://127.0.0.1:2455")
 ROOT = Path(__file__).resolve().parent
@@ -22,10 +23,22 @@ MIGRATIONS = ROOT / "migrations.json"
 
 def public_account(account):
     fields = (
-        "accountId", "alias", "planType", "status", "usage", "resetAtPrimary",
-        "resetAtSecondary", "resetAtMonthly", "windowMinutesPrimary",
-        "windowMinutesSecondary", "windowMinutesMonthly", "lastRefreshAt",
-        "requestUsage", "additionalQuotas", "deactivationReason", "auth",
+        "accountId",
+        "alias",
+        "planType",
+        "status",
+        "usage",
+        "resetAtPrimary",
+        "resetAtSecondary",
+        "resetAtMonthly",
+        "windowMinutesPrimary",
+        "windowMinutesSecondary",
+        "windowMinutesMonthly",
+        "lastRefreshAt",
+        "requestUsage",
+        "additionalQuotas",
+        "deactivationReason",
+        "auth",
         "availableResetCredits",
     )
     return {key: account.get(key) for key in fields if key in account}
@@ -71,7 +84,7 @@ class Client:
             counter = int(time.time()) // 30
             digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
             offset = digest[-1] & 15
-            code = str((int.from_bytes(digest[offset:offset + 4], "big") & 0x7fffffff) % 1000000).zfill(6)
+            code = str((int.from_bytes(digest[offset : offset + 4], "big") & 0x7FFFFFFF) % 1000000).zfill(6)
             self.request("POST", "/api/dashboard-auth/totp/verify", {"code": code})
         session = self.request("GET", "/api/dashboard-auth/session")
         if not session.get("authenticated") or session.get("role") != "admin":
@@ -94,32 +107,52 @@ class Client:
         }
         boundary = uuid.uuid4().hex
         body = (
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"auth_json\"; filename=\"auth.json\"\r\n"
-            "Content-Type: application/json\r\n\r\n"
-        ).encode() + json.dumps(normalized).encode() + f"\r\n--{boundary}--\r\n".encode()
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="auth_json"; filename="auth.json"\r\n'
+                "Content-Type: application/json\r\n\r\n"
+            ).encode()
+            + json.dumps(normalized).encode()
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
         result = self.request(
-            "POST", "/api/accounts/import", data=body,
+            "POST",
+            "/api/accounts/import",
+            data=body,
             content_type=f"multipart/form-data; boundary={boundary}",
         )
         account_id = result["accountId"]
         self.request("PUT", f"/api/accounts/{account_id}/alias", {"alias": f"pool-acc-{number}"})
         records = json.loads(MIGRATIONS.read_text()) if MIGRATIONS.exists() else []
-        records = [record for record in records if not (
-            record.get("sourceAccount") == number
-            and record.get("sourceBase", "/root/gateway/chatgpt-pool") == str(source_base)
-        )]
-        records.append({
-            "sourceAccount": number,
-            "codexAccountId": account_id,
-            "sourceBase": str(source_base),
-            "importedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
-        })
+        records = [
+            record
+            for record in records
+            if not (
+                record.get("sourceAccount") == number
+                and record.get("sourceBase", "/root/gateway/chatgpt-pool") == str(source_base)
+            )
+        ]
+        records.append(
+            {
+                "sourceAccount": number,
+                "codexAccountId": account_id,
+                "sourceBase": str(source_base),
+                "importedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+            }
+        )
         fd = os.open(MIGRATIONS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as stream:
             json.dump(records, stream, indent=2)
             stream.write("\n")
-        print(json.dumps({"sourceAccount": number, "codexAccountId": account_id,
-                          "planType": result.get("planType"), "status": result.get("status")}))
+        print(
+            json.dumps(
+                {
+                    "sourceAccount": number,
+                    "codexAccountId": account_id,
+                    "planType": result.get("planType"),
+                    "status": result.get("status"),
+                }
+            )
+        )
 
     def export_auth(self, account_id, target):
         result = self.request("POST", f"/api/accounts/{account_id}/export/auth")
@@ -148,12 +181,17 @@ def main(args):
         record = next((item for item in keys if item.get("name") == "Landman"), None)
         if record is None:
             raise RuntimeError("Landman API key record not found")
-        print(json.dumps({
-            "name": record.get("name"),
-            "active": record.get("isActive"),
-            "usage": record.get("usageSummary"),
-            "last_used_at": record.get("lastUsedAt"),
-        }, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "name": record.get("name"),
+                    "active": record.get("isActive"),
+                    "usage": record.get("usageSummary"),
+                    "last_used_at": record.get("lastUsedAt"),
+                },
+                ensure_ascii=False,
+            )
+        )
         return
     client.login()
     if command == "import":

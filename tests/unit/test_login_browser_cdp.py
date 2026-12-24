@@ -25,10 +25,11 @@ def test_cdp_input_uses_the_focused_field_without_logging_value(monkeypatch: pyt
 
     cdp = Mock()
     fallback = Mock()
-    Handler.do_POST = fallback
+    setattr(Handler, "do_POST", fallback)
     fake_rb = SimpleNamespace(H=Handler, cdp=cdp, _original_do_POST=fallback)
     monkeypatch.setitem(sys.modules, "rb", fake_rb)
     spec = importlib.util.spec_from_file_location("rb_cdp_test", "deploy/login-browser/rb_cdp.py")
+    assert spec is not None
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -58,7 +59,7 @@ def _load_captcha_module(monkeypatch: pytest.MonkeyPatch, cdp: Mock, mouse_click
             return code, payload
 
     fallback = Mock()
-    Handler.do_POST = fallback
+    setattr(Handler, "do_POST", fallback)
     fake_rb = SimpleNamespace(
         H=Handler,
         cdp=cdp,
@@ -69,6 +70,7 @@ def _load_captcha_module(monkeypatch: pytest.MonkeyPatch, cdp: Mock, mouse_click
     )
     monkeypatch.setitem(sys.modules, "rb", fake_rb)
     spec = importlib.util.spec_from_file_location("rb_cdp_captcha_test", "deploy/login-browser/rb_cdp.py")
+    assert spec is not None
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)

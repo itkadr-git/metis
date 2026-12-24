@@ -9,7 +9,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-import rb
+import rb  # ty: ignore[import-not-found]
 
 
 def _attributes(node: dict) -> dict[str, str]:

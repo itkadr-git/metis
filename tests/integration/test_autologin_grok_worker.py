@@ -379,13 +379,17 @@ async def test_direct_password_sso_persists_tokens_and_model_source(
     assert row.account_key == SUBJECT
     encryptor = TokenEncryptor()
     assert encryptor.decrypt(row.access_token_encrypted) == CLAIMED_ACCESS_TOKEN
+    assert row.refresh_token_encrypted is not None
+    assert row.id_token_encrypted is not None
     assert encryptor.decrypt(row.refresh_token_encrypted) == REFRESH_TOKEN
     assert encryptor.decrypt(row.id_token_encrypted) == ID_TOKEN
     async with SessionLocal() as session:
         source = (await session.scalars(select(ModelSource).where(ModelSource.kind == "grok_subscription"))).one()
         assert [model.model for model in source.models] == ["grok/grok-worker"]
     assert store.load_state(n)["state"] == "done"
-    assert store.view_onboarding(n)["state"] == "done"
+    onboarding = store.view_onboarding(n)
+    assert onboarding is not None
+    assert onboarding["state"] == "done"
     assert browser.typed == []
     rendered = json.dumps(store.load_state(n)) + caplog.text
     for secret in PLAINTEXT_SECRETS + ("test-key",):

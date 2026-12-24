@@ -4,8 +4,10 @@ import asyncio
 import base64
 import json
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 from cryptography.fernet import Fernet
 from multidict import CIMultiDict
@@ -120,7 +122,9 @@ async def test_password_client_converts_sso_through_official_device_flow() -> No
     async def token_poll(**kwargs):
         return _tokens()
 
-    client = GrokPasswordClient(session, "key", solver=FakeSolver(), device_code=device_code, token_poll=token_poll)
+    client = GrokPasswordClient(
+        cast(aiohttp.ClientSession, session), "key", solver=FakeSolver(), device_code=device_code, token_poll=token_poll
+    )
     result = await client.authorize("seat@example.org", "password")
 
     assert result.access_token == "access"
@@ -136,7 +140,7 @@ async def test_password_client_converts_sso_through_official_device_flow() -> No
 
 async def test_password_client_rejects_credentials_without_fallback_error() -> None:
     session = FakeSession([FakeResponse(status=403, body=json.dumps({"error": "invalid credentials"}))])
-    client = GrokPasswordClient(session, "key", solver=FakeSolver())
+    client = GrokPasswordClient(cast(aiohttp.ClientSession, session), "key", solver=FakeSolver())
     with pytest.raises(GrokPasswordLoginError) as caught:
         await client.authorize("seat@example.org", "password")
     assert caught.value.permanent is True
@@ -156,7 +160,7 @@ async def test_yescaptcha_solver_polls_until_ready() -> None:
     async def sleep(seconds):
         sleeps.append(seconds)
 
-    token = await YesCaptchaSolver(session, "key", sleep=sleep).solve()
+    token = await YesCaptchaSolver(cast(aiohttp.ClientSession, session), "key", sleep=sleep).solve()
 
     assert token == "solved"
     assert len(session.calls) == 3
@@ -176,7 +180,9 @@ async def test_yescaptcha_solver_stops_at_deadline() -> None:
         return None
 
     with pytest.raises(GrokPasswordFallbackError) as caught:
-        await YesCaptchaSolver(session, "secret-key", sleep=no_sleep, clock=lambda: next(moments)).solve()
+        await YesCaptchaSolver(
+            cast(aiohttp.ClientSession, session), "secret-key", sleep=no_sleep, clock=lambda: next(moments)
+        ).solve()
 
     assert caught.value.code == "captcha_timeout"
     assert "secret-key" not in str(caught.value)

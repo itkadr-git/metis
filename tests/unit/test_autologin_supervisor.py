@@ -66,6 +66,7 @@ class FakeFactory:
         self.browser = FakeBrowser()
         self.error = error
         self.started = asyncio.Event()
+        self.cleanup_stale = AsyncMock(return_value=True)
 
     async def start(self, n: int, attempt_id: str, profile_dir, *, allowed_hosts=None):
         self.started.set()
