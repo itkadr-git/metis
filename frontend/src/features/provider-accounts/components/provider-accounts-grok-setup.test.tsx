@@ -69,6 +69,41 @@ describe("Grok model source setup", () => {
     expect(row.getByText("Grant your API key access to the Grok source before using these models.")).toBeInTheDocument();
   });
 
+  it("shows the synchronized plan, quota windows and partial refresh status", async () => {
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({
+      accounts: [{
+        ...createProviderAccount(),
+        sourceSetup: {
+          ...configured,
+          billing: {
+            plan: "SuperGrok Heavy",
+            usagePercent: 12.5,
+            usedPercent: 20,
+            monthlyLimitCents: 150000,
+            usedCents: 30000,
+            periodStart: "2026-01-01",
+            periodEnd: "2026-01-07",
+            billingPeriodStart: "2026-01-01",
+            billingPeriodEnd: "2026-01-31",
+            prepaidBalance: null,
+            onDemandCap: null,
+            onDemandUsed: null,
+            partial: true,
+            failedWindows: ["weekly"],
+            observedAt: "2026-03-01T10:00:00Z",
+          },
+        },
+      }],
+    })));
+
+    renderSection();
+    const billing = within(await screen.findByTestId("grok-billing-observation"));
+    expect(billing.getByText("Plan: SuperGrok Heavy")).toBeInTheDocument();
+    expect(billing.getByText("Weekly: 12.5%")).toBeInTheDocument();
+    expect(billing.getByText("Monthly: 20%")).toBeInTheDocument();
+    expect(billing.getByText("Partial refresh: weekly")).toBeInTheDocument();
+  });
+
   it("reviews a saved account, preserves the key policy, and rereads assignments on reopen", async () => {
     const user = userEvent.setup();
     const account = createProviderAccount({ sourceSetup: configured });

@@ -20,6 +20,24 @@ export const PROVIDER_ACCOUNT_PROVIDERS = [
   { value: "github_copilot", labelKey: "providerAccounts.providers.githubCopilot" },
 ] as const;
 
+export const GrokBillingObservationSchema = z.object({
+  plan: z.string().nullable(),
+  usagePercent: z.number().nullable(),
+  usedPercent: z.number().nullable(),
+  monthlyLimitCents: z.number().nullable(),
+  usedCents: z.number().nullable(),
+  periodStart: z.string().nullable(),
+  periodEnd: z.string().nullable(),
+  billingPeriodStart: z.string().nullable(),
+  billingPeriodEnd: z.string().nullable(),
+  prepaidBalance: z.number().nullable(),
+  onDemandCap: z.number().nullable(),
+  onDemandUsed: z.number().nullable(),
+  partial: z.boolean(),
+  failedWindows: z.array(z.string()),
+  observedAt: z.iso.datetime({ offset: true }),
+});
+
 export const GrokSourceSetupSchema = z.object({
   status: z.enum([
     "not_synced",
@@ -36,6 +54,7 @@ export const GrokSourceSetupSchema = z.object({
   sourceId: z.string().nullable(),
   models: z.array(z.string()),
   lastSuccessAt: z.iso.datetime({ offset: true }).nullable(),
+  billing: GrokBillingObservationSchema.nullish(),
 });
 export type GrokSourceSetup = z.infer<typeof GrokSourceSetupSchema>;
 

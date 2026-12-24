@@ -5,23 +5,36 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import timedelta
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clients import grok
+from app.core.clients.grok_billing import (
+    GrokBillingSnapshot,
+    get_grok_billing_snapshot,
+    merge_grok_billing_snapshots,
+)
 from app.core.crypto import TokenEncryptor
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, UpstreamModel
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
 from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_upstream_route
 from app.core.utils.time import utcnow
-from app.db.models import ModelSource, ProviderAccount, ProviderAccountModelSync, ProviderModelSourceBinding
+from app.db.models import (
+    ModelSource,
+    ProviderAccount,
+    ProviderAccountBillingSnapshot,
+    ProviderAccountModelSync,
+    ProviderModelSourceBinding,
+)
 from app.db.session import get_background_session
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import ProviderAccountRepository, confirmed_provider_models
 from app.modules.account_providers.schemas import (
+    GrokBillingObservation,
     GrokCatalogApplyRequest,
     GrokCatalogPreview,
     GrokSetupStatus,
@@ -75,6 +88,20 @@ def _managed_source(
     if (binding is None and source.id != GROK_MANAGED_SOURCE_ID) or not compatible_grok_source(source):
         return source, "review_required"
     return source, None
+
+
+def _stored_billing(row: ProviderAccountBillingSnapshot | None) -> GrokBillingSnapshot | None:
+    if row is None:
+        return None
+    payload = json.loads(row.snapshot_json)
+    payload["failed_windows"] = tuple(payload.get("failed_windows", ()))
+    return GrokBillingSnapshot(**payload)
+
+
+def _billing_view(row: ProviderAccountBillingSnapshot | None) -> GrokBillingObservation | None:
+    if row is None:
+        return None
+    return GrokBillingObservation(**json.loads(row.snapshot_json), observed_at=row.observed_at)
 
 
 async def list_grok_catalog_models(session: AsyncSession, sources: list[ModelSource]) -> list[UpstreamModel]:
@@ -149,6 +176,7 @@ async def grok_source_setups(session: AsyncSession, accounts: Sequence[ProviderA
         return {}
     repository = GrokCatalogRepository(session)
     syncs, models = await repository.observations(list(grok_accounts))
+    billing = await repository.billing_observations(list(grok_accounts))
     sources = await repository.sources()
     source, blocked = _managed_source(sources, await repository.binding())
     public: dict[str, list[str]] = defaultdict(list)
@@ -167,6 +195,7 @@ async def grok_source_setups(session: AsyncSession, accounts: Sequence[ProviderA
             source_id=source.id if source is not None else None,
             models=available,
             last_success_at=sync.last_success_at if sync else None,
+            billing=_billing_view(billing.get(key)),
         )
     return results
 
@@ -195,6 +224,38 @@ async def _discover(
     except UpstreamProxyRouteError:
         await session.rollback()
         return "catalog_unavailable"
+
+
+async def _discover_billing(
+    session: AsyncSession, accounts: ProviderAccountRepository, account: ProviderAccount
+) -> GrokBillingSnapshot | None:
+    try:
+        route = await resolve_upstream_route(session, account_id=None, operation="grok_billing", scope="service")
+        access_token = accounts.decrypt_credentials(account).access_token
+        await session.commit()
+        return await get_grok_billing_snapshot(
+            access_token=access_token,
+            route=route,
+            allow_direct_egress=route is None,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        await session.rollback()
+        logger.info("Grok billing discovery failed exception_type=%s", type(exc).__name__)
+        return None
+
+
+async def _publish_billing(
+    repository: GrokCatalogRepository, attempt: CatalogAttempt, current: GrokBillingSnapshot
+) -> bool:
+    previous = _stored_billing((await repository.billing_observations([attempt.account_key])).get(attempt.account_key))
+    merged = merge_grok_billing_snapshots(previous, current)
+    return await repository.save_billing(
+        attempt,
+        json.dumps(asdict(merged), ensure_ascii=False, separators=(",", ":")),
+        utcnow(),
+    )
 
 
 async def preview_grok_subscription_source(
@@ -277,6 +338,7 @@ async def apply_grok_subscription_source(
         grant = CatalogAttempt(payload.account_key, account.last_refresh, account.access_token_encrypted)
         await _reviewed_source(repository, grant, payload)
         models = await _discover(session, accounts, account)
+        billing = None if isinstance(models, str) else await _discover_billing(session, accounts, account)
         async with session.begin():
             if not await repository.lock_for_apply(grant):
                 raise GrokPreviewChanged
@@ -292,6 +354,8 @@ async def apply_grok_subscription_source(
                 if not await repository.begin(grant) or not await repository.finish(
                     grant, "configured", [model.model for model in models]
                 ):
+                    raise GrokPreviewChanged
+                if billing is not None and not await _publish_billing(repository, grant, billing):
                     raise GrokPreviewChanged
                 if source is None:
                     await repository.insert_source(GROK_SUBSCRIPTION_SOURCE_BASE_URL)
@@ -333,7 +397,10 @@ async def ensure_grok_subscription_source(
         if isinstance(models, str):
             current = await repository.finish(attempt, models)
         else:
+            billing = await _discover_billing(session, accounts, account)
             current = await repository.finish(attempt, "configured", [model.model for model in models])
+            if current and billing is not None:
+                current = await _publish_billing(repository, attempt, billing)
             if current:
                 await _provision(repository, models)
         await session.commit()

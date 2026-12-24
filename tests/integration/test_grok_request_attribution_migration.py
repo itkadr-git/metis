@@ -15,6 +15,7 @@ pytestmark = pytest.mark.integration
 
 _PARENT = "20261222_030000_report_cache_coverage"
 _REVISION = "20261222_040000_grok_request_attribution"
+_HEAD = "20261224_010000_grok_billing_snapshots"
 _INDEX = "uq_provider_accounts_request_log_ref"
 _NEW_COLUMNS = {
     "provider_accounts": ("request_log_ref",),
@@ -142,7 +143,7 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
             foreign_keys = {table: inspect(conn).get_foreign_keys(table) for table in _NEW_COLUMNS}
             _assert_schema(conn, expanded=False)
 
-        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _REVISION
+        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _HEAD
         with engine.begin() as conn:
             _assert_schema(conn, expanded=True)
             assert _legacy_rows(conn) == before
@@ -178,7 +179,7 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
             assert {table: inspect(conn).get_foreign_keys(table) for table in _NEW_COLUMNS} == foreign_keys
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
 
-        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _REVISION
+        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _HEAD
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             _assert_schema(conn, expanded=True)

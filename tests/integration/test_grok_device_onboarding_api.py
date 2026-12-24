@@ -23,12 +23,14 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.modules.account_providers.grok_auth as grok_auth
+import app.modules.model_sources.grok_onboarding as grok_onboarding
 from app.core.audit.service import drain_audit_log_tasks
 from app.core.auth.dependencies import (
     require_dashboard_admin_access,
     require_dashboard_write_access,
 )
 from app.core.clients import grok
+from app.core.clients.grok_billing import GrokBillingSnapshot
 from app.core.clients.xai_oauth import (
     XAI_OAUTH_ERROR_MESSAGES,
     XAI_TRANSPORT_ERROR_MESSAGE,
@@ -40,7 +42,13 @@ from app.core.clients.xai_oauth import (
 )
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardPermissionError
-from app.db.models import AuditLog, ModelSource, ProviderAccount, ProviderAccountModelCapability
+from app.db.models import (
+    AuditLog,
+    ModelSource,
+    ProviderAccount,
+    ProviderAccountBillingSnapshot,
+    ProviderAccountModelCapability,
+)
 from app.db.session import SessionLocal
 
 pytestmark = pytest.mark.integration
@@ -376,7 +384,20 @@ async def test_sync_keeps_account_catalogs_independent_and_preserves_last_succes
             raise grok.GrokUpstreamError("http_503", "sensitive fixture", 503)
         return models[access_token]
 
+    billing = {
+        "manual-access-secret": GrokBillingSnapshot(
+            plan="SuperGrok", monthly_limit_cents=15000, usage_percent=10, used_percent=20
+        ),
+        "second-access-secret": GrokBillingSnapshot(
+            plan="SuperGrok Heavy", monthly_limit_cents=150000, usage_percent=30, used_percent=40
+        ),
+    }
+
+    async def account_billing(**kwargs: Any) -> GrokBillingSnapshot:
+        return billing[kwargs["access_token"]]
+
     monkeypatch.setattr(grok, "list_grok_models", account_catalog)
+    monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", account_billing)
     assert (await _sync(async_client, "manual-key"))["models"] == ["grok/alpha"]
     assert (await _sync(async_client, "second-key"))["models"] == ["grok/beta"]
 
@@ -384,6 +405,10 @@ async def test_sync_keeps_account_catalogs_independent_and_preserves_last_succes
     setups = {row["accountKey"]: row["sourceSetup"] for row in accounts}
     assert setups["manual-key"]["models"] == ["grok/alpha"]
     assert setups["second-key"]["models"] == ["grok/beta"]
+    assert setups["manual-key"]["billing"]["plan"] == "SuperGrok"
+    assert setups["manual-key"]["billing"]["usagePercent"] == 10
+    assert setups["second-key"]["billing"]["plan"] == "SuperGrok Heavy"
+    assert setups["second-key"]["billing"]["monthlyLimitCents"] == 150000
     (source,) = await _stored_grok_sources()
     assert {row.model for row in source.models} == {"grok/alpha", "grok/beta"}
 
@@ -394,11 +419,109 @@ async def test_sync_keeps_account_catalogs_independent_and_preserves_last_succes
     setups = {row["accountKey"]: row["sourceSetup"] for row in accounts}
     assert setups["manual-key"]["models"] == ["grok/alpha"]
     assert setups["second-key"]["models"] == ["grok/beta"]
+    assert setups["manual-key"]["billing"]["plan"] == "SuperGrok"
+    assert setups["second-key"]["billing"]["plan"] == "SuperGrok Heavy"
     async with SessionLocal() as session:
         capabilities = await session.execute(
             select(ProviderAccountModelCapability.account_key, ProviderAccountModelCapability.upstream_model)
         )
         assert set(capabilities.all()) == {("manual-key", "alpha"), ("second-key", "beta")}
+
+
+@pytest.mark.asyncio
+async def test_sync_merges_billing_windows_and_preserves_snapshot_after_failure(
+    async_client: AsyncClient, fake_xai: _FakeXaiClient, monkeypatch: pytest.MonkeyPatch
+):
+    assert (await async_client.post(ONBOARD_URL, json=MANUAL_ONBOARD_PAYLOAD)).status_code == 200
+    current = GrokBillingSnapshot(
+        plan="SuperGrok",
+        monthly_limit_cents=15000,
+        used_cents=3000,
+        used_percent=20,
+        usage_percent=10,
+        period_start="2026-01-01",
+        period_end="2026-01-07",
+    )
+
+    billing_calls = 0
+
+    async def billing(**_kwargs: Any) -> GrokBillingSnapshot:
+        nonlocal billing_calls
+        billing_calls += 1
+        return current
+
+    monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", billing)
+    initial = await _sync(async_client, "manual-key")
+    assert initial["billing"]["plan"] == "SuperGrok"
+    assert initial["billing"]["usagePercent"] == 10
+    assert initial["billing"]["observedAt"]
+
+    current = GrokBillingSnapshot(
+        plan="SuperGrok Heavy",
+        monthly_limit_cents=150000,
+        used_cents=30000,
+        used_percent=20,
+        partial=True,
+        failed_windows=("weekly",),
+    )
+    changed = await _sync(async_client, "manual-key")
+    assert changed["billing"]["plan"] == "SuperGrok Heavy"
+    assert changed["billing"]["monthlyLimitCents"] == 150000
+    assert changed["billing"]["usagePercent"] == 10
+    assert changed["billing"]["periodEnd"] == "2026-01-07"
+    assert changed["billing"]["partial"] is True
+    assert changed["billing"]["failedWindows"] == ["weekly"]
+    preview = await async_client.post(f"{SYNC_URL}/preview", json={"accountKey": "manual-key"})
+    assert preview.status_code == 200 and billing_calls == 2
+    accounts = (await async_client.get("/api/provider-accounts?provider=grok")).json()["accounts"]
+    assert accounts[0]["sourceSetup"]["billing"] == changed["billing"]
+
+    async def unavailable(**_kwargs: Any) -> GrokBillingSnapshot:
+        raise grok.GrokUpstreamError("http_503", "sensitive fixture", 503)
+
+    monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", unavailable)
+    failed = await _sync(async_client, "manual-key")
+    assert failed["status"] == "configured" and failed["models"] == [f"grok/{CATALOG_ID}"]
+    assert failed["billing"] == changed["billing"]
+    assert "sensitive fixture" not in str(failed)
+    async with SessionLocal() as session:
+        rows = await session.execute(select(ProviderAccountBillingSnapshot.snapshot_json))
+        payload = rows.scalar_one()
+        assert "manual-access-secret" not in payload
+        assert "manual-refresh-secret" not in payload
+        assert "sensitive fixture" not in payload
+
+
+@pytest.mark.asyncio
+async def test_late_billing_cannot_replace_a_newer_snapshot(
+    async_client: AsyncClient, fake_xai: _FakeXaiClient, monkeypatch: pytest.MonkeyPatch
+):
+    assert (await async_client.post(ONBOARD_URL, json=MANUAL_ONBOARD_PAYLOAD)).status_code == 200
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def delayed_billing(**_kwargs: Any) -> GrokBillingSnapshot:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            return GrokBillingSnapshot(plan="SuperGrok", monthly_limit_cents=15000)
+        return GrokBillingSnapshot(plan="SuperGrok Heavy", monthly_limit_cents=150000)
+
+    monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", delayed_billing)
+    async with asyncio.TaskGroup() as group:
+        late = group.create_task(_sync(async_client, "manual-key"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            current = await _sync(async_client, "manual-key")
+            assert current["billing"]["plan"] == "SuperGrok Heavy"
+        finally:
+            release.set()
+    assert late.result()["status"] == "superseded"
+    accounts = (await async_client.get("/api/provider-accounts?provider=grok")).json()["accounts"]
+    assert accounts[0]["sourceSetup"]["billing"]["plan"] == "SuperGrok Heavy"
+    assert accounts[0]["sourceSetup"]["billing"]["monthlyLimitCents"] == 150000
 
 
 @pytest.mark.asyncio

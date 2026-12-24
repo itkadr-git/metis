@@ -3030,6 +3030,26 @@ class ProviderAccountModelCapability(Base):
     upstream_model: Mapped[str] = mapped_column(String(255), primary_key=True)
 
 
+class ProviderAccountBillingSnapshot(Base):
+    """Last normalized billing observation for one provider account."""
+
+    __tablename__ = "provider_account_billing_snapshots"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String, primary_key=True)
+    snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    grant_refreshed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class ProviderModelSourceBinding(Base):
     """Reviewed provider source choice; NULL prevents fallback after source deletion."""
 

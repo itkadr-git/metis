@@ -203,6 +203,17 @@ async def app_instance(_reset_db_state, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_external_grok_billing_discovery(monkeypatch):
+    """Keep provider billing observations behind each test's explicit fake."""
+    from app.modules.model_sources import grok_onboarding
+
+    async def no_billing_observation(**_kwargs):
+        return None
+
+    monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", no_billing_observation)
+
+
+@pytest.fixture(autouse=True)
 def _disable_request_log_count_cache(monkeypatch):
     """Zero the request-log COUNT cache TTL so listing totals stay exact
     within a test. The TTL is a fixed constant in production (issue #1340

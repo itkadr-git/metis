@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db.migrate import _build_alembic_config, run_upgrade
-from app.db.models import ProviderAccountModelCapability, ProviderAccountModelSync
+from app.db.models import ProviderAccountBillingSnapshot, ProviderAccountModelCapability, ProviderAccountModelSync
 
 pytestmark = pytest.mark.integration
 
@@ -27,7 +27,9 @@ PROVIDER_ACTIVATIONS_REVISION = "20261220_060000_add_provider_activations"
 CREDENTIAL_METADATA_REVISION = "20261220_070000_add_provider_account_credential_metadata"
 OPTIONAL_REFRESH_REVISION = "20261220_080000_optional_provider_account_refresh_token"
 MODEL_CAPABILITIES_REVISION = "20261222_010000_provider_model_capabilities"
-CURRENT_HEAD = "20261222_040000_grok_request_attribution"
+ATTRIBUTION_REVISION = "20261222_040000_grok_request_attribution"
+BILLING_SNAPSHOTS_REVISION = "20261224_010000_grok_billing_snapshots"
+CURRENT_HEAD = BILLING_SNAPSHOTS_REVISION
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 PRE_ATTRIBUTION_COLUMNS = {
@@ -599,5 +601,70 @@ async def test_provider_model_source_bindings_migration_round_trip_and_set_null(
             assert (await conn.execute(text(f"SELECT * FROM {table_name}"))).all() == [("grok", None)]
             assert (await conn.execute(text("SELECT id FROM model_sources"))).all() == [("first",)]
             assert (await conn.execute(text("PRAGMA foreign_key_check"))).all() == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_grok_billing_snapshots_migration_round_trip_and_scoped_cascade(tmp_path: Path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'grok-billing-snapshots.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, ATTRIBUTION_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    snapshots = ProviderAccountBillingSnapshot.__table__
+    assert isinstance(snapshots, Table)
+
+    try:
+        async with engine.begin() as conn:
+            assert not await conn.run_sync(lambda db: sa_inspect(db).has_table(snapshots.name))
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts "
+                    "(provider_key, account_key, state, access_token_encrypted, last_refresh) VALUES "
+                    "('grok', 'removed', 'active', x'66697874757265', '2026-12-24 01:00:00'), "
+                    "('gemini', 'retained', 'active', x'66697874757265', '2026-12-24 01:00:00')"
+                )
+            )
+
+        result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+        async with engine.begin() as conn:
+            columns = await conn.run_sync(lambda db: sa_inspect(db).get_columns(snapshots.name))
+            assert {column["name"] for column in columns} == {
+                "provider_key",
+                "account_key",
+                "snapshot_json",
+                "observed_at",
+                "grant_refreshed_at",
+            }
+            pk = await conn.run_sync(lambda db: sa_inspect(db).get_pk_constraint(snapshots.name))
+            assert pk["constrained_columns"] == ["provider_key", "account_key"]
+            await conn.execute(
+                snapshots.insert(),
+                [
+                    {
+                        "provider_key": provider,
+                        "account_key": account,
+                        "snapshot_json": '{"plan":"SuperGrok"}',
+                        "observed_at": datetime(2026, 12, 24, 2),
+                        "grant_refreshed_at": datetime(2026, 12, 24, 1),
+                    }
+                    for provider, account in (("grok", "removed"), ("gemini", "retained"))
+                ],
+            )
+            await conn.execute(text("DELETE FROM provider_accounts WHERE provider_key = 'grok'"))
+            assert (await conn.execute(snapshots.select())).all() == [
+                ("gemini", "retained", '{"plan":"SuperGrok"}', datetime(2026, 12, 24, 2), datetime(2026, 12, 24, 1))
+            ]
+            assert (await conn.execute(text("PRAGMA foreign_key_check"))).all() == []
+
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), ATTRIBUTION_REVISION))
+        async with engine.connect() as conn:
+            assert not await conn.run_sync(lambda db: sa_inspect(db).has_table(snapshots.name))
+            assert (await conn.execute(text("SELECT account_key FROM provider_accounts"))).all() == [("retained",)]
+
+        result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+        async with engine.connect() as conn:
+            assert (await conn.execute(snapshots.select())).all() == []
     finally:
         await engine.dispose()

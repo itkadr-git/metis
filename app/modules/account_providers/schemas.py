@@ -85,11 +85,30 @@ type GrokSetupStatus = Literal[
 ]
 
 
+class GrokBillingObservation(DashboardModel):
+    plan: str | None = None
+    usage_percent: float | None = None
+    used_percent: float | None = None
+    monthly_limit_cents: float | None = None
+    used_cents: float | None = None
+    period_start: str | None = None
+    period_end: str | None = None
+    billing_period_start: str | None = None
+    billing_period_end: str | None = None
+    prepaid_balance: float | None = None
+    on_demand_cap: float | None = None
+    on_demand_used: float | None = None
+    partial: bool = False
+    failed_windows: list[str] = Field(default_factory=list)
+    observed_at: datetime
+
+
 class GrokSourceSetup(DashboardModel):
     status: GrokSetupStatus
     source_id: str | None = None
     models: list[str] = Field(default_factory=list)
     last_success_at: datetime | None = None
+    billing: GrokBillingObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProviderAccountView(DashboardModel):

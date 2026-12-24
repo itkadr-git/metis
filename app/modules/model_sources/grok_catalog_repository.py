@@ -17,6 +17,7 @@ from app.db.models import (
     ModelSource,
     ModelSourceModel,
     ProviderAccount,
+    ProviderAccountBillingSnapshot,
     ProviderModelSourceBinding,
 )
 from app.db.models import ProviderAccountModelCapability as Capability
@@ -159,6 +160,49 @@ class GrokCatalogRepository:
         for account_key, model in rows:
             models[account_key].add(model)
         return {row.account_key: row for row in attempts}, models
+
+    async def billing_observations(self, account_keys: Sequence[str]) -> dict[str, ProviderAccountBillingSnapshot]:
+        rows = await self._session.scalars(
+            select(ProviderAccountBillingSnapshot)
+            .where(
+                ProviderAccountBillingSnapshot.provider_key == _PROVIDER,
+                ProviderAccountBillingSnapshot.account_key.in_(account_keys),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return {row.account_key: row for row in rows}
+
+    async def save_billing(self, attempt: CatalogAttempt, snapshot_json: str, observed_at: datetime) -> bool:
+        current_attempt = select(Sync.attempt_id).where(
+            Sync.provider_key == _PROVIDER,
+            Sync.account_key == attempt.account_key,
+            Sync.attempt_id == attempt.attempt_id,
+            Sync.status == "configured",
+            self._active_grant(attempt).exists(),
+        )
+        values = select(
+            literal(_PROVIDER).label("provider_key"),
+            literal(attempt.account_key).label("account_key"),
+            literal(snapshot_json).label("snapshot_json"),
+            literal(observed_at).label("observed_at"),
+            literal(attempt.last_refresh).label("grant_refreshed_at"),
+        ).where(current_attempt.exists())
+        stmt = self._insert(ProviderAccountBillingSnapshot).from_select(
+            ["provider_key", "account_key", "snapshot_json", "observed_at", "grant_refreshed_at"],
+            values,
+        )
+        result = await self._session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["provider_key", "account_key"],
+                set_={
+                    "snapshot_json": snapshot_json,
+                    "observed_at": observed_at,
+                    "grant_refreshed_at": attempt.last_refresh,
+                },
+                where=current_attempt.exists(),
+            ).returning(ProviderAccountBillingSnapshot.account_key)
+        )
+        return result.scalar_one_or_none() == attempt.account_key
 
     async def sources(self, *, lock: bool = False) -> list[ModelSource]:
         stmt = (
