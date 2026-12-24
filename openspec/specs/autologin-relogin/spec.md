@@ -227,20 +227,21 @@ Before the relogin scheduler starts, the supervisor SHALL reconcile a durable ac
 - **THEN** no container cleanup is invoked and unrelated browsers remain untouched
 
 
-### Requirement: Primary pending records join the bounded queue
+### Requirement: Automatic queue is limited to reauthentication
 
-The relogin tick SHALL enqueue `onboarding=pending` records with complete credentials and an expired retry cooldown through the existing bounded enqueue budget. Queued, active, cooling-down, halted, failure-exhausted and credential-incomplete records SHALL remain excluded. Claim gaps and the single-active rule SHALL remain enforced by the store.
+The relogin tick SHALL enqueue only records mapped to a `reauth_required` Metis account. Primary `onboarding=pending` records SHALL NOT be enqueued automatically, regardless of credential completeness or retry cooldown. An explicit operator-started sign-in remains available through the existing manual attempt path.
 
-#### Scenario: A migrated pending record starts
+#### Scenario: A primary pending record is left untouched
 
-- **GIVEN** a complete pending record with no queue entry and no active attempt
+- **GIVEN** a complete primary pending record with no queue entry and no active attempt
 - **WHEN** its retry cooldown has expired and the scheduler ticks
-- **THEN** it is appended to the durable queue and later claimed through the ordinary gates
+- **THEN** no queue entry is added and no browser attempt is started automatically
 
-#### Scenario: Pending eligibility is preserved
+#### Scenario: Reauthentication still starts
 
-- **WHEN** a pending record is queued, active, cooling down, halted, over the failure budget or missing credentials
-- **THEN** the scheduler does not add or duplicate a queue entry
+- **GIVEN** a record mapped to a `reauth_required` Metis account and eligible through the ordinary gates
+- **WHEN** the scheduler ticks
+- **THEN** only that reauthentication record is appended to the durable queue
 
 ### Requirement: Stale active states are recovered without a fresh lease
 

@@ -540,18 +540,18 @@ async def test_scheduler_tick_feeds_supervisor_queue_drain(tmp_path) -> None:
         await supervisor.close()
 
 
-async def test_primary_pending_record_with_credentials_is_enqueued(store) -> None:
+async def test_primary_pending_record_is_not_enqueued_automatically(store) -> None:
     n = _record(store, "pending@example.org")
     store.request_onboarding(n)
     store.save_state(n, last_attempt=_NOW - 1801)
 
     report = await _scheduler(store, []).tick()
 
-    assert report.enqueued_records == (n,)
-    assert store.queue_position(n) == (1, 1)
+    assert report.enqueued_records == ()
+    assert store.queue_position(n) is None
 
 
-async def test_pending_eligibility_preserves_queue_cooldown_halt_and_failure_gates(store) -> None:
+async def test_pending_records_do_not_change_existing_queue(store) -> None:
     queued = _record(store, "queued@example.org")
     store.request_onboarding(queued)
     store.enqueue(queued)

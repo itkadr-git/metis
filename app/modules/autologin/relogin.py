@@ -192,21 +192,6 @@ def plan_auto_relogin(
     return plan, dict(skipped)
 
 
-def plan_pending_onboarding(records: Sequence[AutologinRecordSnapshot], *, now: float) -> list[tuple[str, int]]:
-    """Return primary pending records eligible for the ordinary claim path."""
-
-    plan: list[tuple[str, int]] = []
-    for record in records:
-        if not record.onboarding_pending or record.in_queue or record.active:
-            continue
-        if not record.credentials_complete or record.halt or record.failures >= _MAX_FAILURES:
-            continue
-        if now - record.last_attempt < _RETRY_GAP_SECONDS:
-            continue
-        plan.append(("onboarding", record.n))
-    return plan
-
-
 def auto_relogin_coverage(
     accounts: Sequence[MetisAccountView],
     *,
@@ -263,7 +248,6 @@ class AutoReloginScheduler:
             self._scan_offset = 0
         records = self._record_snapshots(now=now)
         plan, skipped = plan_auto_relogin(accounts, records, now=now)
-        plan.extend(plan_pending_onboarding(records, now=now))
         skipped.update(skipped_extra)
         enqueued: list[int] = []
         for _, n in plan:
