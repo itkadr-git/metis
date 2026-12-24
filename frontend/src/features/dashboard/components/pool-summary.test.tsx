@@ -13,6 +13,9 @@ const pool = {
   autologinReadyAccounts: 1,
   autologinPendingAccounts: 0,
   autologinStoppedAccounts: 0,
+  autologinAttentionAccounts: 66,
+  autologinNeedsActionAccounts: 50,
+  autologinErrorAccounts: 16,
   missingSigninCredentialsAccounts: 1,
   grokReauthRequiredAccounts: 1,
   expiredSubscriptionAccounts: 1,
@@ -32,6 +35,12 @@ describe("PoolSummary", () => {
     expect(screen.getByText("4")).toBeInTheDocument();
     expect(screen.getByText("Eligible for routing")).toBeInTheDocument();
     expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.getByText("Automatic sign-in problems")).toBeInTheDocument();
+    expect(screen.getByText("66")).toBeInTheDocument();
+    expect(screen.getByText("Action required")).toBeInTheDocument();
+    expect(screen.getByText("50")).toBeInTheDocument();
+    expect(screen.getByText("Automatic sign-in errors")).toBeInTheDocument();
+    expect(screen.getByText("16")).toBeInTheDocument();
     expect(screen.getByText("Reauthentication required")).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText("Ready for automatic sign-in")).toBeInTheDocument();

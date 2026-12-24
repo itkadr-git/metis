@@ -990,6 +990,9 @@ for (const width of [390, 1440]) {
       autologinReadyAccounts: 1,
       autologinPendingAccounts: 0,
       autologinStoppedAccounts: 0,
+      autologinAttentionAccounts: 0,
+      autologinNeedsActionAccounts: 0,
+      autologinErrorAccounts: 0,
       missingSigninCredentialsAccounts: 1,
       grokReauthRequiredAccounts: 1,
     };

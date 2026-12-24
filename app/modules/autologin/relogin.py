@@ -77,6 +77,9 @@ class AutologinRecordSnapshot:
     in_queue: bool
     active: bool
     onboarding_pending: bool = False
+    provider: str = "openai"
+    auto_state: str = "idle"
+    has_error: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +88,9 @@ class AutoReloginCoverage:
     pending: int
     stopped: int
     missing_credentials: int
+    attention: int = 0
+    needs_action: int = 0
+    errors: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +126,18 @@ async def load_metis_account_views() -> list[MetisAccountView]:
         return views
 
 
+def _autologin_attention_counts(records: Sequence[AutologinRecordSnapshot]) -> tuple[int, int]:
+    needs_action = errors = 0
+    for record in records:
+        if record.active or record.auto_state in {"auto_login", "running"}:
+            continue
+        if record.auto_state in {"need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"}:
+            needs_action += 1
+        elif record.auto_state in {"failed", "rate_limited"} or record.halt or record.has_error:
+            errors += 1
+    return needs_action, errors
+
+
 def plan_auto_relogin(
     accounts: Sequence[MetisAccountView],
     records: Sequence[AutologinRecordSnapshot],
@@ -132,6 +150,7 @@ def plan_auto_relogin(
     per-reason skip counter. Pure function: no store, database, or clock
     access.
     """
+    records = [record for record in records if record.provider == "openai"]
     skipped: Counter[str] = Counter()
     owned: dict[str, list[int]] = {}
     by_email: dict[str, list[int]] = {}
@@ -202,11 +221,15 @@ def auto_relogin_coverage(
     scheduler = AutoReloginScheduler(store or LocalAutologinStore.from_settings())
     records = scheduler._record_snapshots(now=now)
     plan, skipped = plan_auto_relogin(accounts, records, now=now)
+    needs_action, errors = _autologin_attention_counts(records)
     return AutoReloginCoverage(
         ready=len(plan),
         pending=sum(skipped.get(reason, 0) for reason in (_ALREADY_QUEUED, _ACTIVE_ATTEMPT, _COOLDOWN)),
         stopped=sum(skipped.get(reason, 0) for reason in (_HALTED, _AMBIGUOUS_IDENTITY)),
         missing_credentials=sum(skipped.get(reason, 0) for reason in (_NO_AUTOLOGIN_RECORD, _CREDENTIALS_INCOMPLETE)),
+        attention=needs_action + errors,
+        needs_action=needs_action,
+        errors=errors,
     )
 
 
@@ -270,7 +293,8 @@ class AutoReloginScheduler:
         active_attempt = self._store.current_attempt(now)
         snapshots: list[AutologinRecordSnapshot] = []
         for record in self._store.list_accounts():
-            if self._store.supported_provider(record) != "openai":
+            provider = self._store.supported_provider(record)
+            if provider is None:
                 continue
             n = int(record["n"])
             state = self._store.load_state(n)
@@ -291,6 +315,9 @@ class AutoReloginScheduler:
                     in_queue=n in queue_numbers,
                     active=bool(active_attempt and active_attempt.get("n") == n) or self._store.is_active(n, now),
                     onboarding_pending=onboarding.get("state") == "pending",
+                    provider=provider,
+                    auto_state=str(state.get("state") or "idle"),
+                    has_error=bool(state.get("error")),
                 )
             )
         return snapshots

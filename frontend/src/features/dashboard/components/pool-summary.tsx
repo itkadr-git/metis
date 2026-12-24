@@ -12,7 +12,7 @@ export type PoolSummaryProps = {
 
 export function PoolSummary({ pool }: PoolSummaryProps) {
   const { t } = useTranslation();
-  const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
+  const attention = pool.autologinAttentionAccounts > 0 || pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
   const groups = [
     {
       title: "accounts", icon: Users, tone: "text-teal-700 dark:text-teal-300",
@@ -26,6 +26,9 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
       title: "attention", icon: ShieldAlert,
       tone: attention ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
       rows: [
+        ["autologinAttention", pool.autologinAttentionAccounts],
+        ["autologinNeedsAction", pool.autologinNeedsActionAccounts],
+        ["autologinErrors", pool.autologinErrorAccounts],
         ["reauth", pool.reauthRequiredAccounts],
         ["autologinReady", pool.autologinReadyAccounts],
         ["autologinPending", pool.autologinPendingAccounts],

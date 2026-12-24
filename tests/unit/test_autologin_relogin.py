@@ -386,6 +386,28 @@ def test_coverage_groups_accounts_by_operator_action(store) -> None:
     assert coverage.pending == 1
     assert coverage.stopped == 1
     assert coverage.missing_credentials == 2
+    assert coverage.attention == 1
+    assert coverage.needs_action == 0
+    assert coverage.errors == 1
+
+
+def test_coverage_matches_console_attention_categories(store) -> None:
+    for index in range(50):
+        _record(store, f"parked-{index}@example.org", state="parked")
+    for index in range(16):
+        _record(store, f"failed-{index}@example.org", state="failed", error="fixture")
+    _record(store, "running@example.org", state="running")
+    _record(store, "done@example.org", state="done")
+    _record(store, "idle@example.org")
+    grok = store.create_account("grok@example.org", provider="grok")
+    store.set_account_email(grok, "grok@example.org")
+    store.save_state(grok, state="parked")
+
+    coverage = auto_relogin_coverage([], store=store, now=_NOW)
+
+    assert coverage.needs_action == 51
+    assert coverage.errors == 16
+    assert coverage.attention == 67
 
 
 async def test_scheduler_never_claims_or_drives_attempts(tmp_path) -> None:
