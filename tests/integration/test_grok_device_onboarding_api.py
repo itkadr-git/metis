@@ -40,7 +40,7 @@ from app.core.clients.xai_oauth import (
 )
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardPermissionError
-from app.db.models import AuditLog, ModelSource, ProviderAccount
+from app.db.models import AuditLog, ModelSource, ProviderAccount, ProviderAccountModelCapability
 from app.db.session import SessionLocal
 
 pytestmark = pytest.mark.integration
@@ -348,6 +348,57 @@ async def test_catalog_failure_recovers_without_repeating_oauth(
     audits = await _audit_rows("grok_provider_catalog_synced")
     assert len(audits) == 2
     assert "sensitive fixture" not in str([result, failed, caplog.text, *map(_details, audits)])
+
+
+@pytest.mark.asyncio
+async def test_sync_keeps_account_catalogs_independent_and_preserves_last_success(
+    async_client: AsyncClient, fake_xai: _FakeXaiClient, monkeypatch: pytest.MonkeyPatch
+):
+    second_payload = {
+        **MANUAL_ONBOARD_PAYLOAD,
+        "accountKey": "second-key",
+        "identitySubject": "second-subject",
+        "accessToken": "second-access-secret",
+        "refreshToken": "second-refresh-secret",
+    }
+    for payload in (MANUAL_ONBOARD_PAYLOAD, second_payload):
+        assert (await async_client.post(ONBOARD_URL, json=payload)).status_code == 200
+
+    models = {
+        "manual-access-secret": [grok.GrokModelInfo("alpha", "Alpha")],
+        "second-access-secret": [grok.GrokModelInfo("beta", "Beta")],
+    }
+    unavailable = False
+
+    async def account_catalog(**kwargs: Any) -> list[grok.GrokModelInfo]:
+        access_token = kwargs["access_token"]
+        if unavailable and access_token == "second-access-secret":
+            raise grok.GrokUpstreamError("http_503", "sensitive fixture", 503)
+        return models[access_token]
+
+    monkeypatch.setattr(grok, "list_grok_models", account_catalog)
+    assert (await _sync(async_client, "manual-key"))["models"] == ["grok/alpha"]
+    assert (await _sync(async_client, "second-key"))["models"] == ["grok/beta"]
+
+    accounts = (await async_client.get("/api/provider-accounts?provider=grok")).json()["accounts"]
+    setups = {row["accountKey"]: row["sourceSetup"] for row in accounts}
+    assert setups["manual-key"]["models"] == ["grok/alpha"]
+    assert setups["second-key"]["models"] == ["grok/beta"]
+    (source,) = await _stored_grok_sources()
+    assert {row.model for row in source.models} == {"grok/alpha", "grok/beta"}
+
+    unavailable = True
+    failed = await _sync(async_client, "second-key")
+    assert failed["status"] == "catalog_unavailable" and failed["models"] == ["grok/beta"]
+    accounts = (await async_client.get("/api/provider-accounts?provider=grok")).json()["accounts"]
+    setups = {row["accountKey"]: row["sourceSetup"] for row in accounts}
+    assert setups["manual-key"]["models"] == ["grok/alpha"]
+    assert setups["second-key"]["models"] == ["grok/beta"]
+    async with SessionLocal() as session:
+        capabilities = await session.execute(
+            select(ProviderAccountModelCapability.account_key, ProviderAccountModelCapability.upstream_model)
+        )
+        assert set(capabilities.all()) == {("manual-key", "alpha"), ("second-key", "beta")}
 
 
 @pytest.mark.asyncio
