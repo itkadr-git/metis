@@ -374,10 +374,10 @@ pub(crate) fn classify_error(
 pub(crate) fn typed_failure_detail(error: &(dyn std::error::Error + 'static)) -> Option<String> {
     let mut current = Some(error);
     while let Some(source) = current {
-        if let Some(protocol_error) = source.downcast_ref::<h2::Error>() {
-            if let Some(reason) = protocol_error.reason() {
-                return Some(format!("h2:{reason:?}"));
-            }
+        if let Some(protocol_error) = source.downcast_ref::<h2::Error>()
+            && let Some(reason) = protocol_error.reason()
+        {
+            return Some(format!("h2:{reason:?}"));
         }
         if let Some(tls_error) = source.downcast_ref::<rustls::Error>() {
             let kind = match tls_error {
