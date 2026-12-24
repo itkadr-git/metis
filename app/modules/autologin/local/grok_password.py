@@ -338,10 +338,17 @@ class GrokPasswordFirstWorker:
         self._service_factory = service_factory
 
     async def run(self) -> None:
+        if await self.run_direct():
+            return
+        await self.run_browser()
+
+    async def run_browser(self) -> None:
+        await self._fallback.run()
+
+    async def run_direct(self) -> bool:
         key = self._store.yescaptcha_key()
         if not key:
-            await self._fallback.run()
-            return
+            return False
         credentials = self._store.load_credentials(self._n)
         try:
             if self._client_factory:
@@ -357,8 +364,7 @@ class GrokPasswordFirstWorker:
                 raise LocalAutologinConflictError("Autologin attempt is no longer owned")
             summary = await self._persist(tokens)
         except GrokPasswordFallbackError:
-            await self._fallback.run()
-            return
+            return False
         except GrokPasswordLoginError as exc:
             raise AttemptFailed(exc.code, str(exc), permanent=exc.permanent) from None
         if self._store.current_attempt() != {"n": self._n, "attempt_id": self._attempt_id}:
@@ -367,6 +373,7 @@ class GrokPasswordFirstWorker:
         await onboard_local_grok(self._store, self._n, summary)
         if not self._store.finish_attempt(self._n, self._attempt_id, status="done"):
             raise LocalAutologinConflictError("Autologin attempt is no longer owned")
+        return True
 
     async def _sync_catalog(self, account_key: str) -> None:
         try:

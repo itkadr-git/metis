@@ -4,13 +4,13 @@
 
 ### Requirement: Direct password SSO onboarding uses a browser fallback
 
-When YesCaptcha is configured, Grok autologin SHALL first attempt `email/password → SSO → Build OAuth` and SHALL use the existing browser worker when the direct path is unavailable. Password and raw SSO values SHALL NOT be persisted or logged. Solver failures SHALL NOT be classified as incorrect credentials.
+When YesCaptcha is configured, Grok autologin SHALL first attempt `email/password → SSO → Build OAuth` before starting Chromium and SHALL use the existing browser worker when the direct path is unavailable. Password and raw SSO values SHALL NOT be persisted or logged. Solver failures SHALL NOT be classified as incorrect credentials.
 
 #### Scenario: Direct login succeeds
 
 - **GIVEN** valid credentials and a successful solver response
 - **WHEN** SSO conversion returns OAuth tokens
-- **THEN** the tokens are persisted once through the existing encrypted onboarding and the attempt finishes without requesting owner browser input
+- **THEN** the tokens are persisted once through the existing encrypted onboarding and the attempt finishes without starting Chromium or requesting owner browser input
 
 #### Scenario: Direct path is unavailable
 

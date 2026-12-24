@@ -97,3 +97,75 @@ async def test_openai_attempt_keeps_the_default_allowlist(tmp_path) -> None:
 
     assert factory.hosts_by_record[n] is None
     assert store.load_state(n)["state"] == "done"
+
+
+class DirectWorker:
+    def __init__(self, store: LocalAutologinStore, n: int, attempt_id: str, *, direct_success: bool) -> None:
+        self.store = store
+        self.n = n
+        self.attempt_id = attempt_id
+        self.direct_success = direct_success
+        self.direct_calls = 0
+        self.browser_calls = 0
+
+    async def run_direct(self) -> bool:
+        self.direct_calls += 1
+        if self.direct_success:
+            self.store.finish_attempt(self.n, self.attempt_id, status="done")
+        return self.direct_success
+
+    async def run_browser(self) -> None:
+        self.browser_calls += 1
+        self.store.finish_attempt(self.n, self.attempt_id, status="done")
+
+
+@pytest.mark.asyncio
+async def test_direct_grok_success_does_not_start_chromium(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = _add_record(store, provider="grok")
+    factory = RecordingFactory()
+    workers = []
+
+    def worker_factory(n, attempt_id, _browser):
+        worker = DirectWorker(store, n, attempt_id, direct_success=True)
+        workers.append(worker)
+        return worker
+
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=worker_factory)
+
+    await supervisor.start(n)
+    task = supervisor._attempts[n].task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=5)
+
+    assert workers[0].direct_calls == 1
+    assert workers[0].browser_calls == 0
+    assert factory.hosts_by_record == {}
+    assert store.load_state(n)["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_direct_grok_failure_falls_back_to_chromium(tmp_path) -> None:
+    store = _store(tmp_path)
+    n = _add_record(store, provider="grok")
+    factory = RecordingFactory()
+    workers = []
+
+    def worker_factory(n, attempt_id, _browser):
+        worker = DirectWorker(store, n, attempt_id, direct_success=False)
+        workers.append(worker)
+        return worker
+
+    supervisor = LocalAutologinSupervisor(store, factory, worker_factory=worker_factory)
+
+    await supervisor.start(n)
+    task = supervisor._attempts[n].task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=5)
+
+    assert len(workers) == 2
+    assert workers[0].direct_calls == 1
+    assert workers[1].direct_calls == 0
+    assert workers[1].browser_calls == 1
+    assert factory.hosts_by_record[n] == ("accounts.x.ai", "auth.x.ai")
+    assert store.load_state(n)["state"] == "done"

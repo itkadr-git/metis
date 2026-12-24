@@ -194,6 +194,15 @@ class LocalAutologinSupervisor:
     async def _run(self, attempt: _Attempt) -> None:
         browser: BrowserHandle | None = None
         try:
+            if self._worker_factory is not None:
+                candidate = self._worker_factory(attempt.n, attempt.attempt_id, cast(BrowserHandle, None))
+                run_direct = getattr(candidate, "run_direct", None)
+                if (
+                    run_direct is not None
+                    and self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="password_sso")
+                    and await run_direct()
+                ):
+                    return
             if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser_start"):
                 return
             if self._browser_factory is None:
@@ -208,7 +217,12 @@ class LocalAutologinSupervisor:
             if not self.store.heartbeat_attempt(attempt.n, attempt.attempt_id, step="browser"):
                 return
             if self._worker_factory is not None:
-                await self._worker_factory(attempt.n, attempt.attempt_id, browser).run()
+                worker = self._worker_factory(attempt.n, attempt.attempt_id, browser)
+                run_browser = getattr(worker, "run_browser", None)
+                if run_browser is not None:
+                    await run_browser()
+                else:
+                    await worker.run()
                 return
             await browser.wait()
             self.store.finish_attempt(
