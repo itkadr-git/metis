@@ -410,6 +410,24 @@ def test_coverage_matches_console_attention_categories(store) -> None:
     assert coverage.attention == 67
 
 
+def test_attention_account_ids_use_only_unambiguous_matches(store) -> None:
+    _record(store, "owner@example.org", account_id="owner", state="parked")
+    _record(store, "email@example.org", state="failed", error="fixture")
+    _record(store, "duplicate@example.org", state="failed", error="fixture")
+    _record(store, "duplicate@example.org", state="failed", error="fixture")
+    _record(store, "done@example.org", account_id="done", state="done")
+    views = [
+        _view("owner@example.org", "owner", AccountStatus.ACTIVE),
+        _view("email@example.org", "email", AccountStatus.ACTIVE),
+        _view("duplicate@example.org", "duplicate", AccountStatus.ACTIVE),
+        _view("done@example.org", "done", AccountStatus.ACTIVE),
+    ]
+
+    coverage = auto_relogin_coverage(views, store=store, now=_NOW)
+
+    assert coverage.attention_account_ids == frozenset({"owner", "email"})
+
+
 async def test_scheduler_never_claims_or_drives_attempts(tmp_path) -> None:
     store = NoAttemptStore(tmp_path / "autologin", TokenEncryptor(key=Fernet.generate_key()))
     _record(store, "seat@example.org", account_id="acc-1")
