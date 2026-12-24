@@ -205,3 +205,24 @@ export const GrokDeviceStatusResponseSchema = z.object({
   sourceSetup: GrokSourceSetupSchema.nullish(),
 });
 export type GrokDeviceStatusResponse = z.infer<typeof GrokDeviceStatusResponseSchema>;
+
+export const GrokProbeRequestSchema = z.object({
+  accountKey: z.string().min(1).max(512).regex(/\S/),
+  apiKeyId: z.string().min(1).max(255).regex(/\S/),
+  model: z.string().min(1).max(512).regex(/\S/),
+  confirmed: z.literal(true),
+});
+export type GrokProbeRequest = z.infer<typeof GrokProbeRequestSchema>;
+
+export const GrokProbeResponseSchema = z.object({
+  outcome: z.enum(["success", "incomplete", "error"]),
+  probeId: z.string().min(1),
+  startedAt: z.iso.datetime({ offset: true }),
+  completedAt: z.iso.datetime({ offset: true }),
+  publicModel: z.string().min(1),
+  actualModel: z.string().min(1).nullish(),
+  billing: GrokBillingObservationSchema.nullish(),
+  upstreamResponseId: z.string().min(1).nullish(),
+  errorCode: z.string().min(1).optional(),
+});
+export type GrokProbeResponse = z.infer<typeof GrokProbeResponseSchema>;

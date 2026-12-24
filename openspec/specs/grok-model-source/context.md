@@ -36,3 +36,10 @@ The revision binds the account, grant, latest sync, pool choice, source settings
 ## Initial discovery after an upgrade
 
 One leader-owned startup task checks stored Grok accounts after model-registry initialization, independently of the optional Codex-version warm-up. Only an active, unexpired account with no discovery attempt enters the normal bounded synchronization. The call runs in the background and uses the same grant fencing and provisioning as device onboarding; it does not block the listener and is cancelled through the bounded shutdown path. A recorded success or failure prevents another automatic call, so recovery uses the existing account sync or preview/apply controls after correcting credentials, route or source policy. Manual sources, bindings, mappings and key assignments are never selected or rewritten by this initial pass.
+
+
+## Run a one-shot operator probe
+
+Send `{"accountKey":"example","apiKeyId":"key-id","model":"grok/example","confirmed":true}` to `POST /api/provider-accounts/grok/probe` as a dashboard administrator with write access. A key that enforces a different model cannot be used for this probe. The supplied ID selects a key policy; this action does not reserve usage for that client key. The provider may charge the chosen account for the request.
+
+Precondition failures use the usual dashboard error envelope and an appropriate HTTP status. HTTP 200 carries an attempt report with `success` for a completed response, `incomplete` for an incomplete terminal or `error` with a safe `errorCode` when serving fails. A response ID, when present, is restricted to ASCII letters, digits, hyphens and underscores (up to 128 characters). `billing` is the account's last stored observation, with its own timestamp; the probe does not refresh billing or measure a per-probe charge. Serving can update normal account health (for example cooldown or reauthentication on a classified rejection).

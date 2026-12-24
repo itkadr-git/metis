@@ -100,12 +100,13 @@ class ServingOwner:
     generation: bytes
 
     @classmethod
+    def from_grant(cls, provider: str, account: str, refreshed: datetime, encrypted_access: bytes) -> ServingOwner:
+        return cls(provider, account, refreshed, sha256(encrypted_access).digest())
+
+    @classmethod
     def from_lease(cls, lease: ServingLease) -> ServingOwner:
-        return cls(
-            lease.provider_key,
-            lease.account_key,
-            lease.expected_last_refresh,
-            sha256(lease.expected_access_token_encrypted).digest(),
+        return cls.from_grant(
+            lease.provider_key, lease.account_key, lease.expected_last_refresh, lease.expected_access_token_encrypted
         )
 
     def matches(self, provider: str, account: str, refreshed: datetime, encrypted_access: bytes) -> bool:

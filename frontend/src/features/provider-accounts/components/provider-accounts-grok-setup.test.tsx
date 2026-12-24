@@ -473,4 +473,47 @@ describe("Grok model source setup", () => {
     }
     expect(sync).not.toHaveBeenCalled();
   });
+
+  it("runs one confirmed probe and shows its sanitized result", async () => {
+    const user = userEvent.setup();
+    const account = createProviderAccount({ sourceSetup: configured });
+    const key = createApiKey({
+      name: "Assigned key",
+      sourceAssignmentScopeEnabled: true,
+      assignedSourceIds: ["grok-source"],
+      allowedModels: null,
+    });
+    const probe = vi.fn();
+    server.use(
+      http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [account] })),
+      http.get("/api/api-keys/", () => HttpResponse.json([key])),
+      http.post("/api/provider-accounts/grok/probe", async ({ request }) => {
+        probe(await request.json());
+        return HttpResponse.json({
+          outcome: "success",
+          probeId: "probe-1",
+          startedAt: "2026-03-01T10:00:00Z",
+          completedAt: "2026-03-01T10:00:01Z",
+          publicModel: "grok/grok-4",
+          actualModel: "grok-upstream",
+          upstreamResponseId: "resp-1",
+        });
+      }),
+    );
+
+    renderSection();
+    await user.click(await screen.findByRole("button", { name: "Set up API key access" }));
+    await user.selectOptions(await screen.findByRole("combobox", { name: "API keys" }), key.id);
+    await user.click(await screen.findByRole("button", { name: "Check access" }));
+
+    expect(await screen.findByText("Check succeeded")).toBeInTheDocument();
+    expect(screen.getByText("grok-upstream")).toBeInTheDocument();
+    expect(screen.getByText("Request ID: resp-1")).toBeInTheDocument();
+    expect(probe).toHaveBeenCalledWith({
+      accountKey: account.accountKey,
+      apiKeyId: key.id,
+      model: "grok/grok-code-fast-1",
+      confirmed: true,
+    });
+  });
 });

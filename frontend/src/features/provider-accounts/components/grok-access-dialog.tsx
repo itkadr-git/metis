@@ -17,6 +17,7 @@ import {
 import { useProviderAccounts } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import type { ProviderAccount } from "@/features/provider-accounts/schemas";
 
+import { GrokProbePanel } from "./grok-probe-panel";
 import { GrokSourceSetupControls } from "./grok-source-setup-controls";
 
 type GrokAccessDialogProps = {
@@ -154,6 +155,15 @@ export function GrokAccessDialog({ accountKey, canManage, canSync, onClose }: Gr
               >
                 {t("providerAccounts.grokAccess.review")}
               </Button>
+            )}
+            {selected && access?.reason === "assigned" && (
+              <GrokProbePanel
+                key={`${selected.id}:${access.models.join("|")}`}
+                accountKey={accountKey}
+                apiKeyId={selected.id}
+                models={access.models}
+                disabled={accounts.isFetching || keys.isFetching}
+              />
             )}
           </>
         )}

@@ -20,7 +20,12 @@ backup and any frontend are separate changes.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from re import fullmatch
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
@@ -37,9 +42,13 @@ from app.core.exceptions import (
     DashboardBadRequestError,
     DashboardConflictError,
     DashboardNotFoundError,
+    DashboardPermissionError,
+    DashboardServiceUnavailableError,
 )
+from app.core.utils.json_guards import is_json_mapping
+from app.core.utils.time import utcnow
 from app.db.models import ProviderAccount
-from app.db.session import get_session
+from app.db.session import SessionLocal, get_session
 from app.modules.account_providers.activations import ProviderActivationRepository
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import (
@@ -56,6 +65,8 @@ from app.modules.account_providers.onboarding import (
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
+    GrokProbeRequest,
+    GrokProbeResponse,
     ProviderAccountDeleteResponse,
     ProviderAccountOnboardRequest,
     ProviderAccountOnboardResponse,
@@ -66,8 +77,25 @@ from app.modules.account_providers.schemas import (
     ProviderActivationsResponse,
     ProviderActivationView,
 )
-from app.modules.account_providers.states import ProviderActivationState
+from app.modules.account_providers.serving import ServingOwner
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
+from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.api_keys.service import ApiKeyInvalidError, ApiKeysService
+from app.modules.model_sources import grok_serving
+from app.modules.model_sources.catalog import grok_source_upstream_model_id
+from app.modules.model_sources.forwarding import (
+    ERROR_MODEL_SOURCE_RESPONSE_FAILED,
+    ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+    ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
+    ModelSourceForwardingError,
+)
 from app.modules.model_sources.grok_onboarding import grok_source_setups
+from app.modules.model_sources.selection import (
+    allowed_source_ids_for_api_key,
+    effective_model_for_api_key,
+    grok_owned_model_candidates,
+    select_responses_model_source,
+)
 
 router = APIRouter(
     prefix="/api/provider-accounts",
@@ -222,6 +250,120 @@ async def onboard_provider_account(
         account=_view(context.repository, row),
         created=result.created,
         previous_state=result.previous_state,
+    )
+
+
+_GROK_PROBE_ERROR_CODES = frozenset(
+    {
+        ERROR_MODEL_SOURCE_RESPONSE_FAILED,
+        ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+        ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
+        "grok_account_changed",
+        "grok_client_version_outdated",
+        "grok_free_usage_exhausted",
+        "grok_owner_unavailable",
+        "grok_payment_required",
+        "grok_rate_limited",
+        "grok_upstream_error",
+        "invalid_upstream_response",
+        "model_source_busy",
+        "model_source_credentials_error",
+        "model_source_idle_timeout",
+        "model_source_lookup_unavailable",
+        "model_source_timeout",
+        "model_source_unreachable",
+    }
+)
+
+
+def _grok_probe_error_code(exc: ModelSourceForwardingError) -> str:
+    error = exc.payload.get("error")
+    code = error.get("code") if is_json_mapping(error) else None
+    return code if isinstance(code, str) and code in _GROK_PROBE_ERROR_CODES else "grok_upstream_error"
+
+
+@router.post("/grok/probe", response_model=GrokProbeResponse)
+async def probe_grok_account(
+    payload: GrokProbeRequest,
+    response: Response,
+    _admin_access: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+) -> GrokProbeResponse:
+    provider = ProviderKey.GROK.value
+    model = payload.model
+    try:
+        async with SessionLocal() as session:
+            repository = ProviderAccountRepository(session, TokenEncryptor())
+            account = await repository.get(provider, payload.account_key)
+            if account is None:
+                raise DashboardNotFoundError("Unknown Grok account", code="provider_account_not_found")
+            if account.state != ProviderAccountState.ACTIVE.value:
+                raise DashboardConflictError("Grok account is not active", code="account_inactive")
+            owner = ServingOwner.from_grant(
+                provider, account.account_key, account.last_refresh, account.access_token_encrypted
+            )
+            setup = (await grok_source_setups(session, [account]))[account.account_key]
+            if setup.status != "configured" or setup.source_id is None:
+                raise DashboardConflictError("Grok source setup is not configured", code=setup.status)
+            if model not in setup.models or not grok_owned_model_candidates(model):
+                raise DashboardPermissionError("Model is not available for this Grok account", code="model_not_allowed")
+            try:
+                key = await ApiKeysService(ApiKeysRepository(session)).get_key_by_id(payload.api_key_id)
+            except ApiKeyInvalidError:
+                raise DashboardPermissionError("An active API key is required", code="invalid_api_key") from None
+        if setup.source_id not in (allowed_source_ids_for_api_key(key) or set()):
+            raise DashboardPermissionError(
+                "API key is not assigned to the Grok source", code="model_source_not_assigned"
+            )
+        selected = (
+            await select_responses_model_source(model, key, require_streaming=True)
+            if effective_model_for_api_key(key, model) == model
+            else None
+        )
+    except SQLAlchemyError:
+        raise DashboardServiceUnavailableError(
+            "Grok probe eligibility could not be verified", code="model_source_lookup_unavailable"
+        ) from None
+    if selected is None or selected[0].id != setup.source_id:
+        raise DashboardPermissionError("API key cannot use this Grok model", code="model_not_allowed")
+    actual_model = grok_source_upstream_model_id(*selected)
+    if actual_model is None:
+        raise DashboardConflictError("Grok source has no usable model mapping", code="source_invalid")
+
+    started_at = utcnow()
+    probe_id = str(uuid4())
+    outcome: Literal["success", "incomplete", "error"] = "error"
+    error_code = None
+    response_id = None
+    try:
+        stream = await grok_serving.open_grok_source_stream(
+            {"model": actual_model, "input": "Reply with only OK.", "stream": True, "store": False},
+            public_model=model,
+            required_owner=owner,
+            require_confirmed_model=True,
+        )
+        try:
+            completion = await grok_serving.collect_grok_source_completion(stream)
+            outcome = "success" if completion.payload.get("status") == "completed" else "incomplete"
+        finally:
+            response_id = stream.usage_holder.response_id
+            await stream.aclose()
+    except ModelSourceForwardingError as exc:
+        outcome = "error"
+        error_code = _grok_probe_error_code(exc)
+    if response_id is not None and not fullmatch(r"[A-Za-z0-9_-]{1,128}", response_id):
+        response_id = None
+    response.headers["Cache-Control"] = "no-store, private"
+    return GrokProbeResponse(
+        outcome=outcome,
+        probe_id=probe_id,
+        started_at=started_at,
+        completed_at=utcnow(),
+        public_model=model,
+        actual_model=actual_model,
+        billing=setup.billing,
+        upstream_response_id=response_id,
+        error_code=error_code,
     )
 
 

@@ -8,6 +8,8 @@ import {
   GrokDevicePollRequestSchema,
   GrokDeviceStartResponseSchema,
   GrokDeviceStatusResponseSchema,
+  GrokProbeRequestSchema,
+  GrokProbeResponseSchema,
   GrokSourceSetupSchema,
   ProviderAccountDeleteResponseSchema,
   ProviderAccountOnboardRequestSchema,
@@ -17,6 +19,7 @@ import {
   ProviderAccountStateResponseSchema,
 } from "@/features/provider-accounts/schemas";
 import type {
+  GrokProbeRequest,
   ProviderAccountOnboardRequest,
   ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -86,4 +89,11 @@ export async function applyGrokCatalog(payload: GrokCatalogApplyRequest) {
     throw new Error("grok_apply_unverified");
   }
   return setup;
+}
+
+export function runGrokProbe(payload: GrokProbeRequest) {
+  return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/grok/probe`, GrokProbeResponseSchema, {
+    body: GrokProbeRequestSchema.parse(payload),
+    timeoutMs: 120_000,
+  });
 }

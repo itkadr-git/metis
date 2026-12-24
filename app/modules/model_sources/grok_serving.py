@@ -327,6 +327,7 @@ async def open_grok_source_stream(
     public_model: str,
     conversation: GrokSession | None = None,
     state_turn: GrokStateTurn | None = None,
+    required_owner: ServingOwner | None = None,
     on_route: Callable[[ServingRoute], None] | None = None,
     defer_failure_health: DeferFailureHealth | None = None,
     pool: ProviderServingPool | None = None,
@@ -348,6 +349,10 @@ async def open_grok_source_stream(
     open and stream failures hand their health update to the dispatch owner
     when present. Direct callers settle the lease immediately.
     """
+    if state_turn is not None:
+        if required_owner is not None:
+            raise ValueError("An explicit Grok owner cannot be combined with a state turn")
+        required_owner = state_turn.required_owner
     serving_pool = pool if pool is not None else _grok_serving_pool()
     model = payload.get("model")
     if not isinstance(model, str) or not model:
@@ -356,7 +361,7 @@ async def open_grok_source_stream(
         upstream_model=model if require_confirmed_model else None,
         exclusive=True,
         preference=_serving_preference(conversation),
-        required_owner=state_turn.required_owner if state_turn is not None else None,
+        required_owner=required_owner,
     )
     wire_payload = {key: value for key, value in payload.items() if key not in GROK_CACHE_FIELDS}
     if conversation is not None:
@@ -406,11 +411,11 @@ async def open_grok_source_stream(
         raise _forwarding_error(502, GROK_EGRESS_UNRESOLVED_CODE, GROK_EGRESS_UNRESOLVED_MESSAGE) from None
     try:
         current = await serving_pool.lease_is_current(lease)
+        if current and required_owner is not None:
+            current = required_owner == ServingOwner.from_lease(lease)
         if current and state_turn is not None:
             state_turn.issuer = ServingOwner.from_lease(lease)
-            current = state_turn.is_current() and (
-                state_turn.required_owner is None or state_turn.required_owner == state_turn.issuer
-            )
+            current = state_turn.is_current()
     except asyncio.CancelledError:
         await settler.settle(_HEALTH_RELEASE, scheduler=scheduler)
         raise

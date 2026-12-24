@@ -111,6 +111,31 @@ class GrokSourceSetup(DashboardModel):
     billing: GrokBillingObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class GrokProbeRequest(GrokCatalogSyncRequest, extra="forbid"):
+    api_key_id: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    model: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def _require_confirmation(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class GrokProbeResponse(DashboardModel):
+    outcome: Literal["success", "incomplete", "error"]
+    probe_id: str
+    started_at: datetime
+    completed_at: datetime
+    public_model: str
+    actual_model: str
+    billing: GrokBillingObservation | None = Field(default=None, exclude_if=lambda value: value is None)
+    upstream_response_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    error_code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class ProviderAccountView(DashboardModel):
     """One stored provider account: identity, metadata, lifecycle, timestamps.
 
