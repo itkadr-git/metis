@@ -14,7 +14,9 @@ import base64
 import json
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -245,7 +247,7 @@ def _tokens() -> XaiTokens:
     )
 
 
-def _worker(store: LocalAutologinStore, n: int, attempt_id: str, browser: FakeBrowser):
+def _worker(store: LocalAutologinStore, n: int, attempt_id: str, browser: FakeBrowser, **kwargs):
     driver_clock, driver_sleep, oauth_clock, oauth_sleep = _clocks()
     return build_local_grok_attempt_worker(
         store,
@@ -256,6 +258,7 @@ def _worker(store: LocalAutologinStore, n: int, attempt_id: str, browser: FakeBr
         oauth_sleep=oauth_sleep,
         driver_clock=driver_clock,
         driver_sleep=driver_sleep,
+        **kwargs,
     )
 
 
@@ -349,3 +352,41 @@ async def test_denied_authorization_writes_nothing(db_setup, tmp_path, fake_xai:
     for secret in PLAINTEXT_SECRETS:
         assert secret not in json.dumps(state)
     store.finish_attempt(n, attempt_id, status="failed", step="authorization_denied")
+
+
+@pytest.mark.asyncio
+async def test_direct_password_sso_persists_tokens_and_model_source(
+    db_setup, tmp_path, fake_xai: FakeXaiClient, caplog
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    store, n, attempt_id = _grok_record(tmp_path)
+    store.update_sms_settings(yescaptcha_key="test-key")
+    client = SimpleNamespace(authorize=AsyncMock(return_value=_tokens()))
+    browser = FakeBrowser(store, n, [])
+
+    await _worker(
+        store,
+        n,
+        attempt_id,
+        browser,
+        password_client_factory=lambda _: client,
+    ).run()
+
+    client.authorize.assert_awaited_once_with(EMAIL, PASSWORD)
+    rows = await _grok_rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.account_key == SUBJECT
+    encryptor = TokenEncryptor()
+    assert encryptor.decrypt(row.access_token_encrypted) == CLAIMED_ACCESS_TOKEN
+    assert encryptor.decrypt(row.refresh_token_encrypted) == REFRESH_TOKEN
+    assert encryptor.decrypt(row.id_token_encrypted) == ID_TOKEN
+    async with SessionLocal() as session:
+        source = (await session.scalars(select(ModelSource).where(ModelSource.kind == "grok_subscription"))).one()
+        assert [model.model for model in source.models] == ["grok/grok-worker"]
+    assert store.load_state(n)["state"] == "done"
+    assert store.view_onboarding(n)["state"] == "done"
+    assert browser.typed == []
+    rendered = json.dumps(store.load_state(n)) + caplog.text
+    for secret in PLAINTEXT_SECRETS + ("test-key",):
+        assert secret not in rendered

@@ -309,6 +309,7 @@ def build_local_grok_attempt_worker(
     driver_clock: Callable[[], float] = time.monotonic,
     driver_wall_clock: Callable[[], float] = time.time,
     driver_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    password_client_factory: Callable[[str], Any] | None = None,
 ) -> Any:
     """The attempt worker for one ``grok`` autologin attempt.
 
@@ -344,4 +345,11 @@ def build_local_grok_attempt_worker(
     )
     from app.modules.autologin.local.grok_password import GrokPasswordFirstWorker
 
-    return GrokPasswordFirstWorker(store, n, attempt_id, fallback)
+    return GrokPasswordFirstWorker(
+        store,
+        n,
+        attempt_id,
+        fallback,
+        client_factory=password_client_factory,
+        service_factory=service_factory,
+    )

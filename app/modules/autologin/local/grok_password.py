@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from html.parser import HTMLParser
@@ -28,7 +29,12 @@ from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.onboarding import ProviderAccountImport, ProviderAccountOnboardingService
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.autologin.local.driver import AttemptFailed
-from app.modules.autologin.local.grok_worker import GROK_PROVIDER_KEY, onboard_local_grok
+from app.modules.autologin.local.grok_worker import (
+    GROK_PROVIDER_KEY,
+    ServiceFactory,
+    onboard_local_grok,
+    open_grok_onboarding_service,
+)
 from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
 
 _ACCOUNTS_URL = "https://accounts.x.ai"
@@ -322,12 +328,14 @@ class GrokPasswordFirstWorker:
         fallback: Any,
         *,
         client_factory: Callable[[str], Any] | None = None,
+        service_factory: ServiceFactory = open_grok_onboarding_service,
     ) -> None:
         self._store = store
         self._n = n
         self._attempt_id = attempt_id
         self._fallback = fallback
         self._client_factory = client_factory
+        self._service_factory = service_factory
 
     async def run(self) -> None:
         key = self._store.yescaptcha_key()
@@ -355,9 +363,20 @@ class GrokPasswordFirstWorker:
             raise AttemptFailed(exc.code, str(exc), permanent=exc.permanent) from None
         if self._store.current_attempt() != {"n": self._n, "attempt_id": self._attempt_id}:
             raise LocalAutologinConflictError("Autologin attempt is no longer owned")
+        await self._sync_catalog(str(json.loads(summary)["account_key"]))
         await onboard_local_grok(self._store, self._n, summary)
         if not self._store.finish_attempt(self._n, self._attempt_id, status="done"):
             raise LocalAutologinConflictError("Autologin attempt is no longer owned")
+
+    async def _sync_catalog(self, account_key: str) -> None:
+        try:
+            async with self._service_factory() as service:
+                await service.sync_catalog(account_key)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Grok catalog setup failed after password onboarding exception_type=%s",
+                type(exc).__name__,
+            )
 
     async def _persist(self, tokens: XaiTokens) -> bytes:
         access_claims = extract_xai_account_claims(tokens.access_token)

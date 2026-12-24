@@ -234,11 +234,13 @@ async def test_worker_finishes_owned_direct_login(tmp_path) -> None:
     worker._persist = AsyncMock(
         return_value=json.dumps({"provider": "grok", "account_key": "subject", "account_created": True}).encode()
     )
+    worker._sync_catalog = AsyncMock()
 
     await worker.run()
 
     assert store.load_state(n)["state"] == "done"
     assert store.view_onboarding(n)["state"] == "done"
+    worker._sync_catalog.assert_awaited_once_with("subject")
     fallback.run.assert_not_awaited()
 
 
