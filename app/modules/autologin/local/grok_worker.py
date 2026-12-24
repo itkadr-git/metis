@@ -309,7 +309,7 @@ def build_local_grok_attempt_worker(
     driver_clock: Callable[[], float] = time.monotonic,
     driver_wall_clock: Callable[[], float] = time.time,
     driver_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-) -> AttemptWorker:
+) -> Any:
     """The attempt worker for one ``grok`` autologin attempt.
 
     Same ``AttemptWorker`` contract as the ChatGPT builder: the route settings
@@ -320,7 +320,7 @@ def build_local_grok_attempt_worker(
     """
 
     oauth = LocalGrokDeviceOAuthFlow(store, service_factory, clock=oauth_clock, sleep=oauth_sleep)
-    return AttemptWorker(
+    fallback = AttemptWorker(
         store,
         n,
         attempt_id,
@@ -342,3 +342,6 @@ def build_local_grok_attempt_worker(
         route_resolver=route_resolver,
         allow_direct_egress=allow_direct_egress,
     )
+    from app.modules.autologin.local.grok_password import GrokPasswordFirstWorker
+
+    return GrokPasswordFirstWorker(store, n, attempt_id, fallback)
