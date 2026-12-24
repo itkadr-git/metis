@@ -42,12 +42,12 @@ async def test_only_released_provider_specific_routes_are_exposed(async_client: 
     assert response.status_code == 200, response.text
     paths = response.json()["paths"]
     assert "post" in paths[f"{_ACCOUNTS}/grok/auth/start"]
-    prefixes = tuple(f"{_ACCOUNTS}/{provider}" for provider in (*_FUTURE_PROVIDERS, "copilot"))
+    assert "post" in paths[f"{_ACCOUNTS}/cursor/onboard"]
+    prefixes = tuple(f"{_ACCOUNTS}/{provider}" for provider in ("gemini", "antigravity", "github_copilot", "copilot"))
     excluded = {path for path in paths if any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)}
     assert not excluded
 
     for method, suffix in (
-        ("POST", "cursor/onboard"),
         ("POST", "gemini/auth/start"),
         ("POST", "antigravity/activation/scope-check"),
         ("POST", "antigravity/promo/scope-check/start"),

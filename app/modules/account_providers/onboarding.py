@@ -136,18 +136,29 @@ class ProviderAccountImport:
 
 
 @dataclass(frozen=True, slots=True)
+class OnboardedProviderAccountMetadata:
+    email: str | None
+    display_name: str | None
+    identity_subject: str | None
+    last_refresh: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class OnboardedProviderAccount:
     """Outcome of one onboarding call, in domain terms.
 
-    Carries identity and lifecycle facts only -- the mapped snapshot, what
-    the import did (`created`), and the lifecycle state the record had
-    before the import (`None` when the import inserted the record) -- so the
-    value is safe to render, log, or carry in long-lived context.
+    Carries the mapped snapshot, what the import did (`created`), the
+    lifecycle state the record had before the import (`None` when it inserted
+    the record), and non-secret stored metadata for the API response. It never
+    carries plaintext or ciphertext credentials.
     """
 
     snapshot: ProviderAccountSnapshot
     created: bool
     previous_state: ProviderAccountState | None
+    metadata: OnboardedProviderAccountMetadata
 
 
 # Stored states a reimport never moves: `active` is already serving, and a
@@ -229,6 +240,14 @@ class ProviderAccountOnboardingService:
             snapshot=self._repository.to_snapshot(row),
             created=existing is None,
             previous_state=previous_state,
+            metadata=OnboardedProviderAccountMetadata(
+                email=row.email,
+                display_name=row.display_name,
+                identity_subject=row.identity_subject,
+                last_refresh=row.last_refresh,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            ),
         )
 
     async def _reject_duplicate_identity(self, descriptor: ProviderDescriptor, request: ProviderAccountImport) -> None:

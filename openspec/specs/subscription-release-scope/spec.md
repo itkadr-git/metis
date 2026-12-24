@@ -1,12 +1,12 @@
 ## Purpose
 
-Define the operator, serving and upgrade boundaries of the Codex and Grok build when existing data also includes other providers.
+Define the operator, serving and upgrade boundaries of the Codex and Grok build with Cursor account onboarding when existing data also includes other providers.
 
 ## Requirements
 
 ### Requirement: The isolated build exposes only released subscription connectors
 
-The build SHALL retain the existing Codex transport, general OpenAI-compatible sources and the Grok subscription journey. It MUST NOT expose dedicated Cursor, Gemini, Antigravity or GitHub Copilot onboarding, activation, autologin workers or subscription serving. The dashboard SHALL offer only released connectors. The build MUST NOT include credentials for excluded provider integrations.
+The build SHALL retain the existing Codex transport, general OpenAI-compatible sources, the Grok subscription journey and Cursor user-API-key account onboarding. It MUST NOT expose Cursor subscription serving or dedicated Gemini, Antigravity or GitHub Copilot onboarding, activation, autologin workers or subscription serving. The dashboard SHALL offer only released connectors. The build MUST NOT include credentials for excluded provider integrations.
 
 #### Scenario: An operator creates a model source
 
@@ -17,7 +17,7 @@ The build SHALL retain the existing Codex transport, general OpenAI-compatible s
 #### Scenario: An operator opens the account interface
 
 - **WHEN** the installed build serves the dashboard and its API
-- **THEN** Grok device authorization is available and excluded provider-specific login and activation actions are absent
+- **THEN** Grok device authorization and Cursor account onboarding are available and excluded provider-specific login and activation actions are absent
 - **AND** provider descriptors remain available for storage compatibility
 
 ### Requirement: Assembly preserves compatibility and version identity

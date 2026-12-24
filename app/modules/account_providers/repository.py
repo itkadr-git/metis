@@ -178,8 +178,10 @@ class ProviderAccountRepository:
             row.last_refresh = refreshed_at
             row.access_expires_at = access_expires_at
             row.provider_project_id = provider_project_id
-        await self._session.commit()
+        await self._session.flush()
         await self._session.refresh(row)
+        self._session.expunge(row)
+        await self._session.commit()
         return row
 
     async def get(self, provider_key: ProviderKey | str, account_key: str) -> ProviderAccount | None:

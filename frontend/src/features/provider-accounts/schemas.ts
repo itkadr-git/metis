@@ -11,12 +11,13 @@ export const PROVIDER_ACCOUNT_STATES = [
 export type ProviderAccountState = (typeof PROVIDER_ACCOUNT_STATES)[number];
 
 export const GROK_PROVIDER_KEY = "grok";
+export const CURSOR_PROVIDER_KEY = "cursor";
 
 export const PROVIDER_ACCOUNT_PROVIDERS = [
   { value: GROK_PROVIDER_KEY, labelKey: "providerAccounts.providers.grok" },
   { value: "gemini", labelKey: "providerAccounts.providers.gemini" },
   { value: "antigravity", labelKey: "providerAccounts.providers.antigravity" },
-  { value: "cursor", labelKey: "providerAccounts.providers.cursor" },
+  { value: CURSOR_PROVIDER_KEY, labelKey: "providerAccounts.providers.cursor" },
   { value: "github_copilot", labelKey: "providerAccounts.providers.githubCopilot" },
 ] as const;
 
@@ -151,6 +152,44 @@ export const ProviderAccountOnboardResponseSchema = z.object({
   created: z.boolean(),
   previousState: z.enum(PROVIDER_ACCOUNT_STATES).or(z.string()).nullable().optional(),
 });
+
+export const CursorAccountOnboardRequestSchema = z.object({
+  accountKey: ProviderAccountOnboardRequestSchema.shape.accountKey.regex(/\S/),
+  apiKey: z.string().max(64 * 1024).regex(/\S/),
+});
+export type CursorAccountOnboardRequest = z.infer<typeof CursorAccountOnboardRequestSchema>;
+
+const cursorAmount = z.int().nullable();
+const CursorUsageSchema = z.object({
+  billingCycleStartMs: z.int().min(-8.64e15).max(8.64e15).nullable(),
+  billingCycleEndMs: z.int().min(-8.64e15).max(8.64e15).nullable(),
+  enabled: z.boolean().nullable(),
+  planUsage: z.object({
+    totalSpend: cursorAmount,
+    includedSpend: cursorAmount,
+    bonusSpend: cursorAmount,
+    remaining: cursorAmount,
+    limit: cursorAmount,
+    remainingBonus: z.boolean().nullable(),
+    autoPercentUsed: z.number().nullable(),
+    apiPercentUsed: z.number().nullable(),
+    totalPercentUsed: z.number().nullable(),
+  }),
+  spendLimitUsage: z.object({
+    totalSpend: cursorAmount,
+    pooledLimit: cursorAmount,
+    pooledUsed: cursorAmount,
+    pooledRemaining: cursorAmount,
+    individualLimit: cursorAmount,
+    individualUsed: cursorAmount,
+    individualRemaining: cursorAmount,
+  }).nullable(),
+});
+
+export const CursorAccountOnboardResponseSchema = ProviderAccountOnboardResponseSchema.extend({
+  usage: CursorUsageSchema,
+});
+export type CursorAccountOnboardResponse = z.infer<typeof CursorAccountOnboardResponseSchema>;
 
 export const ProviderAccountDeleteResponseSchema = z.object({
   provider: z.string(),

@@ -25,6 +25,15 @@ account key and carry neither refresh token nor identity subject.
   and allowlisted code, the store is unchanged, and no provider-account
   audit event is written
 
+#### Scenario: A storage failure does not expose SQL parameters
+
+- **GIVEN** successful exchange and usage proof followed by a database write
+  failure containing encrypted credential parameters
+- **WHEN** the route is answered
+- **THEN** a fixed unavailable envelope is returned, the store is unchanged,
+  no audit event is written, and neither raw credentials nor ciphertext
+  parameters appear in the response or logs
+
 #### Scenario: Blank inputs are refused before any upstream call
 
 - **GIVEN** an onboarding request with a blank API key or a blank account
@@ -110,14 +119,49 @@ audit event.
 
 ## MODIFIED Requirements
 
+### Requirement: Provider account mutations write audit events
+
+Each completed provider account mutation SHALL write one audit event --
+`provider_account_onboarded` for an onboard/import,
+`provider_account_deleted` for a deletion, and
+`provider_account_state_changed` for a lifecycle state transition --
+carrying the dashboard actor, a `provider_account` target of the provider
+key and account key, and identity/lifecycle details only. A request
+refused before a mutation SHALL write no provider account audit event.
+
+#### Scenario: Onboarding, deletion, and state transitions are audited
+
+- **GIVEN** a dashboard principal with admin and write access
+- **WHEN** an account is onboarded, state-transitioned, and then deleted,
+  and the deletion is repeated
+- **THEN** one `provider_account_onboarded` event, one
+  `provider_account_state_changed` event naming the previous and target
+  states, and two `provider_account_deleted` events are recorded with the
+  pair as target and the outcome as the detail
+
+#### Scenario: Provider account audit targets fit the storage limit
+
+- **GIVEN** a completed provider account mutation
+- **WHEN** the audit target is recorded
+- **THEN** the target is `provider:accountKey` if it fits 128 characters, otherwise `provider:sha256:<hex>` with the lowercase SHA-256 digest of the UTF-8 account key
+- **AND** the details retain the full account key
+
+#### Scenario: Refused mutations leave no audit event
+
+- **GIVEN** a principal without dashboard write access
+- **WHEN** an onboard, delete, or state request is refused
+- **THEN** no provider account audit event is written and the store is
+  unchanged
+
 ### Requirement: The dashboard renders provider accounts on the accounts page
 
 The accounts page SHALL show provider accounts with identity, lifecycle,
-timestamps and a provider filter. Dashboard admins MAY read it; add/delete
-SHALL require write access. Credential inputs SHALL be write-only and cleared
-after success and close. Cursor SHALL use its dedicated onboarding route and
-safe usage summary. Deletion SHALL require confirmation. The section SHALL NOT
-expose credentials or add OAuth, routing or lifecycle controls.
+timestamps and a provider filter. Dashboard admins MAY read it; add and
+delete SHALL require write access. Credential inputs SHALL be write-only and
+cleared after success and close. Cursor SHALL use its dedicated onboarding
+route; GitHub Copilot SHALL use the device-flow branch without token inputs.
+Deletion SHALL require confirmation. The section SHALL NOT expose credentials
+or add OAuth, routing or lifecycle controls.
 
 #### Scenario: Stored facts and provider filter render
 
@@ -146,10 +190,22 @@ expose credentials or add OAuth, routing or lifecycle controls.
 - **WHEN** the Cursor onboarding route refuses with a safe error envelope
 - **THEN** the dialog stays open, shows the safe message, keeps the masked API key for a corrected retry, and renders no API-key value as text
 
+#### Scenario: Offline submission does not queue credentials
+
+- **WHEN** the operator submits the Cursor form while the browser is offline
+- **THEN** the request settles immediately as a failure instead of remaining queued for automatic replay
+- **AND** the operator can close the dialog, clearing the form and mutation cache
+
 #### Scenario: The Cursor success shows the safe usage summary and clears the API key
 
 - **WHEN** a Cursor onboarding succeeds
 - **THEN** the dialog renders the numeric-safe usage summary (billing-cycle bounds, included and remaining amounts, total percent, enabled flag) without upstream text, and closing it leaves no API-key value in the form
+
+#### Scenario: The Copilot branch collects the account key without token inputs
+
+- **GIVEN** an operator with write access who selects GitHub Copilot in the add form
+- **WHEN** the form renders
+- **THEN** only the account key is offered and no access, refresh, or ID token input is rendered
 
 #### Scenario: Deletion requires confirmation
 

@@ -197,6 +197,45 @@ class ProviderAccountOnboardResponse(DashboardModel):
     previous_state: ProviderAccountState | None = None
 
 
+class CursorAccountOnboardRequest(DashboardModel, extra="forbid", validate_by_name=False):
+    account_key: str = Field(min_length=1, max_length=512, pattern=r"\S")
+    api_key: str = Field(min_length=1, max_length=_TOKEN_FIELD_MAX_LENGTH, pattern=r"\S", repr=False)
+
+
+class CursorPlanUsageView(DashboardModel, from_attributes=True):
+    total_spend: int | None
+    included_spend: int | None
+    bonus_spend: int | None
+    remaining: int | None
+    limit: int | None
+    remaining_bonus: bool | None
+    auto_percent_used: float | None
+    api_percent_used: float | None
+    total_percent_used: float | None
+
+
+class CursorSpendLimitUsageView(DashboardModel, from_attributes=True):
+    total_spend: int | None
+    pooled_limit: int | None
+    pooled_used: int | None
+    pooled_remaining: int | None
+    individual_limit: int | None
+    individual_used: int | None
+    individual_remaining: int | None
+
+
+class CursorUsageView(DashboardModel, from_attributes=True):
+    billing_cycle_start_ms: int | None
+    billing_cycle_end_ms: int | None
+    enabled: bool | None
+    plan_usage: CursorPlanUsageView
+    spend_limit_usage: CursorSpendLimitUsageView | None
+
+
+class CursorAccountOnboardResponse(ProviderAccountOnboardResponse):
+    usage: CursorUsageView
+
+
 class ProviderAccountDeleteResponse(DashboardModel):
     """Explicit, idempotent delete outcome for one (provider, account key)."""
 

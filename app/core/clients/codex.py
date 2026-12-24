@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import secrets
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Mapping
 from urllib.parse import urlencode
@@ -14,6 +15,7 @@ from multidict import CIMultiDict
 from python_socks import ProxyType
 from yarl import URL
 
+from app.core.clients.http import without_default_authorization
 from app.core.clients.native_egress import (
     NativeEgressClient,
     NativeEgressError,
@@ -157,6 +159,12 @@ class _SessionOwnedContent:
         self._response = response
         self._session = session
 
+    async def read(self, size: int) -> bytes:
+        return await self._response.content.read(size)
+
+    def at_eof(self) -> bool:
+        return self._response.content.at_eof()
+
     def iter_chunked(self, size: int) -> Any:
         return self._iter_and_close(self._response.content.iter_chunked(size))
 
@@ -252,6 +260,7 @@ class CodexClient:
         route: ResolvedUpstreamRoute,
         native_sse: NativeSseOptions | None = None,
         client_scope: str | None = None,
+        strip_default_authorization: bool = False,
         **kwargs: Any,
     ) -> CodexRequestResult:
         if route is None:
@@ -307,12 +316,18 @@ class CodexClient:
                     )
                 else:
                     try:
-                        response = await self._session.request(
-                            method,
-                            url,
-                            **endpoint.aiohttp_proxy_kwargs(),
-                            **aiohttp_kwargs,
+                        session_context = (
+                            without_default_authorization(self._session)
+                            if strip_default_authorization
+                            else nullcontext(self._session)
                         )
+                        async with session_context as session:
+                            response = await session.request(
+                                method,
+                                url,
+                                **endpoint.aiohttp_proxy_kwargs(),
+                                **aiohttp_kwargs,
+                            )
                     except Exception as exc:
                         raise _transport_error(
                             "request",

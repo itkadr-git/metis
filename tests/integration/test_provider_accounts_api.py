@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from hashlib import sha256
 
 import pytest
 from fastapi import FastAPI
@@ -407,6 +408,26 @@ async def test_mutations_require_write_access(async_client: AsyncClient, app_ins
     assert listed.status_code == 200, listed.text
     assert listed.json() == {"accounts": []}
     assert await _audit_rows(MUTATION_ACTIONS) == []
+
+
+@pytest.mark.asyncio
+async def test_long_account_key_has_stable_audit_target_across_mutations(async_client: AsyncClient) -> None:
+    key = "a" * 512
+    created = await async_client.post(ONBOARD_URL, json=_onboard_payload(accountKey=key))
+    assert created.status_code == 200
+    assert created.json()["account"]["accountKey"] == key
+    assert (await _set_state(async_client, "gemini", key, "paused")).status_code == 200
+    assert (await async_client.delete(f"{LIST_URL}/gemini/{key}")).status_code == 200
+    events = await _audit_rows(MUTATION_ACTIONS)
+    assert [event.action for event in events] == [
+        "provider_account_onboarded",
+        "provider_account_state_changed",
+        "provider_account_deleted",
+    ]
+    expected = f"gemini:sha256:{sha256(key.encode()).hexdigest()}"
+    for event in events:
+        assert event.target_id == expected
+        assert _details(event)["account_key"] == key
 
 
 @pytest.mark.asyncio

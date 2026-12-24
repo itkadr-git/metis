@@ -17,6 +17,7 @@ import certifi
 from aiohappyeyeballs.types import AddrInfoType
 from aiohttp_retry import RetryClient
 from aiohttp_socks import ProxyConnector
+from multidict import CIMultiDict
 
 from app.core.config.settings import Settings, get_settings
 from app.core.types import JsonObject
@@ -391,6 +392,37 @@ async def lease_http_session(
         return
     async with lease_http_client() as client:
         yield client.session
+
+
+@contextlib.asynccontextmanager
+async def without_default_authorization(session: aiohttp.ClientSession) -> AsyncGenerator[aiohttp.ClientSession]:
+    if not isinstance(headers := getattr(session, "headers", None), CIMultiDict) or "Authorization" not in headers:
+        yield session
+        return
+    if session.closed:
+        raise RuntimeError("Session is closed")
+    headers = CIMultiDict(session.headers)
+    headers.popall("Authorization")
+    # aiohttp has no public getters for the session's configured default proxy.
+    async with aiohttp.ClientSession(
+        connector=session.connector,
+        connector_owner=False,
+        headers=headers,
+        trust_env=session.trust_env,
+        proxy=session._default_proxy,
+        proxy_auth=session._default_proxy_auth,
+        skip_auto_headers=session.skip_auto_headers,
+        trace_configs=session.trace_configs,
+        cookie_jar=session.cookie_jar,
+        auto_decompress=session.auto_decompress,
+        json_serialize=session.json_serialize,
+        version=aiohttp.HttpVersion(*session.version),
+        timeout=session.timeout,
+        max_field_size=session._max_field_size,
+        max_line_size=session._max_line_size,
+        max_headers=session._max_headers,
+    ) as isolated:
+        yield isolated
 
 
 @contextlib.asynccontextmanager

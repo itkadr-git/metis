@@ -63,13 +63,16 @@ Observed payloads vary: free plans can omit `limit`, teams carry
 optional except the `planUsage` block, whose absence or malformed shape is an
 invalid response rather than a fabricated snapshot. Amounts stay integer
 cents and cycle bounds stay unix milliseconds -- no currency or timezone
-interpretation is invented at the client layer.
+interpretation is invented at the client layer. Optional bounds outside the
+JavaScript Date range are omitted so the backend response remains valid for
+the dashboard consumer.
 
 ### Every response read is bounded
 
 Token and usage payloads are small JSON documents. The reader caps each body
-at a fixed byte limit and fails oversized responses as invalid instead of
-reading unbounded memory from a misbehaving or hostile endpoint.
+at a fixed byte limit and fails oversized responses as invalid. If EOF is
+not yet visible at the limit, one additional byte is probed without adding
+it to the body buffer. An empty read confirms that the complete body fits.
 
 ### Error messages are fixed; only allowlisted codes pass through
 

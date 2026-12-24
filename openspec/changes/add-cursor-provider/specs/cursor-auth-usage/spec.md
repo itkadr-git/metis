@@ -94,6 +94,19 @@ block is missing or malformed SHALL fail as `invalid_response`.
   type, the enabled flag and the display message
 - **AND** unknown fields are ignored
 
+#### Scenario: An out-of-range optional cycle bound is omitted
+
+- **WHEN** a numeric cycle bound is outside the JavaScript Date range of
+  ±8,640,000,000,000,000 milliseconds
+- **THEN** the snapshot carries `None` for that optional bound and retains the
+  remaining valid usage fields
+
+#### Scenario: A plan amount outside the safe integer range fails closed
+
+- **WHEN** a plan amount is outside ±9,007,199,254,740,991 cents
+- **THEN** the fetch raises an `invalid_response` error instead of returning
+  numeric data the dashboard cannot represent exactly
+
 #### Scenario: Missing plan usage fails closed
 
 - **WHEN** the endpoint answers 200 without a `planUsage` object
@@ -109,15 +122,22 @@ block is missing or malformed SHALL fail as `invalid_response`.
 
 ### Requirement: Response reads are bounded and oversized bodies fail closed
 
-Every Cursor response body read SHALL stop at a fixed byte limit, and a body
-that exceeds it SHALL fail as `invalid_response` regardless of status,
-leaving no unbounded read behind.
+The client SHALL buffer at most the fixed byte limit per Cursor response
+body. At that limit it MAY read one byte without buffering it to confirm EOF.
+If the body exceeds the limit, the client SHALL raise `invalid_response`
+regardless of status.
 
 #### Scenario: Oversized success body is rejected
 
 - **WHEN** a 200 response body exceeds the fixed byte limit
 - **THEN** the call raises an `invalid_response` error naming the size limit
-  and the read stops at the cap
+  after reading at most one byte past the cap
+
+#### Scenario: An exact-limit body with delayed EOF is accepted
+
+- **WHEN** a valid 200 response body is exactly at the limit and EOF is not
+  visible until the next read
+- **THEN** the empty probe confirms EOF and the client parses the body
 
 ### Requirement: All exchanges stay behind the egress opt-in guard
 

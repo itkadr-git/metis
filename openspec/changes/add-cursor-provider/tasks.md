@@ -38,5 +38,7 @@
 ## 3. Verification
 
 - [x] 3.1 Run Ruff check/format, `ty check`, and the new unit suite.
-- [x] 3.2 Validate the change with OpenSpec strict mode and the canonical
-  specs tree.
+- [x] 3.2 Validate this change and its canonical `cursor-auth-usage` spec in
+  OpenSpec strict mode. The full canonical tree passes in CI's non-strict
+  mode; strict mode still rejects the same 60 pre-existing specs as on the
+  clean base (`c055acf`).

@@ -20,6 +20,7 @@ backup and any frontend are separate changes.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from re import fullmatch
 from typing import Literal
 from uuid import uuid4
@@ -36,6 +37,7 @@ from app.core.auth.dependencies import (
     set_dashboard_error_format,
     validate_dashboard_session,
 )
+from app.core.clients.cursor import CursorClientError
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import (
     AppError,
@@ -44,12 +46,14 @@ from app.core.exceptions import (
     DashboardNotFoundError,
     DashboardPermissionError,
     DashboardServiceUnavailableError,
+    DashboardUpstreamError,
 )
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.time import utcnow
 from app.db.models import ProviderAccount
 from app.db.session import SessionLocal, get_session
 from app.modules.account_providers.activations import ProviderActivationRepository
+from app.modules.account_providers.cursor import CursorAccountOnboardingService
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import (
     AccountProviderError,
@@ -60,11 +64,15 @@ from app.modules.account_providers.errors import (
 from app.modules.account_providers.onboarding import (
     DuplicateProviderAccountIdentityError,
     IncompleteProviderAccountCredentialsError,
+    OnboardedProviderAccount,
     ProviderAccountImport,
     ProviderAccountOnboardingService,
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
+    CursorAccountOnboardRequest,
+    CursorAccountOnboardResponse,
+    CursorUsageView,
     GrokProbeRequest,
     GrokProbeResponse,
     ProviderAccountDeleteResponse,
@@ -159,7 +167,10 @@ def _view(repository: ProviderAccountRepository, row: ProviderAccount) -> Provid
 
 
 def _target_id(provider: str, account_key: str) -> str:
-    return f"{provider}:{account_key}"
+    target = f"{provider}:{account_key}"
+    if len(target) <= 128:
+        return target
+    return f"{provider}:sha256:{sha256(account_key.encode('utf-8')).hexdigest()}"
 
 
 @router.get("", response_model=ProviderAccountsResponse)
@@ -231,23 +242,71 @@ async def onboard_provider_account(
         )
     except AccountProviderError as exc:
         raise _dashboard_error(exc) from exc
-    row = await context.repository.get(payload.provider, payload.account_key)
-    if row is None:  # pragma: no cover - the onboarding commit precedes this read
-        raise DashboardNotFoundError("Provider account not found", code="provider_account_not_found")
+    return await _finish_onboarding(context, request, principal, result, "provider_account_onboarded")
+
+
+@router.post("/cursor/onboard", response_model=CursorAccountOnboardResponse)
+async def onboard_cursor_account(
+    payload: CursorAccountOnboardRequest,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> CursorAccountOnboardResponse:
+    try:
+        result = await CursorAccountOnboardingService(context.service).onboard_account(
+            api_key=payload.api_key, account_key=payload.account_key
+        )
+    except CursorClientError as exc:
+        raise DashboardUpstreamError(exc.message, code=exc.code) from None
+    except AccountProviderError as exc:
+        raise _dashboard_error(exc) from exc
+    except SQLAlchemyError:
+        raise DashboardServiceUnavailableError(
+            "Cursor account could not be stored", code="cursor_onboarding_unavailable"
+        ) from None
+    stored = await _finish_onboarding(context, request, principal, result.account, "cursor_provider_account_onboarded")
+    return CursorAccountOnboardResponse(
+        account=stored.account,
+        created=stored.created,
+        previous_state=stored.previous_state,
+        usage=CursorUsageView.model_validate(result.usage),
+    )
+
+
+async def _finish_onboarding(
+    context: ProviderAccountsContext,
+    request: Request,
+    principal: DashboardPrincipal,
+    result: OnboardedProviderAccount,
+    action: str,
+) -> ProviderAccountOnboardResponse:
+    provider = result.snapshot.provider.key.value
+    account_key = result.snapshot.account_key
     AuditService.log_async(
-        "provider_account_onboarded",
+        action,
         actor_ip=request.client.host if request.client else None,
         actor=AuditActor.from_principal(principal),
-        target=AuditTarget("provider_account", _target_id(payload.provider, payload.account_key)),
+        target=AuditTarget("provider_account", _target_id(provider, account_key)),
         details={
-            "provider": payload.provider,
-            "account_key": payload.account_key,
+            "provider": provider,
+            "account_key": account_key,
             "created": result.created,
             "previous_state": None if result.previous_state is None else result.previous_state.value,
         },
     )
     return ProviderAccountOnboardResponse(
-        account=_view(context.repository, row),
+        account=ProviderAccountView(
+            provider=provider,
+            account_key=account_key,
+            state=result.snapshot.state,
+            email=result.metadata.email,
+            display_name=result.metadata.display_name,
+            identity_subject=result.metadata.identity_subject,
+            last_refresh=result.metadata.last_refresh,
+            created_at=result.metadata.created_at,
+            updated_at=result.metadata.updated_at,
+        ),
         created=result.created,
         previous_state=result.previous_state,
     )

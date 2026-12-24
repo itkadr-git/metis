@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
@@ -12,6 +12,7 @@ import {
   createProviderAccount,
 } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
+import { formatDateTimeInline } from "@/utils/formatters";
 
 const READ_ONLY_PERMISSIONS = ["read", "accounts:read:all", "conversations:read:all", "dashboard:read:all"];
 
@@ -66,11 +67,12 @@ function renderSection() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <ProviderAccountsSection />
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 beforeEach(() => {
@@ -84,11 +86,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   server.resetHandlers();
 });
 
+async function openCursorForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByTestId("provider-accounts-add"));
+  await user.click(screen.getByRole("combobox", { name: "Provider" }));
+  await user.click(await screen.findByRole("option", { name: "Cursor" }));
+  return screen.getByLabelText("Cursor user API key");
+}
+
 describe("ProviderAccountsSection", () => {
-  it("offers only Grok in the add dialog", async () => {
+  it("offers Grok and Cursor in the add dialog", async () => {
     const store = storedAccountsState();
     server.use(...store.handlers);
     const user = userEvent.setup();
@@ -100,8 +110,128 @@ describe("ProviderAccountsSection", () => {
     await user.click(within(dialog).getByRole("combobox", { name: "Provider" }));
 
     expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
-      "Grok",
+      "Grok", "Cursor",
     ]);
+  });
+
+  it("submits only Cursor credentials and shows safe billing facts", async () => {
+    const user = userEvent.setup();
+    const generic = vi.fn();
+    const requests: unknown[] = [];
+    const start = Date.UTC(2026, 0, 1);
+    const end = Date.UTC(2026, 1, 1);
+    const store = storedAccountsState();
+    server.use(
+      http.post("/api/provider-accounts/onboard", () => {
+        generic();
+        return new HttpResponse(null, { status: 500 });
+      }),
+      http.post("/api/provider-accounts/cursor/onboard", async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({
+          account: createProviderAccount({ provider: "cursor", accountKey: "work" }),
+          created: true,
+          previousState: null,
+          usage: {
+            billingCycleStartMs: start, billingCycleEndMs: end, enabled: false,
+            planUsage: {
+              totalSpend: 125, includedSpend: 125, bonusSpend: 0, remaining: 375, limit: 500,
+              remainingBonus: false, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: 25,
+              message: "upstream text",
+            },
+            spendLimitUsage: null,
+            raw: "upstream text",
+          },
+        });
+      }),
+      ...store.handlers,
+    );
+    const { queryClient: client } = renderSection();
+    const key = await openCursorForm(user);
+    expect(key).toHaveAttribute("type", "password");
+    expect(screen.getByRole("dialog").querySelectorAll("input")).toHaveLength(2);
+    await user.type(screen.getByLabelText("Account key"), "work");
+    await user.type(key, "test-cursor-secret");
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await screen.findByText("Usage tracking disabled");
+    expect(client.getMutationCache().getAll().length).toBe(0);
+    expect(requests).toEqual([{ accountKey: "work", apiKey: "test-cursor-secret" }]);
+    expect(generic).not.toHaveBeenCalled();
+    expect(store.listRequests.length).toBeGreaterThan(1);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("$1.25");
+    expect(dialog).toHaveTextContent("$3.75");
+    expect(dialog).toHaveTextContent("25%");
+    expect(dialog).toHaveTextContent(formatDateTimeInline(new Date(start).toISOString()));
+    expect(dialog).toHaveTextContent(formatDateTimeInline(new Date(end).toISOString()));
+    expect(dialog).not.toHaveTextContent("upstream text");
+    expect(document.body).not.toHaveTextContent("test-cursor-secret");
+    expect(screen.queryByLabelText("Cursor user API key")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    const reopened = await openCursorForm(user);
+    expect(reopened).toHaveValue("");
+    expect(screen.queryByText("Usage tracking disabled")).not.toBeInTheDocument();
+    await user.type(reopened, "another-test-key");
+    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    await user.click(await screen.findByRole("option", { name: "Grok" }));
+    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    expect(screen.getByLabelText("Cursor user API key")).toHaveValue("");
+    expect(screen.queryByText("Usage tracking disabled")).not.toBeInTheDocument();
+  });
+
+  it("keeps a failed Cursor key masked for retry and clears it on close", async () => {
+    const user = userEvent.setup();
+    const retry = vi.fn();
+    server.use(
+      ...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/onboard", async ({ request }) => {
+        retry(await request.json());
+        return HttpResponse.json({ error: { code: "failed", message: "upstream test-cursor-secret" } }, { status: 502 });
+      }),
+    );
+    renderSection();
+    const key = await openCursorForm(user);
+    await user.type(screen.getByLabelText("Account key"), "work");
+    await user.type(key, "test-cursor-secret");
+    const submit = screen.getByRole("button", { name: "Add account" });
+    await user.click(submit);
+    await screen.findByText("Failed to add provider account");
+    expect(key).toHaveAttribute("type", "password");
+    expect(key).toHaveValue("test-cursor-secret");
+    expect(document.body).not.toHaveTextContent("test-cursor-secret");
+    await user.click(submit);
+    await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
+    expect(retry).toHaveBeenLastCalledWith({ accountKey: "work", apiKey: "test-cursor-secret" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.keyboard("{Escape}");
+    expect(await openCursorForm(user)).toHaveValue("");
+    expect(screen.queryByText("Failed to add provider account")).not.toBeInTheDocument();
+  });
+
+  it("does not queue Cursor credentials while offline and clears them on close", async () => {
+    const user = userEvent.setup();
+    const post = vi.fn();
+    server.use(
+      ...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/onboard", () => {
+        post();
+        return HttpResponse.error();
+      }),
+    );
+    const { queryClient } = renderSection();
+    const key = await openCursorForm(user);
+    await user.type(screen.getByLabelText("Account key"), "work");
+    await user.type(key, "test-cursor-secret");
+    onlineManager.setOnline(false);
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+
+    await screen.findByText("Failed to add provider account");
+    expect(post).toHaveBeenCalledOnce();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+    expect(await openCursorForm(user)).toHaveValue("");
   });
 
   it("displays legacy identities and states without offering any row actions", async () => {
@@ -264,7 +394,12 @@ describe("ProviderAccountsSection", () => {
   it("adds an account, submits credentials once, and clears token inputs", async () => {
     const store = storedAccountsState([]);
     const onboardBodies: Record<string, unknown>[] = [];
+    const cursor = vi.fn();
     server.use(
+      http.post("/api/provider-accounts/cursor/onboard", () => {
+        cursor();
+        return new HttpResponse(null, { status: 500 });
+      }),
       http.post("/api/provider-accounts/onboard", async ({ request }) => {
         onboardBodies.push((await request.json()) as Record<string, unknown>);
         return HttpResponse.json({
@@ -278,7 +413,10 @@ describe("ProviderAccountsSection", () => {
     const user = userEvent.setup();
 
     renderSection();
-    await user.click(await screen.findByTestId("provider-accounts-add"));
+    await user.type(await openCursorForm(user), "test-cursor-secret");
+    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    await user.click(await screen.findByRole("option", { name: "Grok" }));
+    expect(screen.queryByLabelText("Cursor user API key")).not.toBeInTheDocument();
     await user.type(await screen.findByLabelText("Account key"), "new-acct");
     await user.type(screen.getByLabelText("Access token"), "sk-test-access-value");
     await user.type(screen.getByLabelText("Refresh token"), "rt-test-refresh-value");
@@ -286,7 +424,8 @@ describe("ProviderAccountsSection", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(onboardBodies).toHaveLength(1);
-    expect(onboardBodies[0]).toMatchObject({
+    expect(cursor).not.toHaveBeenCalled();
+    expect(onboardBodies[0]).toEqual({
       provider: "grok",
       accountKey: "new-acct",
       accessToken: "sk-test-access-value",

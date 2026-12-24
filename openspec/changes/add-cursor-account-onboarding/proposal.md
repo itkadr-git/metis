@@ -62,6 +62,9 @@ independent and canonical main syncs both later.
 - `account-providers`: a Cursor exchange-prove-persist onboarding route
   with numeric-safe usage exposure and credential-free responses, logs and
   audit.
+- `subscription-release-scope`: Cursor account onboarding joins the released
+  surface while Cursor serving and all other future provider-specific
+  connectors remain excluded.
 
 ## Impact
 

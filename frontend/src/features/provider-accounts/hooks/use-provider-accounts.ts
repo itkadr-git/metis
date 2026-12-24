@@ -6,11 +6,13 @@ import {
   applyGrokCatalog,
   deleteProviderAccount,
   listProviderAccounts,
+  onboardCursorAccount,
   onboardProviderAccount,
   previewGrokCatalog,
   setProviderAccountState,
 } from "@/features/provider-accounts/api";
 import type {
+  CursorAccountOnboardRequest,
   ProviderAccountOnboardRequest,
   ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -86,6 +88,16 @@ export function useProviderAccountMutations() {
     },
   });
 
+  const cursorOnboardMutation = useMutation({
+    mutationFn: onboardCursorAccount,
+    networkMode: "always",
+    gcTime: 0,
+    retry: false,
+    onSuccess: () => {
+      void invalidateProviderAccounts(queryClient);
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: ({ provider, accountKey }: { provider: string; accountKey: string }) =>
       deleteProviderAccount(provider, accountKey),
@@ -125,5 +137,17 @@ export function useProviderAccountMutations() {
     },
   });
 
-  return { onboardMutation, deleteMutation, stateMutation };
+  async function onboardCursor(payload: CursorAccountOnboardRequest) {
+    const result = await cursorOnboardMutation.mutateAsync(payload);
+    cursorOnboardMutation.reset();
+    const cache = queryClient.getMutationCache();
+    const completed = cache.find({
+      status: "success",
+      predicate: (mutation) => mutation.state.variables === payload,
+    });
+    if (completed) cache.remove(completed);
+    return result;
+  }
+
+  return { onboardMutation, cursorOnboardMutation, onboardCursor, deleteMutation, stateMutation };
 }

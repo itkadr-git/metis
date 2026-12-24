@@ -1,6 +1,9 @@
 import { del, get, post } from "@/lib/api-client";
 
 import {
+  CursorAccountOnboardRequestSchema,
+  CursorAccountOnboardResponseSchema,
+  type CursorAccountOnboardRequest,
   GrokCatalogApplyRequestSchema,
   GrokCatalogPreviewRequestSchema,
   GrokCatalogPreviewSchema,
@@ -34,6 +37,12 @@ export function listProviderAccounts(provider?: string) {
 export function onboardProviderAccount(payload: ProviderAccountOnboardRequest) {
   return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/onboard`, ProviderAccountOnboardResponseSchema, {
     body: ProviderAccountOnboardRequestSchema.parse(payload),
+  });
+}
+
+export function onboardCursorAccount(payload: CursorAccountOnboardRequest) {
+  return post(`${PROVIDER_ACCOUNTS_BASE_PATH}/cursor/onboard`, CursorAccountOnboardResponseSchema, {
+    body: CursorAccountOnboardRequestSchema.parse(payload),
   });
 }
 

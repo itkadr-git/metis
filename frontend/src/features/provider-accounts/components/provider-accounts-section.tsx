@@ -34,6 +34,7 @@ import {
 import {
   PROVIDER_ACCOUNT_PROVIDERS,
   GROK_PROVIDER_KEY,
+  type CursorAccountOnboardResponse,
   type ProviderAccount,
   type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -172,10 +173,12 @@ export function ProviderAccountsSection() {
   const canRead = usePermission("conversations:read");
   const canWrite = usePermission("accounts:write");
   const [providerFilter, setProviderFilter] = useState<string>("all");
+  const [cursorResult, setCursorResult] = useState<CursorAccountOnboardResponse>();
   const onboardDialog = useDialogState();
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
-  const { onboardMutation, deleteMutation, stateMutation } = useProviderAccountMutations();
+  const { onboardMutation, cursorOnboardMutation, onboardCursor, deleteMutation, stateMutation } =
+    useProviderAccountMutations();
   const grokAccessDialog = useDialogState<{ accountKey: string }>();
   const canReviewGrokAccess = useAuthStore(canManageGrokAccess);
   const reviewGrokAccess = (accountKey: string) => grokAccessDialog.show({ accountKey });
@@ -336,10 +339,22 @@ export function ProviderAccountsSection() {
 
       <ProviderAccountOnboardDialog
         open={onboardDialog.open}
-        busy={onboardMutation.isPending}
+        busy={onboardMutation.isPending || cursorOnboardMutation.isPending}
         error={getErrorMessageOrNull(onboardMutation.error)}
+        cursorFailed={cursorOnboardMutation.isError}
+        cursorResult={cursorResult}
         onOpenChange={onboardDialog.onOpenChange}
-        onOnboard={(payload) => onboardMutation.mutateAsync(payload)}
+        onOnboard={onboardMutation.mutateAsync}
+        onOnboardCursor={async (payload) => {
+          const result = await onboardCursor(payload);
+          setCursorResult(result);
+          return result;
+        }}
+        onReset={() => {
+          setCursorResult(undefined);
+          onboardMutation.reset();
+          cursorOnboardMutation.reset();
+        }}
       />
 
       <ConfirmDialog

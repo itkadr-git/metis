@@ -787,6 +787,13 @@ refused before a mutation SHALL write no provider account audit event.
   states, and two `provider_account_deleted` events are recorded with the
   pair as target and the outcome as the detail
 
+#### Scenario: Provider account audit targets fit the storage limit
+
+- **GIVEN** a completed provider account mutation
+- **WHEN** the audit target is recorded
+- **THEN** the target is `provider:accountKey` if it fits 128 characters, otherwise `provider:sha256:<hex>` with the lowercase SHA-256 digest of the UTF-8 account key
+- **AND** the details retain the full account key
+
 #### Scenario: Refused mutations leave no audit event
 
 - **GIVEN** a principal without dashboard write access
@@ -830,6 +837,12 @@ or add OAuth, routing or lifecycle controls.
 
 - **WHEN** the Cursor onboarding route refuses with a safe error envelope
 - **THEN** the dialog stays open, shows the safe message, keeps the masked API key for a corrected retry, and renders no API-key value as text
+
+#### Scenario: Offline submission does not queue credentials
+
+- **WHEN** the operator submits the Cursor form while the browser is offline
+- **THEN** the request settles immediately as a failure instead of remaining queued for automatic replay
+- **AND** the operator can close the dialog, clearing the form and mutation cache
 
 #### Scenario: The Cursor success shows the safe usage summary and clears the API key
 
@@ -972,6 +985,15 @@ account key and carry neither refresh token nor identity subject.
 - **THEN** the envelope carries the client's fixed credential-safe message
   and allowlisted code, the store is unchanged, and no provider-account
   audit event is written
+
+#### Scenario: A storage failure does not expose SQL parameters
+
+- **GIVEN** successful exchange and usage proof followed by a database write
+  failure containing encrypted credential parameters
+- **WHEN** the route is answered
+- **THEN** a fixed unavailable envelope is returned, the store is unchanged,
+  no audit event is written, and neither raw credentials nor ciphertext
+  parameters appear in the response or logs
 
 #### Scenario: Blank inputs are refused before any upstream call
 

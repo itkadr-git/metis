@@ -7,11 +7,14 @@ with no retry -- the client's own single-shot discipline. The usage fetch
 is the access proof: it exercises the exchanged access token against a
 read-only endpoint before anything is written. Persistence happens only
 after both succeed, so a failed exchange or proof leaves the store and the
-audit log untouched and the operator simply retries with a fresh call.
+audit log untouched and the operator simply retries with a fresh call. The
+store flushes and rereads the row before committing, then detaches it so the
+commit cannot expire the returned values; a refresh failure therefore cannot
+commit an account that the API would report as unavailable.
 
 ### The profile contract is borrowed, not duplicated
 
-The Cursor descriptor already declares `refresh_token_required=False`, and
+The Cursor descriptor already declares `refresh_required=False`, and
 the onboarding service already accepts an absent refresh token on a
 profile-optional provider. The workflow constructs the import with
 `refresh_token=None` and lets the existing validation decide; no parallel
@@ -59,4 +62,9 @@ error surface and the clear-on-close discipline for every provider, and the
 wrong-provider path stays regression-tested against the generic route. The
 API key leaves component state the moment the exchange succeeds, so the
 success view that follows carries only the numeric-safe usage summary --
-never a credential -- until the operator closes the dialog.
+never a credential -- until the operator closes the dialog. Amount integers
+stay within the signed JavaScript safe-integer range and cycle bounds within
+the JavaScript Date range, so backend acceptance and frontend parsing agree
+before persistence. Cursor mutations run with `networkMode: "always"`: an
+offline submit fails immediately instead of parking credentials for automatic
+replay, and the operator can close the form to clear its state and cache.
