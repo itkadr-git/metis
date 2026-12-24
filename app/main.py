@@ -968,7 +968,12 @@ async def lifespan(app: FastAPI):
             except Exception:
                 delay = min(5.0 * (2 ** min(attempt - 1, 5)), 60.0)
                 logger.warning("Ring registration attempt %d failed, retrying in %.0fs", attempt, delay, exc_info=True)
-                await asyncio.sleep(delay)
+                try:
+                    await asyncio.wait_for(bridge_periodic_stop_requested.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
+                if bridge_periodic_stop_requested.is_set():
+                    return
 
         # Shutdown can time out while cancellation-safe database teardown still
         # owns the registration task. Re-check the latch without an intervening
@@ -995,7 +1000,7 @@ async def lifespan(app: FastAPI):
             cap_partition=_cap_partition,
         )
         bridge_periodic_lifecycle.start()
-        await asyncio.Future()
+        await bridge_periodic_stop_requested.wait()
 
     async def _activate_bridge_membership(svc: RingMembershipService, iid: str) -> None:
         if bridge_endpoint_base_url is None:

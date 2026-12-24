@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.migrate import _build_alembic_config, run_upgrade
 from tests.integration.test_provider_accounts_migration import (
+    ATTRIBUTION_REVISION,
     CURRENT_HEAD,
     EXPECTED_COLUMNS,
     MODEL_CAPABILITIES_REVISION,
@@ -31,6 +32,7 @@ RELEASE_REVISIONS = (
     MODEL_CAPABILITIES_REVISION,
     "20261222_020000_provider_model_source_bindings",
     "20261222_030000_report_cache_coverage",
+    ATTRIBUTION_REVISION,
     CURRENT_HEAD,
 )
 RELEASE_TABLES = {

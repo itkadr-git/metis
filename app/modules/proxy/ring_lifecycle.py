@@ -43,20 +43,21 @@ async def stop_bridge_periodic_work(
     *,
     timeout_seconds: float,
 ) -> BridgePeriodicShutdownResult:
-    """Cancel registration and periodic owners within one shutdown bound."""
+    """Stop registration and periodic owners within one shutdown bound."""
 
     deadline = time.monotonic() + max(timeout_seconds, 0.0)
-    if registration_task is not None and not registration_task.done():
-        registration_task.cancel()
 
-    # Stop renewal immediately, rather than waiting out a blocked registration
-    # before cancellation reaches the periodic owners.
+    # Stop renewal immediately while the lifespan stop latch lets registration
+    # finish its current database operation without a premature cancellation.
     periodic_result = BridgePeriodicStopResult(heartbeat_stopped=True, all_stopped=True)
     if lifecycle is not None:
         periodic_result = await lifecycle.stop(timeout_seconds=max(deadline - time.monotonic(), 0.0))
 
     if registration_task is not None and not registration_task.done():
         await asyncio.wait({registration_task}, timeout=max(deadline - time.monotonic(), 0.0))
+        if not registration_task.done():
+            registration_task.cancel()
+            await asyncio.sleep(0)
     registration_stopped = registration_task is None or registration_task.done()
     if registration_task is not None and registration_task.done() and not registration_task.cancelled():
         registration_task.exception()

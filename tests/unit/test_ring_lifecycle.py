@@ -546,24 +546,21 @@ async def test_periodic_lifecycle_shutdown_cancels_and_drains_every_phase() -> N
 
 
 @pytest.mark.asyncio
-async def test_stop_bridge_periodic_work_cancels_registration_before_periodic_owners() -> None:
+async def test_stop_bridge_periodic_work_lets_registration_finish_without_cancellation() -> None:
     registration_started = asyncio.Event()
-    registration_cancelled = asyncio.Event()
+    registration_release = asyncio.Event()
     stop_called = asyncio.Event()
 
     async def registration() -> None:
         registration_started.set()
-        try:
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            registration_cancelled.set()
-            raise
+        await registration_release.wait()
 
     class FakeLifecycle:
         async def stop(self, *, timeout_seconds: float) -> BridgePeriodicStopResult:
-            assert registration_task.cancelling() > 0
+            assert registration_task.cancelling() == 0
             assert 0 < timeout_seconds <= 1
             stop_called.set()
+            registration_release.set()
             return BridgePeriodicStopResult(heartbeat_stopped=True, all_stopped=True)
 
     registration_task = asyncio.create_task(registration())
@@ -579,6 +576,7 @@ async def test_stop_bridge_periodic_work_cancels_registration_before_periodic_ow
     assert result.heartbeat_stopped is True
     assert result.all_stopped is True
     assert stop_called.is_set()
+    assert registration_task.cancelling() == 0
 
 
 @pytest.mark.asyncio
@@ -596,7 +594,7 @@ async def test_shutdown_shares_one_deadline_with_registration(monkeypatch: pytes
     class FakeLifecycle:
         async def stop(self, *, timeout_seconds: float) -> BridgePeriodicStopResult:
             nonlocal now
-            assert registration.cancelling() > 0
+            assert registration.cancelling() == 0
             assert timeout_seconds == 2.0
             now += 1.5
             return BridgePeriodicStopResult(heartbeat_stopped=True, all_stopped=True)
