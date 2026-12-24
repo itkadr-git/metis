@@ -111,7 +111,7 @@ def test_non_xai_host_and_loading_pages_are_not_decided() -> None:
     assert grok_screens.classify(foreign) == "unknown"
 
 
-def test_observed_cloudflare_challenge_requests_owner_help() -> None:
+def test_observed_cloudflare_challenge_is_bounded_before_owner_help() -> None:
     page = PageSnapshot(
         url="https://accounts.x.ai/sign-in",
         text="Cloudflare. Verify you are human. Complete the verification challenge, then try again.",
@@ -122,6 +122,8 @@ def test_observed_cloudflare_challenge_requests_owner_help() -> None:
     flow = _flow()
     flow.gotos = 1
     assert grok_screens.classify(page) == "captcha"
+    for _ in range(3):
+        assert flow.decide(page, 1.0) == {"do": "captcha"}
     assert flow.decide(page, 1.0) == {"do": "help", "why": "captcha"}
 
 
