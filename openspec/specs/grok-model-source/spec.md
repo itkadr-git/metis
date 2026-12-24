@@ -23,6 +23,16 @@ The gateway SHALL use the service route or explicitly allowed direct egress to r
 - **WHEN** a later refresh fails or returns invalid data
 - **THEN** the last successful model snapshot remains and the failed attempt is distinguishable from a successful empty inventory
 
+### Requirement: Catalog discovery uses the existing bounded client export
+
+The Grok serving module SHALL expose the existing bounded `list_grok_models` client function and `GrokModelInfo` type used by onboarding and synchronization. The serving-module export SHALL refer to the same implementations as `app.core.clients.grok`; callers MUST NOT duplicate the catalog transport or parser.
+
+#### Scenario: Stored account enters catalog synchronization
+
+- **WHEN** onboarding calls the serving-module catalog function for a stored Grok account
+- **THEN** it invokes the existing bounded client implementation without an attribute error
+- **AND** the existing public synchronization route can provision the returned models under the normal ownership and access rules
+
 ### Requirement: Grok billing observations are bounded and scoped to the authorized account
 
 During successful catalog synchronization, the gateway SHALL read weekly `GET /v1/billing?format=credits` and monthly `GET /v1/billing` through the same resolved service route or explicitly allowed direct egress as model discovery. Billing discovery SHALL use bounded time and response size, reject redirects and invalid payloads, and MUST NOT perform inference or consume model quota. The gateway SHALL normalize only declared plan, usage, period and balance fields and MUST NOT persist or expose credentials, raw response bodies, request headers or provider error prose.

@@ -33,6 +33,8 @@ from app.core.clients.grok import (
     GrokStreamEvent,
     stream_grok_response,
 )
+from app.core.clients.grok import GrokModelInfo as GrokModelInfo
+from app.core.clients.grok import list_grok_models as list_grok_models
 from app.core.clients.stream_errors import StreamEventTooLargeError, StreamIdleTimeoutError
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.openai.parsing import classify_event_type

@@ -109,6 +109,13 @@ async def _expect_hidden(client: AsyncClient, headers: dict[str, str]) -> None:
     assert _PRIVATE not in detail.text
 
 
+def test_grok_catalog_export_is_available_from_serving_module():
+    from app.modules.model_sources import grok as serving
+
+    assert serving.list_grok_models is grok.list_grok_models
+    assert serving.GrokModelInfo is grok.GrokModelInfo
+
+
 @pytest.mark.asyncio
 async def test_picker_does_not_depend_on_codex_registry(async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
     await _configure(async_client, monkeypatch)
