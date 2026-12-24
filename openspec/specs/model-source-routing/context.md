@@ -155,6 +155,12 @@ the integer fallback belongs to key settlement. See [report aggregation](../repo
 for the handling of older log rows. The comparison uses local digests. The relay
 keeps the submitted order and the conversation's independent cache identity.
 
+## Grok function parameter regex compatibility
+
+The Grok CLI chat proxy can reject an entire request before sampling when a function parameter regex uses Unicode property escapes. The [wire compatibility requirement](spec.md#grok-function-parameter-schemas-omit-unsupported-unicode-patterns) replaces the affected function schema at the final Grok HTTP boundary, after tool selection and diagnostic comparisons. This applies to declarations in top-level `tools`, `additional_tools` and `tool_search_output`.
+
+Partial normalization is unsafe: removing a regex under `not` or inside one `oneOf` branch can make the schema stricter, while deleting a `not` can leave references into its subtree dangling. The relaxed structural schema therefore preserves only argument names, types, annotations and object-property structure; composition, negation, references and validation regexes are omitted. Any schema object carrying a reference keyword becomes `{}` so sibling constraints cannot change meaning between JSON Schema drafts. The executing tool remains responsible for enforcing the original argument constraints because the provider-side schema is less restrictive. Unaffected schemas retain their original form.
+
 ## Grok attempt and usage provenance
 
 The [account inventory](../grok-auth/context.md) and request details share a local row reference. Validated selection is recorded immediately before relay open, including a rejected open. A route failure or stale grant before that boundary has no attributed attempt. `owner` takes priority over an available soft preference. A busy alternative serves a single turn; an unavailable preference may be replaced after success.

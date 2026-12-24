@@ -342,6 +342,22 @@ Both Grok HTTP Responses routes SHALL preserve `tool_choice: none` on the wire, 
 - **WHEN** a disabled tool is invoked in a provider item, argument event or terminal output
 - **THEN** the gateway rejects the exchange without forwarding the call or charging a successful turn
 
+### Requirement: Grok function parameter schemas omit unsupported Unicode patterns
+
+When a function schema in `tools`, `additional_tools` or `tool_search_output` contains an unescaped Unicode property escape (`\p{...}` or `\P{...}`), Grok Responses routes SHALL replace it with a relaxed structural schema preserving only types, annotations and object properties. Unaffected schemas, the original payload and non-Grok behavior MUST be preserved.
+
+#### Scenario: An incompatible pattern occurs in a function declaration
+
+- **WHEN** a top-level, supplemental or tool-search result declaration uses a Unicode property escape in a parameter `pattern`, including nested object or array subschemas outside negation
+- **THEN** the outbound Grok payload preserves the declaration and its types, annotations, object property names and structure without composition, negation, references or regex constraints
+- **AND** the submitted payload retains its original schema
+
+#### Scenario: An incompatible pattern occurs under negation
+
+- **WHEN** an affected schema contains `oneOf`, `not` or reference keywords that could become stricter or dangling after partial normalization
+- **THEN** the relaxed schema omits those constructs instead of changing their meaning
+- **AND** the submitted payload retains its original schema
+
 ### Requirement: Grok tool change diagnostics preserve conversation identity
 
 Grok SHALL distinguish unchanged, reordered and changed effective tool declarations within a scoped conversation. Only a successful turn may establish a comparison baseline. Diagnostic events MUST omit client and account identifiers, cache keys, tool and instruction content. An observation MUST NOT change wire order, select an account or override provider cache counters.

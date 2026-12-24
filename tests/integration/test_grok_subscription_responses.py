@@ -425,6 +425,87 @@ async def test_manually_adopted_grok_uses_reviewed_owner_only(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
+async def test_grok_regex_compatibility_on_public_routes(
+    async_client, grok_pool: ProviderServingPool, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from tests.unit.test_grok import _FakeSession, _install_session, _sse_response
+
+    await _enable_api_key_auth(async_client)
+    await _seed_grok_account()
+    source_id = await _create_grok_source(async_client)
+    key, _ = await _create_key(async_client, name="grok-regex", source_ids=[source_id])
+    frames = [f"data: {json.dumps(event.payload)}\n\n".encode() for event in _success_events()]
+    session = _FakeSession(response=_sse_response(frames))
+    _install_session(monkeypatch, session)
+
+    pattern = r"^[\p{L}\p{N}\p{M}_. -]+$"
+
+    def tool(name: str) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "name": name,
+            "description": "Host card",
+            "strict": False,
+            "parameters": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "pattern": pattern, "minLength": 1},
+                    "slug": {"type": "string", "pattern": "^[a-z-]+$"},
+                    "negative": {"type": "string", "not": {"pattern": pattern}},
+                    "double": {"type": "string", "not": {"not": {"pattern": pattern}}},
+                    "compatible": {"not": {"pattern": "^bad$"}},
+                },
+            },
+        }
+
+    body = _request_body(
+        tools=[tool("CreateHostCard")],
+        input=[
+            {"type": "additional_tools", "role": "developer", "tools": [tool("UpdateHostCard")]},
+            {
+                "type": "tool_search_call",
+                "call_id": "search_1",
+                "execution": "client",
+                "status": "completed",
+                "arguments": {"query": "hosts"},
+            },
+            {
+                "type": "tool_search_output",
+                "call_id": "search_1",
+                "execution": "client",
+                "status": "completed",
+                "tools": [tool("SearchHostCard")],
+            },
+            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+        ],
+    )
+    response = await async_client.post(path, headers={"Authorization": f"Bearer {key}"}, json=body)
+    assert response.status_code == 200, response.text
+    assert "response.completed" in response.text
+    assert len(session.calls) == 1
+    outbound = session.calls[0]["json"]
+    bundles = {item["type"]: item["tools"] for item in outbound["input"] if "tools" in item}
+    for actual, expected in zip(
+        [outbound["tools"][0], bundles["additional_tools"][0], bundles["tool_search_output"][0]],
+        [tool("CreateHostCard"), tool("UpdateHostCard"), tool("SearchHostCard")],
+        strict=True,
+    ):
+        expected["parameters"] = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "slug": {"type": "string"},
+                "negative": {"type": "string"},
+                "double": {"type": "string"},
+                "compatible": {},
+            },
+        }
+        assert actual == expected
+
+
+@pytest.mark.asyncio
 async def test_grok_model_streams_over_real_responses_route(
     async_client, fake_relay: _FakeRelay, grok_pool: ProviderServingPool
 ) -> None:

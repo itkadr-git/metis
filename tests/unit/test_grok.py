@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from typing import Any, cast
 
 import aiohttp
@@ -897,6 +898,135 @@ async def test_stream_via_route_posts_unbuffered_and_relays() -> None:
     assert call["headers"]["X-XAI-Token-Auth"] == GROK_CLI_TOKEN_AUTH
     assert [event.event_type for event in events] == ["response.created", "response.completed"]
     assert client.closed == 0
+    assert response.released == 1
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["direct", "routed"])
+async def test_stream_omits_only_unsupported_tool_schema_patterns(
+    monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    pattern = r"^[\p{L}\p{N}\p{M}_. -]+$"
+    literal = r"^\\p{L}$"
+
+    def relaxed(value: Any) -> Any:
+        if isinstance(value, list):
+            return [relaxed(child) for child in value]
+        if not isinstance(value, dict):
+            return value
+        if any(key in value for key in ("$ref", "$dynamicRef", "$recursiveRef")):
+            return {}
+        result = {
+            key: value[key]
+            for key in ("type", "title", "description", "enum", "const", "default", "examples")
+            if key in value
+        }
+        if isinstance(value.get("properties"), dict):
+            result["properties"] = {name: relaxed(child) for name, child in value["properties"].items()}
+        return result
+
+    name = {"type": "string", "pattern": pattern, "minLength": 1, "examples": [{"pattern": pattern}]}
+    parameters = {
+        "type": "object",
+        "properties": {
+            "name": name,
+            "pattern": {"type": "string", "pattern": literal},
+            "slug": {"type": "string", "pattern": "^[a-z-]+$"},
+            "aliases": {"type": "array", "items": {"anyOf": [name, {"pattern": r"\P{N}"}]}},
+            "negative": {"type": "string", "not": {"allOf": [name, {"pattern": "^bad$"}]}},
+            "double": {"not": {"not": name}},
+            "compatible": {"not": {"pattern": literal}},
+            "ref_negative": {"not": {"$ref": "#/$defs/label"}},
+            "ref_indirect": {"not": {"$ref": "#/definitions/alias"}},
+            "ref_compatible": {"not": {"$ref": "#/$defs/safe"}},
+            "ref_cycle": {"not": {"$ref": "#/$defs/cycle"}},
+            "ref_dirty_cycle": {"not": {"$ref": "#/$defs/dirty_cycle"}},
+            "ref_double": {"not": {"not": {"$ref": "#/$defs/label"}}},
+            "ref_escaped": {"not": {"$ref": "#/$defs/a~1b~0c%20d"}},
+            "nested_scope": {
+                "$id": "https://example.org/nested",
+                "$defs": {"x": name},
+                "not": {"$ref": "#/$defs/x"},
+            },
+            "positive_ref": {"$ref": "#/$defs/label"},
+            "draft7_ref": {"$ref": "#/$defs/safe", "type": "string"},
+            "external_ref": {"$ref": "#/not/$defs/name"},
+            "exclusive": {"oneOf": [{"type": "string", "pattern": pattern}, {"type": "string"}]},
+            "patterned": {"type": "object", "patternProperties": {"^x$": name}, "additionalProperties": False},
+            "tuple": {"type": "array", "prefixItems": [name], "items": False},
+        },
+        "not": {"$ref": "#/$defs/safe", "$defs": {"name": {"type": "string"}}},
+        "$defs": {
+            "label": name,
+            "safe": {"pattern": literal},
+            "cycle": {"properties": {"next": {"$ref": "#/$defs/cycle"}}},
+            "dirty_cycle": {"allOf": [{"$ref": "#/$defs/dirty_cycle"}, {"$ref": "#/$defs/label"}]},
+            "a/b~c d": name,
+            "x": {"pattern": "^bad$"},
+        },
+        "definitions": {"alias": {"allOf": [{"$ref": "#/$defs/label"}]}},
+        "required": ["name"],
+    }
+    tool = {"type": "function", "name": "CreateHostCard", "description": pattern, "parameters": parameters}
+    payload = _payload(
+        tools=[tool],
+        tool_choice={"type": "function", "name": "CreateHostCard"},
+        input=[
+            {
+                "type": "additional_tools",
+                "role": "developer",
+                "tools": [{"type": "namespace", "name": "hosts", "tools": [tool]}],
+            },
+            {
+                "type": "tool_search_call",
+                "call_id": "search_1",
+                "execution": "client",
+                "status": "completed",
+                "arguments": {"query": "hosts"},
+            },
+            {
+                "type": "tool_search_output",
+                "call_id": "search_1",
+                "execution": "client",
+                "status": "completed",
+                "tools": [tool],
+            },
+            {"type": "function_call", "call_id": "call_1", "name": "CreateHostCard", "arguments": '{"name":"Host"}'},
+            {"type": "function_call_output", "call_id": "call_1", "output": json.dumps({"pattern": pattern})},
+            {"role": "user", "content": [{"type": "input_text", "text": "Continue"}]},
+        ],
+    )
+    payload.pop("previous_response_id")
+    original = deepcopy(payload)
+    expected = {key: value for key, value in deepcopy(payload).items() if key not in GROK_UNSUPPORTED_REQUEST_FIELDS}
+    expected["tools"][0]["parameters"] = relaxed(expected["tools"][0]["parameters"])
+    expected["input"][0]["tools"][0]["tools"][0]["parameters"] = relaxed(
+        expected["input"][0]["tools"][0]["tools"][0]["parameters"]
+    )
+    expected["input"][2]["tools"][0]["parameters"] = relaxed(expected["input"][2]["tools"][0]["parameters"])
+
+    response = _sse_response([_completed_frame()])
+    if routed:
+        client = _FakeCodexClient(response=response)
+        events = await _collect(
+            stream_grok_response(payload, access_token="tok", route=ROUTE, codex_client=cast(Any, client))
+        )
+        calls = client.calls
+    else:
+        session = _FakeSession(response=response)
+        _install_session(monkeypatch, session)
+        events = await _collect(stream_grok_response(payload, access_token="tok", allow_direct_egress=True))
+        calls = session.calls
+
+    assert len(calls) == 1
+    assert calls[0]["json"] == expected
+    properties = calls[0]["json"]["tools"][0]["parameters"]["properties"]
+    assert properties["exclusive"] == {}
+    assert properties["draft7_ref"] == {}
+    assert properties["patterned"] == {"type": "object"}
+    assert properties["tuple"] == {"type": "array"}
+    assert properties["name"] == {"type": "string", "examples": [{"pattern": pattern}]}
+    assert payload == original
+    assert [event.event_type for event in events] == ["response.completed"]
     assert response.released == 1
 
 

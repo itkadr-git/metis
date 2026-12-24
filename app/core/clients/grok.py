@@ -194,17 +194,109 @@ class GrokModelInfo:
     supports_parallel_tool_calls: bool = False
 
 
-def strip_unsupported_grok_request_fields(payload: Mapping[str, JsonValue]) -> JsonObject:
-    """Return a shallow copy of ``payload`` without the Grok-unsupported fields.
+_REGEX_ESCAPE = re.compile(r"\\([pP]\{[^{}]+\})|\\[\s\S]")
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies"}
+)
+_SCHEMA_CHILD_KEYWORDS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "allOf",
+        "anyOf",
+        "contains",
+        "contentSchema",
+        "else",
+        "if",
+        "items",
+        "not",
+        "oneOf",
+        "prefixItems",
+        "propertyNames",
+        "then",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
 
-    The input mapping is never mutated: the strip applies only to the body
-    this client sends to the Grok chat proxy.
-    """
+
+def _has_unsupported_pattern(schema: JsonValue) -> bool:
+    pending = [schema]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, list):
+            pending.extend(current)
+        elif isinstance(current, Mapping):
+            pattern = current.get("pattern")
+            if isinstance(pattern, str) and any(match[1] for match in _REGEX_ESCAPE.finditer(pattern)):
+                return True
+            for key, value in current.items():
+                if key in _SCHEMA_MAP_KEYWORDS and isinstance(value, Mapping):
+                    pending.extend(value.values())
+                elif key in _SCHEMA_CHILD_KEYWORDS:
+                    pending.append(value)
+    return False
+
+
+_SCHEMA_RELAXED_FIELDS = frozenset({"type", "title", "description", "enum", "const", "default", "examples"})
+
+
+def _grok_relaxed_schema(schema: JsonValue) -> JsonValue:
+    if isinstance(schema, list):
+        return [_grok_relaxed_schema(child) for child in schema]
+    if not isinstance(schema, Mapping):
+        return schema
+    if any(key in schema for key in ("$ref", "$dynamicRef", "$recursiveRef")):
+        return {}
+    result = {key: schema[key] for key in _SCHEMA_RELAXED_FIELDS if key in schema}
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping):
+        result["properties"] = {name: _grok_relaxed_schema(child) for name, child in properties.items()}
+    return result
+
+
+def _grok_tools(tools: JsonValue) -> JsonValue:
+    if not isinstance(tools, list):
+        return tools
+    result: list[JsonValue] = []
+    for tool in tools:
+        if isinstance(tool, Mapping):
+            if tool.get("type") == "function" and "parameters" in tool:
+                parameters = tool["parameters"]
+                tool = {
+                    **tool,
+                    "parameters": (
+                        _grok_relaxed_schema(parameters) if _has_unsupported_pattern(parameters) else parameters
+                    ),
+                }
+            elif tool.get("type") == "namespace" and "tools" in tool:
+                tool = {**tool, "tools": _grok_tools(tool["tools"])}
+        result.append(tool)
+    return result
+
+
+def strip_unsupported_grok_request_fields(payload: Mapping[str, JsonValue]) -> JsonObject:
+    """Shape a Grok chat proxy request without mutating the submitted payload."""
     if not isinstance(payload, Mapping):
         raise ValueError(GROK_PAYLOAD_TYPE_MESSAGE)
     body = dict(payload)
     for field in GROK_UNSUPPORTED_REQUEST_FIELDS:
         body.pop(field, None)
+    if "tools" in body:
+        body["tools"] = _grok_tools(body["tools"])
+    if isinstance(items := body.get("input"), list):
+        body["input"] = [
+            {**item, "tools": _grok_tools(item["tools"])}
+            if isinstance(item, Mapping)
+            and item.get("type") in ("additional_tools", "tool_search_output")
+            and "tools" in item
+            else item
+            for item in items
+        ]
     return body
 
 
