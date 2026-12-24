@@ -29,7 +29,6 @@ def build_pool_summary(
     now_epoch = naive_utc_to_epoch(now)
     active = routable = reauth = expired = 0
     primary = secondary = monthly = 0.0
-    recovery = autologin or AutoReloginCoverage(ready=0, pending=0, stopped=0, missing_credentials=0)
 
     for account in accounts:
         status = account.status
@@ -46,8 +45,6 @@ def build_pool_summary(
         ):
             continue
 
-        if account.id in recovery.attention_account_ids:
-            continue
         routable += 1
         summary = by_id[account.id]
         if summary.plan_type == "free" or summary.window_minutes_monthly is not None:
@@ -57,6 +54,7 @@ def build_pool_summary(
             primary += summary.capacity_credits_primary or 0.0
         secondary += summary.capacity_credits_secondary or 0.0
 
+    recovery = autologin or AutoReloginCoverage(ready=0, pending=0, stopped=0, missing_credentials=0)
     return DashboardPoolSummary(
         total_accounts=len(accounts),
         active_accounts=active,

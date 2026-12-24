@@ -125,48 +125,6 @@ async def test_dashboard_overview_pool_summary(async_client, db_setup):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_pool_excludes_matched_autologin_attention_from_routable(
-    async_client, db_setup, monkeypatch: pytest.MonkeyPatch
-):
-    from app.core.config.settings import get_settings
-
-    monkeypatch.setenv("AUTOLOGIN_BACKEND", "internal")
-    get_settings.cache_clear()
-    plus = _make_account("plus", "plus@example.com")
-    paused = _make_account("paused", "paused@example.com", "pro", AccountStatus.PAUSED)
-    warning = _make_account("warning", "warning@example.com", status=AccountStatus.REAUTH_REQUIRED)
-    warning.deactivation_reason = "refresh_token_expired"
-    free = _make_account("free", "free@example.com", "free")
-    async with SessionLocal() as session:
-        session.add_all([plus, paused, warning, free])
-        await session.commit()
-
-    from app.modules.autologin.local.store import LocalAutologinStore
-
-    store = LocalAutologinStore.from_settings()
-    n = store.create_account(plus.email)
-    try:
-        store.set_account_email(n, plus.email)
-        store.save_state(n, state="parked")
-        store.mark_onboarding(n, "done", account_id=plus.id)
-        from app.modules.autologin.relogin import auto_relogin_coverage, load_metis_account_views
-
-        coverage = auto_relogin_coverage(await load_metis_account_views(), store=store)
-        assert coverage.attention_account_ids == frozenset({plus.id})
-        await prepare_read_snapshot("/api/dashboard/overview")
-        response = await async_client.get("/api/dashboard/overview?timeframe=1d")
-        assert response.status_code == 200
-        pool = response.json()["summary"]["pool"]
-        assert pool["autologinAttentionAccounts"] == 1, pool
-        assert pool["routableAccounts"] == 2, pool
-        assert pool["autologinNeedsActionAccounts"] == 1
-        assert pool["autologinErrorAccounts"] == 0
-    finally:
-        store.purge(n)
-        get_settings.cache_clear()
-
-
-@pytest.mark.asyncio
 async def test_dashboard_pool_counts_grok_rejected_grant(async_client, db_setup):
     now = utcnow()
     async with SessionLocal() as session:

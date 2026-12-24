@@ -91,7 +91,6 @@ class AutoReloginCoverage:
     attention: int = 0
     needs_action: int = 0
     errors: int = 0
-    attention_account_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,64 +126,16 @@ async def load_metis_account_views() -> list[MetisAccountView]:
         return views
 
 
-def _autologin_attention_kind(record: AutologinRecordSnapshot) -> str | None:
-    if record.active or record.auto_state in {"auto_login", "running"}:
-        return None
-    if record.auto_state in {"need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"}:
-        return "attention"
-    if record.auto_state in {"failed", "rate_limited"} or record.halt or record.has_error:
-        return "errors"
-    return None
-
-
 def _autologin_attention_counts(records: Sequence[AutologinRecordSnapshot]) -> tuple[int, int]:
     needs_action = errors = 0
     for record in records:
-        kind = _autologin_attention_kind(record)
-        needs_action += kind == "attention"
-        errors += kind == "errors"
-    return needs_action, errors
-
-
-def _autologin_attention_account_ids(
-    accounts: Sequence[MetisAccountView], records: Sequence[AutologinRecordSnapshot]
-) -> frozenset[str]:
-    records = [record for record in records if record.provider == "openai"]
-    owned: dict[str, list[int]] = {}
-    by_email: dict[str, list[int]] = {}
-    for record in records:
-        if record.onboarding_account_id:
-            owned.setdefault(record.onboarding_account_id, []).append(record.n)
-        elif record.email:
-            by_email.setdefault(record.email.strip().casefold(), []).append(record.n)
-    accounts_by_id = {account.account_id: account for account in accounts}
-    result: set[str] = set()
-    for account in accounts:
-        matched = owned.get(account.account_id, [])
-        if len(matched) > 1:
+        if record.active or record.auto_state in {"auto_login", "running"}:
             continue
-        if not matched:
-            account_email = account.email.strip().casefold()
-            candidates = by_email.get(account_email, [])
-            if not candidates and account.chatgpt_account_id:
-                candidates = [
-                    record.n
-                    for record in records
-                    if record.onboarding_account_id
-                    and record.email
-                    and record.email.strip().casefold() == account_email
-                    and (owner := accounts_by_id.get(record.onboarding_account_id)) is not None
-                    and owner.chatgpt_account_id == account.chatgpt_account_id
-                    and owner.workspace_id == account.workspace_id
-                    and owner.email.strip().casefold() == account_email
-                ]
-            if len(candidates) != 1:
-                continue
-            matched = candidates
-        record = next(item for item in records if item.n == matched[0])
-        if _autologin_attention_kind(record) is not None:
-            result.add(account.account_id)
-    return frozenset(result)
+        if record.auto_state in {"need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"}:
+            needs_action += 1
+        elif record.auto_state in {"failed", "rate_limited"} or record.halt or record.has_error:
+            errors += 1
+    return needs_action, errors
 
 
 def plan_auto_relogin(
@@ -279,7 +230,6 @@ def auto_relogin_coverage(
         attention=needs_action + errors,
         needs_action=needs_action,
         errors=errors,
-        attention_account_ids=_autologin_attention_account_ids(accounts, records),
     )
 
 
