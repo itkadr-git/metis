@@ -152,7 +152,7 @@ async def test_launch_command_and_idempotent_close(
 
 
 @pytest.mark.asyncio
-async def test_launch_passes_captcha_key_only_through_create_environment(
+async def test_launch_ignores_process_captcha_key_without_stored_key(
     docker: FakeDocker,
     readiness: list[tuple[str, str]],
     tmp_path: Path,
@@ -161,7 +161,7 @@ async def test_launch_passes_captcha_key_only_through_create_environment(
     monkeypatch.setenv("YESCAPTCHA_CLIENT_KEY", "test-captcha-key")
     browser = await ChromiumBrowserFactory(_IMAGE, network=_NETWORK).start(1, "attempt", tmp_path / "profile")
     args, env = docker.calls[-2]
-    assert env["YESCAPTCHA_CLIENT_KEY"] == "test-captcha-key"
+    assert "YESCAPTCHA_CLIENT_KEY" not in env
     assert "YESCAPTCHA_CLIENT_KEY" in args
     assert all("test-captcha-key" not in arg for arg in args)
     await docker.entered["wait"].wait()

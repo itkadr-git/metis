@@ -318,11 +318,7 @@ async def _docker_command(
     if token is not None:
         if captcha_key:
             env["YESCAPTCHA_CLIENT_KEY"] = captcha_key
-        else:
-            for name in _CAPTCHA_ENV:
-                value = os.environ.get(name)
-                if value:
-                    env[name] = value
+
         env["LOGIN_TOKEN"] = token
     try:
         process = await asyncio.create_subprocess_exec(
