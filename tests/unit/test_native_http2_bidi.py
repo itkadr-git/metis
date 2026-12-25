@@ -177,9 +177,11 @@ async def test_http2_bidi_rejects_invalid_chunk_and_cleans_up(tmp_path: Path) ->
     stream = await client.http2_bidi(
         NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
     )
+    process = client._process
     with pytest.raises(NativeEgressProtocolError, match="invalid base64"):
         assert [chunk async for chunk in stream.iter_bytes()] == []
     assert not client._streams
+    assert process is not None and process.returncode is None
     await client.aclose()
 
 
@@ -312,7 +314,7 @@ for line in sys.stdin:
     await client.aclose()
 
 
-async def test_http2_bidi_cancel_timeout_keeps_registration(tmp_path: Path) -> None:
+async def test_http2_bidi_cancel_timeout_completes_bounded_cleanup(tmp_path: Path) -> None:
     helper = tmp_path / "helper"
     _write_helper(
         helper,
@@ -330,7 +332,7 @@ async def test_http2_bidi_cancel_timeout_keeps_registration(tmp_path: Path) -> N
     )
     with pytest.raises(NativeEgressTransportError, match="not acknowledged"):
         await stream.aclose()
-    assert client._streams
+    assert not client._streams
     await client.aclose()
 
 
@@ -347,7 +349,7 @@ async def test_http2_bidi_head_timeout_is_not_retryable(tmp_path: Path) -> None:
     await client.aclose()
 
 
-async def test_http2_bidi_cancel_dispatch_timeout_keeps_registration(
+async def test_http2_bidi_cancel_dispatch_timeout_completes_bounded_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(native_egress_module, "_NATIVE_CANCEL_TIMEOUT_SECONDS", 0.05)
@@ -366,12 +368,14 @@ async def test_http2_bidi_cancel_dispatch_timeout_keeps_registration(
     stream = await client.http2_bidi(
         NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
     )
+    process = client._process
     await client._write_lock.acquire()
     closing = asyncio.create_task(stream.aclose())
     with pytest.raises(NativeEgressTransportError, match="command dispatch timed out"):
         await closing
     client._write_lock.release()
-    assert client._streams
+    assert not client._streams
+    assert process is not None and process.returncode is not None
     await client.aclose()
 
 
@@ -430,7 +434,7 @@ async def test_http2_bidi_close_cancellation_wins_over_ack_timeout(
     client._write_lock.release()
     with pytest.raises(asyncio.CancelledError):
         await closing
-    assert client._streams
+    assert not client._streams
     await client.aclose()
 
 
@@ -463,7 +467,7 @@ for line in sys.stdin:
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await closing
-    assert client._streams
+    assert not client._streams
     await client.aclose()
 
 
@@ -530,5 +534,256 @@ async def test_http2_bidi_close_cancellation_wins_over_dispatch_failure(
     with pytest.raises(asyncio.CancelledError):
         await closing
     client._write_lock.release()
-    assert client._streams
+    assert not client._streams
+    await client.aclose()
+
+
+async def test_http2_bidi_cancellation_during_fallback_still_finishes_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(native_egress_module, "_NATIVE_CANCEL_TIMEOUT_SECONDS", 0.01)
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    if command["type"] == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    original_abort = client._abort_request
+
+    async def slow_abort(*args: object, **kwargs: object) -> None:
+        await asyncio.sleep(0.02)
+        await original_abort(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_abort_request", slow_abort)
+    closing = asyncio.create_task(stream.aclose())
+    await asyncio.sleep(0.02)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert not client._streams
+    assert stream._completed
+    await client.aclose()
+
+
+async def test_http2_bidi_successful_cancel_retry_keeps_worker_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    kind = command["type"]
+    request_id = command["request_id"]
+    if kind == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
+    elif kind == "cancel":
+        print(json.dumps({"type":"cancelled","request_id":request_id}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    process = client._process
+    original_send = client._send_command
+    attempts = 0
+
+    async def fail_first(*args: object, **kwargs: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise NativeEgressTransportError("first cancel failed", is_dispatch_timeout=True)
+        await original_send(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_send_command", fail_first)
+    with pytest.raises(NativeEgressTransportError, match="first cancel failed"):
+        await stream.aclose()
+    assert not client._streams
+    assert process is not None and process.returncode is None
+    await client.aclose()
+
+
+async def test_http2_bidi_ack_timeout_failed_retry_stops_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(native_egress_module, "_NATIVE_CANCEL_TIMEOUT_SECONDS", 0.01)
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    if command["type"] == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    process = client._process
+    original_send = client._send_command
+    attempts = 0
+
+    async def fail_retry(*args: object, **kwargs: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            raise NativeEgressTransportError("retry failed", is_dispatch_timeout=True)
+        await original_send(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_send_command", fail_retry)
+    with pytest.raises(NativeEgressTransportError, match="not acknowledged"):
+        await stream.aclose()
+    assert not client._streams
+    assert process is not None and process.returncode is not None
+    await client.aclose()
+
+
+async def test_http2_bidi_local_pump_failure_is_not_cancel_ack(tmp_path: Path) -> None:
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    kind = command["type"]
+    request_id = command["request_id"]
+    if kind == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_chunk","request_id":request_id,"data":"%%%"}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    process = client._process
+    await stream._pump_task
+    with pytest.raises(NativeEgressTransportError, match="not acknowledged"):
+        await stream.aclose()
+    assert not client._streams
+    assert process is not None and process.returncode is not None
+    await client.aclose()
+
+
+async def test_http2_bidi_completed_pump_cancellation_still_stops_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    kind = command["type"]
+    request_id = command["request_id"]
+    if kind == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_chunk","request_id":request_id,"data":"%%%"}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    process = client._process
+    await stream._pump_task
+    original_stop = native_egress_module._stop_process
+
+    async def slow_stop(process: asyncio.subprocess.Process) -> None:
+        await asyncio.sleep(0.02)
+        await original_stop(process)
+
+    monkeypatch.setattr(native_egress_module, "_stop_process", slow_stop)
+    async def consume() -> list[bytes]:
+        return [chunk async for chunk in stream.iter_bytes()]
+
+    closing = asyncio.create_task(consume())
+    await asyncio.sleep(0.01)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert not client._streams
+    assert process is not None and process.returncode is not None
+    await client.aclose()
+
+
+async def test_http2_bidi_setup_command_error_is_not_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(native_egress_module, "_NATIVE_CANCEL_TIMEOUT_SECONDS", 0.01)
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    kind = command["type"]
+    request_id = command["request_id"]
+    if kind == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_chunk","request_id":request_id,"data":"%%%"}), flush=True)
+        print(json.dumps({"type":"http2_bidi_error","request_id":request_id,"command_id":"cmd-1","message":"queue full","failure_phase":"setup","retryable_same_contract":False,"is_tls_verification_failure":False}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    process = client._process
+    with pytest.raises(NativeEgressTransportError, match="not acknowledged"):
+        await stream.aclose()
+    assert not client._streams
+    assert process is not None and process.returncode is not None
+    await client.aclose()
+
+
+async def test_http2_bidi_cancel_request_exception_is_not_terminal(tmp_path: Path) -> None:
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    if command["type"] == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    request_id = stream._request_id
+    generation = stream._generation
+    events = client._streams[request_id][1]
+    events.put_nowait(NativeEgressTransportError("local queue failure"))
+
+    assert await client._cancel_request(request_id, generation, events) is False
+    await client.aclose()
+
+
+async def test_http2_bidi_cancel_request_invalid_event_type_is_not_terminal(tmp_path: Path) -> None:
+    helper = tmp_path / "helper"
+    _write_helper(
+        helper,
+        """for line in sys.stdin:
+    command = json.loads(line)
+    if command["type"] == "http2_bidi_open":
+        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    stream = await client.http2_bidi(
+        NativeHttp2BidiRequest(url="https://example.test", headers={}, connect_timeout_seconds=1.0)
+    )
+    request_id = stream._request_id
+    generation = stream._generation
+    events = client._streams[request_id][1]
+    events.put_nowait({"type": []})
+
+    assert await client._cancel_request(request_id, generation, events) is False
     await client.aclose()

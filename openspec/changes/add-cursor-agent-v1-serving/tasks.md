@@ -7,7 +7,7 @@
 ## 2. Bidirectional native transport
 
 - [x] 2.1 Add a versioned `http2_bidi_v1` native capability and bounded send/receive/cancel lifecycle.
-- [ ] 2.2 Resolve Cursor server configuration through the existing egress policy and open AgentService/Run over the same route.
+- [x] 2.2 Resolve Cursor server configuration through the existing egress policy and open AgentService/Run over the same route.
 - [x] 2.3 Verify local TLS/ALPN, proxy, backpressure, cancellation and old-helper refusal.
 
 ## 3. Conversation and tools

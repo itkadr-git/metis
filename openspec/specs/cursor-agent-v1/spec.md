@@ -20,7 +20,7 @@ The Cursor Agent v1 codec SHALL use a one-byte flags field, a four-byte big-endi
 
 ### Requirement: Native bidirectional streams preserve command ownership
 
-The native `http2_bidi_v1` capability SHALL send the initial body with END_STREAM=false, accept subsequent byte commands until Finish, acknowledge each command by ID, and deliver response chunks independently. Command queues and decoded bodies SHALL be bounded. Cancellation SHALL reset the upstream stream before its registration is removed. A helper without this capability SHALL refuse only the new bidirectional operation without affecting existing HTTP or WebSocket paths.
+Native `http2_bidi_v1` SHALL keep upload open after the initial body, support Send/Finish with per-command acknowledgements, use bounded queues, and deliver response chunks independently. A helper without it SHALL refuse only the new operation. Normal cancellation SHALL wait for acknowledgement; failure SHALL use bounded cleanup and stop the helper generation if cancel cannot be dispatched.
 
 #### Scenario: Initial body does not close the upload
 
@@ -31,6 +31,26 @@ The native `http2_bidi_v1` capability SHALL send the initial body with END_STREA
 
 - **WHEN** the caller closes an active bidirectional stream
 - **THEN** the helper receives cancel and resets the upstream stream before Python unregisters its request
+
+#### Scenario: Unacknowledged cancel has bounded cleanup
+
+- **WHEN** cancel dispatch or its acknowledgement times out
+- **THEN** the client makes one best-effort cancel, terminates the local pump, unregisters the request and reports an error instead of waiting indefinitely
+- **AND** if cancel cannot be dispatched after the fallback attempt, the helper generation is stopped so the upstream Run cannot remain active without an owner
+
+### Requirement: Agent endpoint discovery stays inside the egress policy
+
+Before opening AgentService/Run, the client SHALL POST an empty JSON object to ServerConfigService/GetServerConfig through the resolved route or explicitly allowed direct egress. It SHALL prefer `agentnUrl`, then `agentUrl`, and accept only an HTTPS root URL on `cursor.sh` or its subdomain. The Run request SHALL reuse the same route, native `http2_bidi_v1` transport and credential-safe failure mapping.
+
+#### Scenario: Discovered Agent URL is validated before dispatch
+
+- **WHEN** server config returns a valid `agentnUrl` and another `agentUrl`
+- **THEN** `agentnUrl` is normalized and selected for AgentService/Run over the same route
+
+#### Scenario: Untrusted Agent URL is refused before dispatch
+
+- **WHEN** server config returns an HTTP, non-Cursor, userinfo-bearing or path-bearing URL
+- **THEN** discovery fails as `invalid_response` and no Run stream is opened
 
 ### Requirement: Stream completion is explicit and credential-safe
 

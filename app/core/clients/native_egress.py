@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -893,7 +894,12 @@ class NativeEgressHttp2Bidi:
         self._closing = False
         self._finishing = False
         self._terminal_failure: BaseException | None = None
+        self._terminal_received = False
         self._pump_task = asyncio.create_task(self._pump(), name=f"native-http2-bidi-{request_id}")
+
+    @property
+    def cleanup_task(self) -> asyncio.Task[None]:
+        return self._pump_task
 
     async def send_bytes(self, data: bytes) -> None:
         if len(data) > 16 * 1024 * 1024 + 5:
@@ -932,12 +938,15 @@ class NativeEgressHttp2Bidi:
                     raise item
                 yield item
         finally:
-            if not self._completed:
-                await self.aclose()
+            if not self._completed or not self._terminal_received:
+                outer_exception = sys.exc_info()[0]
+                try:
+                    await self.aclose()
+                except BaseException as cleanup_error:
+                    if outer_exception is None or isinstance(cleanup_error, asyncio.CancelledError):
+                        raise
 
     async def aclose(self) -> None:
-        if self._completed:
-            return
         self._closing = True
         current = asyncio.current_task()
         initial_cancelling = current.cancelling() if current is not None else 0
@@ -945,20 +954,67 @@ class NativeEgressHttp2Bidi:
         async def dispatch_cancel() -> None:
             await self._client._dispatch_cancel(self._request_id, self._generation, self._events)
 
+        async def fallback_cancel() -> None:
+            async def stop_generation() -> None:
+                process = self._process
+                if process is not None and process.returncode is None:
+                    await _stop_process(process)
+                self._client._fail_generation(
+                    self._generation,
+                    NativeEgressTransportError(
+                        "native helper stopped after bidirectional cancel dispatch failure", failure_phase="helper_write"
+                    ),
+                )
+
+            sent = await self._client._abort_request(self._request_id, self._generation, self._events)
+            if not sent:
+                await stop_generation()
+                return
+            try:
+                await asyncio.wait_for(asyncio.shield(self._pump_task), timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS)
+            except TimeoutError:
+                await stop_generation()
+            if not self._terminal_received:
+                await stop_generation()
+
+        if self._completed:
+            if self._terminal_received:
+                return
+            cancellation = await _await_cleanup_deferring_cancellation(fallback_cancel())
+            current = asyncio.current_task()
+            if cancellation is not None or (current is not None and current.cancelling() > initial_cancelling):
+                raise asyncio.CancelledError
+            raise NativeEgressTransportError(
+                "native HTTP/2 cancellation was not acknowledged", failure_phase="cancel_timeout"
+            )
+
         try:
             cancellation = await _await_cleanup_deferring_cancellation(dispatch_cancel())
             current = asyncio.current_task()
             if current is not None and current.cancelling() <= initial_cancelling:
                 cancellation = None
         except BaseException:
-            self._closing = False
+            fallback_cancellation = await _await_cleanup_deferring_cancellation(fallback_cancel())
+            if not self._pump_task.done():
+                self._pump_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._pump_task
+            self._finish()
             current = asyncio.current_task()
-            if current is not None and current.cancelling() > initial_cancelling:
+            if (
+                fallback_cancellation is not None
+                or (current is not None and current.cancelling() > initial_cancelling)
+            ):
                 raise asyncio.CancelledError
             raise
 
         async def await_cancel_acknowledgement() -> None:
             await asyncio.wait_for(asyncio.shield(self._pump_task), timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS)
+            if not self._terminal_received:
+                await fallback_cancel()
+                raise NativeEgressTransportError(
+                    "native HTTP/2 cancellation was not acknowledged", failure_phase="cancel_timeout"
+                )
 
         try:
             ack_cancellation = await _await_cleanup_deferring_cancellation(await_cancel_acknowledgement())
@@ -966,9 +1022,18 @@ class NativeEgressHttp2Bidi:
             if current is not None and current.cancelling() <= initial_cancelling:
                 ack_cancellation = None
         except TimeoutError:
-            self._closing = False
+            fallback_cancellation = await _await_cleanup_deferring_cancellation(fallback_cancel())
+            if not self._pump_task.done():
+                self._pump_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._pump_task
+            self._finish()
             current = asyncio.current_task()
-            if cancellation is not None or (current is not None and current.cancelling() > initial_cancelling):
+            if (
+                fallback_cancellation is not None
+                or cancellation is not None
+                or (current is not None and current.cancelling() > initial_cancelling)
+            ):
                 raise asyncio.CancelledError
             raise NativeEgressTransportError(
                 "native HTTP/2 cancellation was not acknowledged", failure_phase="cancel_timeout"
@@ -1055,9 +1120,11 @@ class NativeEgressHttp2Bidi:
                         if future is not None and not future.done():
                             future.set_exception(failure)
                         continue
+                    self._terminal_received = True
                     terminal_failure = failure
                     return
                 if event_type == "http2_bidi_end":
+                    self._terminal_received = True
                     if self._pending:
                         self._fail_pending(
                             NativeEgressTransportError(
@@ -1066,6 +1133,7 @@ class NativeEgressHttp2Bidi:
                         )
                     return
                 if event_type == "cancelled":
+                    self._terminal_received = True
                     terminal_failure = NativeEgressTransportError(
                         "native HTTP/2 stream was cancelled", failure_phase="cancelled"
                     )
@@ -1078,7 +1146,9 @@ class NativeEgressHttp2Bidi:
             raise
         except BaseException as exc:
             terminal_failure = exc
-            await self._client._abort_request(self._request_id, self._generation, self._events)
+            self._terminal_received = await self._client._cancel_request(
+                self._request_id, self._generation, self._events
+            )
         finally:
             if terminal_failure is not None:
                 self._fail_pending(terminal_failure)
@@ -1615,11 +1685,12 @@ class SubprocessNativeEgressClient:
         request_id: str,
         generation: int,
         events: asyncio.Queue[dict[str, object] | BaseException],
-    ) -> None:
+    ) -> bool:
         state = self._streams.get(request_id)
         if state != (generation, events):
-            return
+            return False
         process = self._process
+        terminal = False
         try:
             if process is not None and generation == self._generation and process.returncode is None:
                 try:
@@ -1631,19 +1702,26 @@ class SubprocessNativeEgressClient:
                     async with asyncio.timeout(_NATIVE_CANCEL_TIMEOUT_SECONDS):
                         while True:
                             item = await events.get()
-                            if isinstance(item, BaseException) or item.get("type") in {
-                                "cancelled",
-                                "end",
-                                "error",
-                                "sse_event_too_large",
-                                "http2_bidi_end",
-                                "http2_bidi_error",
-                            }:
+                            if isinstance(item, BaseException):
+                                break
+                            event_type = item.get("type")
+                            if not isinstance(event_type, str):
+                                raise NativeEgressProtocolError("native helper event type is invalid")
+                            is_setup_command_error = (
+                                event_type == "http2_bidi_error"
+                                and item.get("failure_phase") == "setup"
+                                and isinstance(item.get("command_id"), str)
+                            )
+                            if event_type in {"cancelled", "end", "error", "sse_event_too_large", "http2_bidi_end"} or (
+                                event_type == "http2_bidi_error" and not is_setup_command_error
+                            ):
+                                terminal = True
                                 break
                 except (TimeoutError, NativeEgressError):
                     pass
         finally:
             self._finish_request(request_id, generation, events)
+        return terminal
 
     async def _cancel_orphaned_request(
         self,
@@ -1663,21 +1741,23 @@ class SubprocessNativeEgressClient:
         request_id: str,
         generation: int,
         events: asyncio.Queue[dict[str, object] | BaseException],
-    ) -> None:
+    ) -> bool:
         """Best-effort cancel when the stream protocol itself is unusable."""
 
         state = self._streams.get(request_id)
         if state != (generation, events):
-            return
+            return True
         process = self._process
-        if process is not None and generation == self._generation and process.returncode is None:
-            with contextlib.suppress(NativeEgressError):
+        try:
+            if process is not None and generation == self._generation and process.returncode is None:
                 await self._send_command(
                     process,
                     generation,
                     {"type": "cancel", "request_id": request_id},
                 )
-        self._finish_request(request_id, generation, events)
+        except NativeEgressError:
+            return False
+        return True
 
     def _finish_request(
         self,
