@@ -4,6 +4,7 @@ import pytest
 
 from app.core.clients.cursor_agent_v1.wire import encode_run_request
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.types import JsonValue
 from app.modules.model_sources.cursor import prepare_cursor_run
 
 
@@ -139,7 +140,7 @@ def test_same_text_from_two_conversations_keeps_distinct_run_identity() -> None:
 
 
 def test_reasoning_output_roundtrips_as_structured_assistant_history() -> None:
-    reasoning_output = [
+    reasoning_output: list[JsonValue] = [
         {
             "id": "rs_1",
             "type": "reasoning",
@@ -197,7 +198,7 @@ def test_parameters_and_invalid_unicode_fail_before_run(payload: dict) -> None:
 
 
 def test_runner_blob_bound_is_checked_during_prepare() -> None:
-    items = []
+    items: list[JsonValue] = []
     for index in range(4097):
         role = "user" if index % 2 == 0 else "assistant"
         items.append({"role": role, "content": f"unique-{index}"})

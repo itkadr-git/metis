@@ -495,6 +495,7 @@ async def test_create_cursor_subscription_source_persists_responses_only_contrac
     assert created.supports_systemone is False
     assert repo.created.api_key_encrypted is None
     assert created.models[0].model == "cursor/code"
+    assert created.models[0].raw_metadata_json is not None
     assert json.loads(created.models[0].raw_metadata_json)["upstream_model"] == "cursor-agent"
 
 

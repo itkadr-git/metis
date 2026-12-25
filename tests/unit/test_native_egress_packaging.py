@@ -22,7 +22,9 @@ def test_python_adapter_matches_shared_native_handshake_fixture() -> None:
         "max_protocol_version": _NATIVE_PROTOCOL_VERSION,
     }
     assert fixture["server_hello"]["protocol_version"] == _NATIVE_PROTOCOL_VERSION
-    assert set(fixture["server_hello"]["capabilities"]) == _REQUIRED_NATIVE_CAPABILITIES
+    capabilities = set(fixture["server_hello"]["capabilities"])
+    assert _REQUIRED_NATIVE_CAPABILITIES <= capabilities
+    assert "http2_bidi_v1" in capabilities
 
 
 @pytest.mark.parametrize("dockerfile_name", ["Dockerfile", "Dockerfile.distroless"])

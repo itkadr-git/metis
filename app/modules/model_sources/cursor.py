@@ -157,9 +157,7 @@ def _call_names(items: list[JsonValue]) -> dict[str, str]:
         call_id = item.get("call_id")
         name = item.get("name")
         if not isinstance(call_id, str) or not isinstance(name, str) or not name.strip():
-            raise ClientPayloadError(
-                "Cursor function calls require call_id and name.", param=f"input[{index}].call_id"
-            )
+            raise ClientPayloadError("Cursor function calls require call_id and name.", param=f"input[{index}].call_id")
         names[call_id] = name
     return names
 

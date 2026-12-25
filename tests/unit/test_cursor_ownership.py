@@ -16,6 +16,12 @@ class _Clock:
     def __init__(self) -> None:
         self.value = 0.0
 
+    def time(self) -> float:
+        return self.value
+
+    def now(self) -> datetime:
+        return datetime.fromtimestamp(self.value, UTC)
+
     def monotonic(self) -> float:
         return self.value
 
@@ -101,20 +107,23 @@ def test_expired_conversation_is_rejected() -> None:
 
 
 def test_access_scope_tracks_key_and_assignment_changes() -> None:
-    common = {
-        "assigned_source_ids": {"source"},
-        "assigned_account_ids": {"account"},
-        "allowed_models": {"cursor/model"},
-        "enforced_model": None,
-        "source_id": "source",
-        "public_model": "cursor/model",
-        "upstream_model": "upstream",
-        "client_session": "session",
-    }
-    first = cursor_access_scope(api_key_id="key-1", **common)
-    assert first == cursor_access_scope(api_key_id="key-1", **common)
-    assert first != cursor_access_scope(api_key_id="key-2", **common)
-    assert first != cursor_access_scope(api_key_id="key-1", **{**common, "client_session": "other"})
+    def scope(key: str, session: str = "session") -> bytes:
+        return cursor_access_scope(
+            api_key_id=key,
+            assigned_source_ids={"source"},
+            assigned_account_ids={"account"},
+            allowed_models={"cursor/model"},
+            enforced_model=None,
+            source_id="source",
+            public_model="cursor/model",
+            upstream_model="upstream",
+            client_session=session,
+        )
+
+    first = scope("key-1")
+    assert first == scope("key-1")
+    assert first != scope("key-2")
+    assert first != scope("key-1", session="other")
 
 
 def test_completed_call_cannot_be_registered_again() -> None:

@@ -40,8 +40,8 @@ closes without any terminal the client could complete on, is an ``error``
 and releases. A recognized Grok failure takes precedence over a disconnect
 at the terminal, and its health update follows the key release. The WARN line
 and ``codex_lb_model_source_usage_estimated_total`` track estimate attempts.
-Grok logs mark successful estimated settlement in ``usage_origin`` while
-reserving the token counts for provider observations.
+Grok and Cursor logs mark successful estimated settlement in ``usage_origin``
+while reserving the token counts for provider observations.
 """
 
 from __future__ import annotations
@@ -613,8 +613,6 @@ class SourceDispatch:
         if self._row_written:
             return
         self._row_written = True
-        if usage is None and self._settled_at_estimate:
-            usage = self._estimate()
         request = self.request
         headers = request.headers
         holder = self.usage_holder

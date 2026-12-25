@@ -335,9 +335,7 @@ class CursorResponsesProjector:
                         "part": part,
                     }
                 ),
-                self._event(
-                    {"type": "response.output_item.done", "output_index": active.output_index, "item": item}
-                ),
+                self._event({"type": "response.output_item.done", "output_index": active.output_index, "item": item}),
             ]
         )
         self._retained_bytes += item_bytes
@@ -345,9 +343,7 @@ class CursorResponsesProjector:
         self._active = None
         return frames
 
-    def _completed_item(
-        self, kind: Literal["message", "reasoning"], item_id: str, text: str
-    ) -> dict[str, JsonValue]:
+    def _completed_item(self, kind: Literal["message", "reasoning"], item_id: str, text: str) -> dict[str, JsonValue]:
         if kind == "message":
             return {
                 "id": item_id,
@@ -384,9 +380,7 @@ class CursorResponsesProjector:
             return None
         input_tokens = latest.input_tokens
         output_tokens = (
-            latest.output_tokens
-            if latest is not None and latest.output_tokens is not None
-            else self._token_delta
+            latest.output_tokens if latest is not None and latest.output_tokens is not None else self._token_delta
         )
         cached = latest.cached_input_tokens if latest is not None and latest.cached_input_tokens is not None else 0
         cache_write = latest.cache_write_tokens if latest is not None and latest.cache_write_tokens is not None else 0

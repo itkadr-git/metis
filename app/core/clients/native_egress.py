@@ -962,7 +962,8 @@ class NativeEgressHttp2Bidi:
                 self._client._fail_generation(
                     self._generation,
                     NativeEgressTransportError(
-                        "native helper stopped after bidirectional cancel dispatch failure", failure_phase="helper_write"
+                        "native helper stopped after bidirectional cancel dispatch failure",
+                        failure_phase="helper_write",
                     ),
                 )
 
@@ -1001,10 +1002,7 @@ class NativeEgressHttp2Bidi:
                     await self._pump_task
             self._finish()
             current = asyncio.current_task()
-            if (
-                fallback_cancellation is not None
-                or (current is not None and current.cancelling() > initial_cancelling)
-            ):
+            if fallback_cancellation is not None or (current is not None and current.cancelling() > initial_cancelling):
                 raise asyncio.CancelledError
             raise
 

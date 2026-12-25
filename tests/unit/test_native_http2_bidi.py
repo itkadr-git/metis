@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -547,8 +548,9 @@ async def test_http2_bidi_cancellation_during_fallback_still_finishes_cleanup(
         helper,
         """for line in sys.stdin:
     command = json.loads(line)
+    request_id = command["request_id"]
     if command["type"] == "http2_bidi_open":
-        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
 """,
     )
     client = SubprocessNativeEgressClient(helper)
@@ -557,9 +559,11 @@ async def test_http2_bidi_cancellation_during_fallback_still_finishes_cleanup(
     )
     original_abort = client._abort_request
 
-    async def slow_abort(*args: object, **kwargs: object) -> None:
+    async def slow_abort(
+        request_id: str, generation: int, events: asyncio.Queue[dict[str, object] | BaseException]
+    ) -> bool:
         await asyncio.sleep(0.02)
-        await original_abort(*args, **kwargs)
+        return await original_abort(request_id, generation, events)
 
     monkeypatch.setattr(client, "_abort_request", slow_abort)
     closing = asyncio.create_task(stream.aclose())
@@ -596,12 +600,12 @@ async def test_http2_bidi_successful_cancel_retry_keeps_worker_alive(
     original_send = client._send_command
     attempts = 0
 
-    async def fail_first(*args: object, **kwargs: object) -> None:
+    async def fail_first(process: asyncio.subprocess.Process, generation: int, command: Mapping[str, object]) -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise NativeEgressTransportError("first cancel failed", is_dispatch_timeout=True)
-        await original_send(*args, **kwargs)
+        await original_send(process, generation, command)
 
     monkeypatch.setattr(client, "_send_command", fail_first)
     with pytest.raises(NativeEgressTransportError, match="first cancel failed"):
@@ -620,8 +624,9 @@ async def test_http2_bidi_ack_timeout_failed_retry_stops_worker(
         helper,
         """for line in sys.stdin:
     command = json.loads(line)
+    request_id = command["request_id"]
     if command["type"] == "http2_bidi_open":
-        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
 """,
     )
     client = SubprocessNativeEgressClient(helper)
@@ -632,12 +637,12 @@ async def test_http2_bidi_ack_timeout_failed_retry_stops_worker(
     original_send = client._send_command
     attempts = 0
 
-    async def fail_retry(*args: object, **kwargs: object) -> None:
+    async def fail_retry(process: asyncio.subprocess.Process, generation: int, command: Mapping[str, object]) -> None:
         nonlocal attempts
         attempts += 1
         if attempts > 1:
             raise NativeEgressTransportError("retry failed", is_dispatch_timeout=True)
-        await original_send(*args, **kwargs)
+        await original_send(process, generation, command)
 
     monkeypatch.setattr(client, "_send_command", fail_retry)
     with pytest.raises(NativeEgressTransportError, match="not acknowledged"):
@@ -701,6 +706,7 @@ async def test_http2_bidi_completed_pump_cancellation_still_stops_worker(
         await original_stop(process)
 
     monkeypatch.setattr(native_egress_module, "_stop_process", slow_stop)
+
     async def consume() -> list[bytes]:
         return [chunk async for chunk in stream.iter_bytes()]
 
@@ -714,9 +720,7 @@ async def test_http2_bidi_completed_pump_cancellation_still_stops_worker(
     await client.aclose()
 
 
-async def test_http2_bidi_setup_command_error_is_not_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_http2_bidi_setup_command_error_is_not_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(native_egress_module, "_NATIVE_CANCEL_TIMEOUT_SECONDS", 0.01)
     helper = tmp_path / "helper"
     _write_helper(
@@ -728,7 +732,14 @@ async def test_http2_bidi_setup_command_error_is_not_terminal(
     if kind == "http2_bidi_open":
         print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
         print(json.dumps({"type":"http2_bidi_chunk","request_id":request_id,"data":"%%%"}), flush=True)
-        print(json.dumps({"type":"http2_bidi_error","request_id":request_id,"command_id":"cmd-1","message":"queue full","failure_phase":"setup","retryable_same_contract":False,"is_tls_verification_failure":False}), flush=True)
+        print(
+            json.dumps({
+                "type":"http2_bidi_error","request_id":request_id,"command_id":"cmd-1",
+                "message":"queue full","failure_phase":"setup","retryable_same_contract":False,
+                "is_tls_verification_failure":False,
+            }),
+            flush=True,
+        )
 """,
     )
     client = SubprocessNativeEgressClient(helper)
@@ -749,8 +760,9 @@ async def test_http2_bidi_cancel_request_exception_is_not_terminal(tmp_path: Pat
         helper,
         """for line in sys.stdin:
     command = json.loads(line)
+    request_id = command["request_id"]
     if command["type"] == "http2_bidi_open":
-        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
 """,
     )
     client = SubprocessNativeEgressClient(helper)
@@ -772,8 +784,9 @@ async def test_http2_bidi_cancel_request_invalid_event_type_is_not_terminal(tmp_
         helper,
         """for line in sys.stdin:
     command = json.loads(line)
+    request_id = command["request_id"]
     if command["type"] == "http2_bidi_open":
-        print(json.dumps({"type":"http2_bidi_head","request_id":command["request_id"],"status":200,"headers":[]}), flush=True)
+        print(json.dumps({"type":"http2_bidi_head","request_id":request_id,"status":200,"headers":[]}), flush=True)
 """,
     )
     client = SubprocessNativeEgressClient(helper)

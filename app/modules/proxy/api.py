@@ -244,6 +244,7 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    CURSOR_MODEL_ID_PREFIX,
     cursor_source_upstream_model_id,
     grok_source_upstream_model_id,
     is_reserved_subscription_model_id,
@@ -4251,7 +4252,7 @@ async def _build_codex_models_response_body(
         )
         seen_slugs.add(slug)
     for model in visible_source_models:
-        if is_reserved_subscription_model_id(model.slug):
+        if model.slug.startswith(CURSOR_MODEL_ID_PREFIX):
             continue
         if model.slug in seen_slugs:
             continue

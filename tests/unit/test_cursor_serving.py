@@ -1,18 +1,40 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.clients.cursor import CursorClientError
 from app.core.clients.cursor_agent_v1.config import CursorAgentRunError
 from app.core.clients.cursor_agent_v1.wire import decode_proto_fields
+from app.core.clients.native_egress import NativeEgressHttp2Bidi
+from app.core.types import JsonValue
 from app.modules.account_providers.descriptors import CURSOR_PROVIDER
 from app.modules.account_providers.repository import ProviderAccountCredentials
-from app.modules.account_providers.serving import ServingFailureKind, ServingLease, ServingRoute
+from app.modules.account_providers.serving import (
+    ProviderServingPool,
+    ServingFailureKind,
+    ServingLease,
+    ServingRoute,
+    ServingSelection,
+)
 from app.modules.model_sources import cursor_serving
 from app.modules.model_sources.cursor_ownership import CursorOwnershipError, CursorOwnershipIndex
 from app.modules.model_sources.cursor_serving import collect_cursor_source_completion, open_cursor_source_stream
+from app.modules.model_sources.forwarding import ModelSourceForwardingError
+
+
+def _first_object(value: JsonValue) -> dict[str, JsonValue]:
+    assert isinstance(value, list)
+    assert isinstance(value[0], dict)
+    return value[0]
+
+
+def _error_code(error: ModelSourceForwardingError) -> JsonValue:
+    detail = error.payload["error"]
+    assert isinstance(detail, dict)
+    return detail["code"]
 
 
 def _varint(value: int) -> bytes:
@@ -65,7 +87,7 @@ def _history_roots(run_frame: bytes) -> list[bytes]:
     return [value for number, _, value in decode_proto_fields(state) if number == 1 and isinstance(value, bytes)]
 
 
-class _Stream:
+class _Stream(NativeEgressHttp2Bidi):
     def __init__(self) -> None:
         self.status = 200
         self.sent: list[bytes] = []
@@ -99,7 +121,7 @@ class _Stream:
             self.queue.put_nowait(None)
 
 
-class _Pool:
+class _Pool(ProviderServingPool):
     def __init__(self, *, available: bool = True, current: bool = True) -> None:
         self.available = available
         self.current = current
@@ -113,13 +135,13 @@ class _Pool:
             _claim=object(),
         )
         self.acquire_calls = 0
-        self.selection = None
+        self.selection: ServingSelection | None = None
         self.successes = 0
         self.releases = 0
         self.auth_rejections = 0
         self.failures: list[ServingFailureKind] = []
 
-    async def acquire(self, provider, *, selection):
+    async def acquire(self, provider, *, selection: ServingSelection = ServingSelection()):
         self.acquire_calls += 1
         self.selection = selection
         assert provider.key == CURSOR_PROVIDER.key
@@ -138,8 +160,9 @@ class _Pool:
         self.auth_rejections += 1
         return True
 
-    def report_failure(self, lease, kind: ServingFailureKind) -> None:
+    def report_failure(self, lease, kind: ServingFailureKind) -> timedelta:
         self.failures.append(kind)
+        return timedelta()
 
 
 class _Session:
@@ -166,7 +189,10 @@ async def _open(
     model: str = "cursor/public",
     ownership: CursorOwnershipIndex | None = None,
     resolver=_route,
-    **kwargs,
+    assigned_source_ids: set[str] = {"source"},
+    assigned_account_ids: set[str] | None = {"account"},
+    allowed_models: set[str] | None = None,
+    enforced_model: str | None = None,
 ):
     monkeypatch.setattr(cursor_serving, "SessionLocal", _Session)
     routes = []
@@ -177,13 +203,6 @@ async def _open(
         routes.append(open_kwargs)
         return stream
 
-    options = {
-        "assigned_source_ids": {"source"},
-        "assigned_account_ids": {"account"},
-        "allowed_models": {model},
-        "enforced_model": None,
-    }
-    options.update(kwargs)
     result = await open_cursor_source_stream(
         payload or _payload(),
         public_model=model,
@@ -194,7 +213,10 @@ async def _open(
         ownership=ownership or CursorOwnershipIndex(),
         agent_opener=opener,
         route_resolver=resolver,
-        **options,
+        assigned_source_ids=assigned_source_ids,
+        assigned_account_ids=assigned_account_ids,
+        allowed_models=allowed_models if allowed_models is not None else {model},
+        enforced_model=enforced_model,
     )
     return result, routes
 
@@ -216,7 +238,7 @@ async def test_text_completion_uses_cursor_lease_and_settles_success(monkeypatch
     native.emit(_text("answer"), _turn_end(), _end())
     result = await asyncio.wait_for(completion, 1)
     assert result.payload["model"] == "cursor/public"
-    assert result.payload["output"][0]["content"][0]["text"] == "answer"
+    assert _first_object(_first_object(result.payload["output"])["content"])["text"] == "answer"
     assert result.usage is not None and result.usage.output_tokens == 4
     assert pool.selection is not None and pool.selection.exclusive
     assert pool.successes == 1
@@ -231,8 +253,8 @@ async def test_function_call_parks_account_and_next_request_reads_marker(monkeyp
     await _wait_initial(first_native)
     first_native.emit(_mcp())
     result = await asyncio.wait_for(completion, 1)
-    assert result.payload["output"][0]["type"] == "function_call"
-    assert result.payload["output"][0]["call_id"] == "call-1"
+    assert _first_object(result.payload["output"])["type"] == "function_call"
+    assert _first_object(result.payload["output"])["call_id"] == "call-1"
     assert first_native.closed
     assert pool.successes == 1
 
@@ -257,7 +279,7 @@ async def test_function_call_parks_account_and_next_request_reads_marker(monkeyp
     assert any(b"unique-result-marker" in sent for sent in second_native.sent)
     second_native.emit(_text("used"), _turn_end(), _end())
     result = await asyncio.wait_for(completion, 1)
-    assert result.payload["output"][0]["content"][0]["text"] == "used"
+    assert _first_object(_first_object(result.payload["output"])["content"])["text"] == "used"
 
 
 async def test_invalid_payload_is_rejected_before_account_acquire(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,15 +290,15 @@ async def test_invalid_payload_is_rejected_before_account_acquire(monkeypatch: p
 
 
 async def test_unavailable_and_changed_accounts_have_fixed_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(Exception, match="No active Cursor") as error:
+    with pytest.raises(ModelSourceForwardingError, match="No active Cursor") as error:
         await _open(monkeypatch, _Pool(available=False), _Stream())
     assert error.value.status_code == 503
-    assert error.value.payload["error"]["code"] == "cursor_no_active_account"
+    assert _error_code(error.value) == "cursor_no_active_account"
 
     pool = _Pool(current=False)
-    with pytest.raises(Exception, match="access changed") as error:
+    with pytest.raises(ModelSourceForwardingError, match="access changed") as error:
         await _open(monkeypatch, pool, _Stream())
-    assert error.value.payload["error"]["code"] == "cursor_account_changed"
+    assert _error_code(error.value) == "cursor_account_changed"
     assert pool.releases == 1
 
 
@@ -287,7 +309,7 @@ async def test_open_auth_rejection_settles_reauth(monkeypatch: pytest.MonkeyPatc
     async def opener(*args, **kwargs):
         raise CursorClientError("unauthenticated", "upstream text with a credential", 401)
 
-    with pytest.raises(Exception, match="credentials cannot be used") as error:
+    with pytest.raises(ModelSourceForwardingError, match="credentials cannot be used") as error:
         await open_cursor_source_stream(
             _payload(),
             public_model="cursor/public",
@@ -303,7 +325,7 @@ async def test_open_auth_rejection_settles_reauth(monkeypatch: pytest.MonkeyPatc
             agent_opener=opener,
             route_resolver=_route,
         )
-    assert error.value.payload["error"]["code"] == "model_source_credentials_error"
+    assert _error_code(error.value) == "model_source_credentials_error"
     assert pool.auth_rejections == 1
 
 
@@ -314,10 +336,10 @@ async def test_midstream_failure_is_sanitized_and_marks_transient(monkeypatch: p
     completion = asyncio.create_task(collect_cursor_source_completion(stream))
     await _wait_initial(native)
     native.emit(RuntimeError("credential-in-upstream-error"))
-    with pytest.raises(Exception, match="transport failed") as error:
+    with pytest.raises(ModelSourceForwardingError, match="transport failed") as error:
         await asyncio.wait_for(completion, 1)
     assert "credential-in-upstream-error" not in str(error.value)
-    assert error.value.payload["error"]["code"] == "model_source_unreachable"
+    assert _error_code(error.value) == "model_source_unreachable"
     assert pool.failures == [ServingFailureKind.TRANSIENT]
 
 
@@ -335,7 +357,7 @@ async def test_source_and_model_policy_is_enforced_before_acquire(
 ) -> None:
     pool = _Pool()
     native = _Stream()
-    with pytest.raises(Exception, match="cannot use") as error:
+    with pytest.raises(ModelSourceForwardingError, match="cannot use") as error:
         await _open(monkeypatch, pool, native, **overrides)
     assert error.value.status_code == 403
     assert pool.acquire_calls == 0
@@ -345,7 +367,7 @@ async def test_source_and_model_policy_is_enforced_before_acquire(
 async def test_account_policy_rejects_selected_lease_before_opener(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = _Pool()
     native = _Stream()
-    with pytest.raises(Exception, match="selected Cursor account") as error:
+    with pytest.raises(ModelSourceForwardingError, match="selected Cursor account") as error:
         await _open(monkeypatch, pool, native, assigned_account_ids={"different"})
     assert error.value.status_code == 403
     assert pool.acquire_calls == 1
@@ -371,7 +393,11 @@ async def test_opener_cleanup_finishes_before_health_settlement(monkeypatch: pyt
     pool = _Pool()
     native = _Stream()
     cleanup = asyncio.Event()
-    cleanup_task = asyncio.create_task(cleanup.wait())
+
+    async def wait_cleanup() -> None:
+        await cleanup.wait()
+
+    cleanup_task = asyncio.create_task(wait_cleanup())
     monkeypatch.setattr(cursor_serving, "SessionLocal", _Session)
 
     async def opener(*args, **kwargs):
@@ -432,9 +458,9 @@ async def test_cleanup_failure_preserves_primary_protocol_error(monkeypatch: pyt
     completion = asyncio.create_task(collect_cursor_source_completion(stream))
     await _wait_initial(native)
     native.emit(_end())
-    with pytest.raises(Exception, match="invalid or incomplete response") as error:
+    with pytest.raises(ModelSourceForwardingError, match="invalid or incomplete response") as error:
         await asyncio.wait_for(completion, 1)
-    assert error.value.payload["error"]["code"] == "model_source_response_invalid"
+    assert _error_code(error.value) == "model_source_response_invalid"
     assert pool.releases == 0
 
 
@@ -487,7 +513,7 @@ async def test_route_failure_is_neutral_for_account_health(monkeypatch: pytest.M
             enforced_model=None,
             pool=pool,
             ownership=CursorOwnershipIndex(),
-            agent_opener=lambda *args, **kwargs: native,
+            agent_opener=AsyncMock(return_value=native),
             route_resolver=failing_route,
         )
     assert pool.releases == 1
@@ -556,7 +582,7 @@ async def test_cleanup_failure_preserves_original_cursor_error(monkeypatch: pyte
     async def opener(*args, **kwargs):
         raise CursorAgentRunError("unauthenticated", "fixed", 401, native, cleanup_task)
 
-    with pytest.raises(Exception, match="credentials cannot be used") as error:
+    with pytest.raises(ModelSourceForwardingError, match="credentials cannot be used") as error:
         await open_cursor_source_stream(
             _payload(),
             public_model="cursor/public",
@@ -572,7 +598,7 @@ async def test_cleanup_failure_preserves_original_cursor_error(monkeypatch: pyte
             agent_opener=opener,
             route_resolver=_route,
         )
-    assert error.value.payload["error"]["code"] == "model_source_credentials_error"
+    assert _error_code(error.value) == "model_source_credentials_error"
     assert pool.auth_rejections == 0
 
 
@@ -665,7 +691,7 @@ async def test_clean_terminal_in_sixty_fourth_chunk_completes_park(monkeypatch: 
         native.emit(heartbeat)
     native.emit(_turn_end() + _end())
     result = await asyncio.wait_for(completion, 1)
-    assert result.payload["output"][0]["type"] == "function_call"
+    assert _first_object(result.payload["output"])["type"] == "function_call"
     assert pool.successes == 1
 
 

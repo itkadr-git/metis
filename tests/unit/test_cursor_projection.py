@@ -278,14 +278,10 @@ def test_missing_and_explicit_zero_cache_reporting_are_distinct() -> None:
 def test_item_limit_rejection_preserves_previous_message_close() -> None:
     projector = CursorResponsesProjector("cursor/model", SourceUsageHolder())
     for index in range(1023):
-        projector.observe(
-            CursorRunnerEvent("function_call", call=CursorFunctionCall(f"call-{index}", "lookup", "{}"))
-        )
+        projector.observe(CursorRunnerEvent("function_call", call=CursorFunctionCall(f"call-{index}", "lookup", "{}")))
     projector.observe(CursorRunnerEvent("text", text="last"))
     with pytest.raises(CursorProjectionError, match="item limit"):
-        projector.observe(
-            CursorRunnerEvent("function_call", call=CursorFunctionCall("overflow", "lookup", "{}"))
-        )
+        projector.observe(CursorRunnerEvent("function_call", call=CursorFunctionCall("overflow", "lookup", "{}")))
     events = _decode(projector.observe(CursorRunnerEvent("done")))
     assert any(event["type"] == "response.output_text.done" for event in events)
     assert len(events[-1]["response"]["output"]) == 1024

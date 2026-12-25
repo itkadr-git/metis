@@ -9,6 +9,7 @@ from app.core.clients.cursor_agent_v1.wire import (
     CursorToolDefinition,
     CursorToolResult,
     CursorWireError,
+    decode_proto_fields,
     encode_heartbeat,
     encode_kv_get_result,
     encode_kv_set_result,
@@ -16,10 +17,14 @@ from app.core.clients.cursor_agent_v1.wire import (
     encode_request_context_result,
     encode_run_request,
 )
-from app.core.clients.cursor_agent_v1.wire import decode_proto_fields as _decode_proto_fields
 
 
-def _fields(data: bytes) -> dict[int, int | bytes]:
+def _decode_proto_fields(data: int | bytes) -> list[tuple[int, int, int | bytes]]:
+    assert isinstance(data, bytes)
+    return decode_proto_fields(data)
+
+
+def _fields(data: int | bytes) -> dict[int, int | bytes]:
     return {number: value for number, _, value in _decode_proto_fields(data)}
 
 

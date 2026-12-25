@@ -520,19 +520,11 @@ class CursorAgentRunner:
             for task in (read_task, result_task, self._heartbeat_task):
                 if task is not None:
                     task.cancel()
-            await _await_cleanup_deferring_cancellation(
-                self._cancel_tasks_suppressing(), scheduler=self._scheduler
-            )
-            await _await_cleanup_deferring_cancellation(
-                self._close_iterator_suppressing(), scheduler=self._scheduler
-            )
+            await _await_cleanup_deferring_cancellation(self._cancel_tasks_suppressing(), scheduler=self._scheduler)
+            await _await_cleanup_deferring_cancellation(self._close_iterator_suppressing(), scheduler=self._scheduler)
             await _await_cleanup_deferring_cancellation(self._close_stream_suppressing(), scheduler=self._scheduler)
-            await _await_cleanup_deferring_cancellation(
-                self._wait_operations_suppressing(), scheduler=self._scheduler
-            )
-            await _await_cleanup_deferring_cancellation(
-                self._cancel_tasks_suppressing(), scheduler=self._scheduler
-            )
+            await _await_cleanup_deferring_cancellation(self._wait_operations_suppressing(), scheduler=self._scheduler)
+            await _await_cleanup_deferring_cancellation(self._cancel_tasks_suppressing(), scheduler=self._scheduler)
             self._cleanup_finalized = True
             self._abort_claimed_turn()
 

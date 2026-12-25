@@ -35,6 +35,7 @@ async def test_resolve_agent_base_url_prefers_agentn_and_reuses_egress(monkeypat
     )
 
     assert result == "https://agent-n.cursor.sh"
+    assert post.await_args is not None
     kwargs = post.await_args.kwargs
     assert post.await_args.args[0] == config.CURSOR_SERVER_CONFIG_PATH
     assert kwargs["credential"] == "secret-token"
@@ -90,6 +91,7 @@ async def test_open_agent_run_uses_route_and_native_transport(monkeypatch: pytes
     )
 
     assert result is stream
+    assert native.http2_bidi.await_args is not None
     request = native.http2_bidi.await_args.args[0]
     assert request.url == "https://agent.cursor.sh/agent.v1.AgentService/Run"
     assert request.body == b"run-body"
@@ -116,6 +118,7 @@ async def test_open_agent_run_direct_uses_environment_proxy(monkeypatch: pytest.
         allow_direct_egress=True,
     )
 
+    assert native.http2_bidi.await_args is not None
     request = native.http2_bidi.await_args.args[0]
     assert request.proxy_url == "socks5h://proxy.test:1080"
 
@@ -155,6 +158,7 @@ async def test_resolve_direct_uses_same_environment_route(monkeypatch: pytest.Mo
     route = config._environment_route(None, "https://agent.cursor.sh")
     await config.resolve_agent_base_url("secret-token", route=route, allow_direct_egress=True)
 
+    assert post.await_args is not None
     route = post.await_args.kwargs["route"]
     assert route.endpoint.host == "proxy.test"
     assert route.endpoint.port == 8443
@@ -218,6 +222,7 @@ def test_environment_route_preserves_percent_encoded_credentials(monkeypatch: py
         lambda url: "https://user%40:p%40ss@proxy.test:8443",
     )
     route = config._environment_route(None, "https://agent.cursor.sh")
+    assert route is not None
     assert route.proxy_url == "https://user%40:p%40ss@proxy.test:8443"
 
 
@@ -258,6 +263,7 @@ async def test_open_validates_agent_override_before_proxy_resolution() -> None:
 def test_environment_route_preserves_ipv6_brackets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "resolve_http_proxy_from_env", lambda url: "https://[2001:db8::1]:8443")
     route = config._environment_route(None, "https://agent.cursor.sh")
+    assert route is not None
     assert route.proxy_url == "https://[2001:db8::1]:8443"
 
 
@@ -300,4 +306,5 @@ async def test_open_direct_discovery_does_not_reuse_proxy_session(monkeypatch: p
         allow_direct_egress=True,
     )
 
+    assert resolve.await_args is not None
     assert resolve.await_args.kwargs["session"] is None

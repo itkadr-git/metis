@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -21,7 +22,7 @@ from app.modules.model_sources.cursor_ownership import (
     CursorOwnershipIndex,
     cursor_access_scope,
 )
-from app.modules.model_sources.cursor_runner import CursorAgentRunner, CursorRunnerError
+from app.modules.model_sources.cursor_runner import CursorAgentRunner, CursorRunnerError, CursorRunnerEvent
 
 _TOOL = CursorToolDefinition("lookup", "Lookup a value", '{"type":"object"}')
 
@@ -65,6 +66,10 @@ def _turn_end() -> bytes:
 
 def _end() -> bytes:
     return frame_connect(b"", flags=2)
+
+
+async def _next_event(events: AsyncIterator[CursorRunnerEvent]) -> CursorRunnerEvent:
+    return await anext(events)
 
 
 def _outer(payload: bytes) -> tuple[int, bytes]:
@@ -152,7 +157,7 @@ def _runner(*, heartbeat: float = 60.0):
 
 async def _started(runner: CursorAgentRunner, stream: _Stream):
     events = runner.events()
-    pending = asyncio.create_task(anext(events))
+    pending = asyncio.create_task(_next_event(events))
     for _ in range(100):
         if stream.sent:
             break
@@ -189,6 +194,7 @@ async def test_function_call_result_round_trip_preserves_identity() -> None:
     fields = {number: value for number, _, value in decode_proto_fields(exec_message)}
     assert fields[1] == 9
     assert fields[15] == b"exec-1"
+    assert isinstance(fields[11], bytes)
     assert b"unique-result-marker" in fields[11]
 
     await _finish_text(stream, events)
@@ -321,7 +327,7 @@ async def test_heartbeat_continues_while_tool_is_executing() -> None:
     events, pending = await _started(runner, stream)
     stream.emit(_mcp())
     assert (await pending).kind == "function_call"
-    following = asyncio.create_task(anext(events))
+    following = asyncio.create_task(_next_event(events))
     await asyncio.sleep(0.035)
     assert any(_outer(payload)[0] == 7 for payload in stream.sent)
     await runner.aclose()
@@ -487,7 +493,7 @@ async def test_data_after_end_stream_in_next_chunk_is_rejected() -> None:
     events, pending = await _started(runner, stream)
     stream.emit(_turn_end(), _end())
     assert (await pending).kind == "turn_ended"
-    following = asyncio.create_task(anext(events))
+    following = asyncio.create_task(_next_event(events))
     await asyncio.sleep(0)
     stream.emit(_interaction(1, _b(1, b"late")))
     with pytest.raises(ConnectProtocolError, match="after EndStream"):
@@ -568,7 +574,7 @@ async def test_close_during_terminal_cleanup_cannot_publish_done() -> None:
     events, pending = await _started(runner, stream)
     stream.emit(_turn_end(), _end())
     assert (await pending).kind == "turn_ended"
-    following = asyncio.create_task(anext(events))
+    following = asyncio.create_task(_next_event(events))
     await asyncio.wait_for(stream.close_started.wait(), 1)
     closing = asyncio.create_task(runner.aclose())
     await asyncio.sleep(0)
@@ -623,7 +629,7 @@ async def test_close_during_mcp_reply_waits_and_suppresses_stale_acceptance() ->
     stream.emit(_mcp())
     assert (await pending).kind == "function_call"
     runner.submit_tool_result(CursorToolResult("call-1", "result"))
-    following = asyncio.create_task(anext(events))
+    following = asyncio.create_task(_next_event(events))
     await asyncio.wait_for(stream.reply_started.wait(), 1)
     closing = asyncio.create_task(runner.aclose())
     await asyncio.sleep(0)
@@ -654,7 +660,7 @@ async def test_close_during_initial_run_cannot_start_new_tasks() -> None:
     stream = ControlledRunStream()
     runner = CursorAgentRunner(stream, _request(index, turn), turn, index)
     events = runner.events()
-    following = asyncio.create_task(anext(events))
+    following = asyncio.create_task(_next_event(events))
     await asyncio.wait_for(stream.run_started.wait(), 1)
     closing = asyncio.create_task(runner.aclose())
     await asyncio.sleep(0)
@@ -1024,16 +1030,18 @@ async def test_park_after_function_call_completes_without_client_side_reply() ->
 
 
 async def test_close_during_park_drain_blocks_function_publication() -> None:
-    class ParkScheduler(RealScheduler):
-        def __init__(self) -> None:
-            self.waiting = asyncio.Event()
-            self.release = asyncio.Event()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
 
-        async def wait(self, fs, **kwargs):
-            if kwargs.get("timeout") == 0:
-                self.waiting.set()
-                await self.release.wait()
-            return await super().wait(fs, **kwargs)
+    class ParkScheduler(RealScheduler):
+        @staticmethod
+        async def wait[F: asyncio.Future[Any]](
+            fs: Iterable[F], *, timeout: float | None = None, return_when: str = asyncio.ALL_COMPLETED
+        ) -> tuple[set[F], set[F]]:
+            if timeout == 0:
+                waiting.set()
+                await release.wait()
+            return await asyncio.wait(fs, timeout=timeout, return_when=return_when)
 
     scheduler = ParkScheduler()
     index = CursorOwnershipIndex()
@@ -1049,9 +1057,9 @@ async def test_close_during_park_drain_blocks_function_publication() -> None:
     )
     events, pending = await _started(runner, stream)
     stream.emit(_mcp())
-    await asyncio.wait_for(scheduler.waiting.wait(), 1)
+    await asyncio.wait_for(waiting.wait(), 1)
     await runner.aclose()
-    scheduler.release.set()
+    release.set()
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(pending, 1)
 

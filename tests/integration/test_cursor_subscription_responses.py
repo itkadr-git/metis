@@ -273,9 +273,7 @@ async def test_cursor_file_pin_is_rejected_before_codex_or_cursor_dispatch(async
 
 async def test_cursor_overrides_are_revalidated_before_opener(async_client, monkeypatch) -> None:
     await _enable_api_key_auth(async_client)
-    source_id = await _create_cursor_source(
-        async_client, {"tool_choice": "auto", "parallel_tool_calls": True}
-    )
+    source_id = await _create_cursor_source(async_client, {"tool_choice": "auto", "parallel_tool_calls": True})
     key = await _create_assigned_key(async_client, source_id)
     calls = _install_synthetic_cursor(monkeypatch)
     response = await async_client.post(
@@ -298,9 +296,7 @@ async def test_cursor_overrides_are_revalidated_before_opener(async_client, monk
     assert len(calls) == 1
 
 
-async def test_cursor_function_call_without_usage_settles_estimate_for_limited_key(
-    async_client, monkeypatch
-) -> None:
+async def test_cursor_function_call_without_usage_settles_estimate_for_limited_key(async_client, monkeypatch) -> None:
     await _enable_api_key_auth(async_client)
     source_id = await _create_cursor_source(async_client)
     created = await async_client.post(
@@ -323,8 +319,8 @@ async def test_cursor_function_call_without_usage_settles_estimate_for_limited_k
     async with SessionLocal() as session:
         log = (await session.execute(select(RequestLog).where(RequestLog.model_source_id == source_id))).scalar_one()
         assert log.usage_origin == "estimated"
-        assert log.input_tokens is not None
-        assert log.output_tokens is not None
+        assert log.input_tokens is None
+        assert log.output_tokens is None
 
 
 async def test_model_source_create_rolls_back_parent_and_children_on_child_failure(async_client) -> None:
