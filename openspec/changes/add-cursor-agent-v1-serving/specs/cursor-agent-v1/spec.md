@@ -62,6 +62,20 @@ The Cursor Agent v1 wire codec SHALL encode model, conversation ID, user or resu
 - **WHEN** a request carries instructions, an MCP schema and a text/image result
 - **THEN** the encoded context and result preserve the schema, text, image bytes and MIME type
 
+### Requirement: Cursor conversations have one verified owner
+
+A Cursor conversation SHALL be bound to the verified API-key scope, source, public and upstream models, and `ServingOwner`. Continuation SHALL require the same opaque handle, access hash and generation. Pending tool calls SHALL be accepted once per call ID and rejected on duplicates, foreign IDs or late generations. Entries SHALL have bounded capacity and TTL.
+
+#### Scenario: Three turns retain one upstream conversation
+
+- **WHEN** an owner starts, finishes and continues two more turns
+- **THEN** the upstream UUID is retained while the local generation advances
+
+#### Scenario: Foreign or late continuations fail closed
+
+- **WHEN** another API-key scope or an older generation supplies a continuation or tool result
+- **THEN** it is rejected before a new Run or tool execution
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.
