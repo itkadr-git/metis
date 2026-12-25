@@ -420,15 +420,29 @@ pub(crate) fn typed_failure_detail(error: &(dyn std::error::Error + 'static)) ->
 pub(crate) fn error_chain_has_invalid_certificate(
     error: &(dyn std::error::Error + 'static),
 ) -> bool {
+    error_chain_has_rustls_error(error, |error| {
+        matches!(error, rustls::Error::InvalidCertificate(_))
+    })
+}
+
+pub(crate) fn error_chain_has_rustls_error(
+    error: &(dyn std::error::Error + 'static),
+    matches_error: impl Fn(&rustls::Error) -> bool,
+) -> bool {
     let mut current = Some(error);
     while let Some(source) = current {
         if source
             .downcast_ref::<rustls::Error>()
-            .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
+            .is_some_and(&matches_error)
         {
             return true;
         }
-        current = source.source();
+        // io::Error::source() can skip the wrapped error itself.
+        current = source
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static))
+            .or_else(|| source.source());
     }
     false
 }

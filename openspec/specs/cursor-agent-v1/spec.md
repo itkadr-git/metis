@@ -18,6 +18,20 @@ The Cursor Agent v1 codec SHALL use a one-byte flags field, a four-byte big-endi
 - **WHEN** a declared payload or its decompressed form exceeds 16 MiB
 - **THEN** the codec rejects it without allocating the declared payload
 
+### Requirement: Native bidirectional streams preserve command ownership
+
+The native `http2_bidi_v1` capability SHALL send the initial body with END_STREAM=false, accept subsequent byte commands until Finish, acknowledge each command by ID, and deliver response chunks independently. Command queues and decoded bodies SHALL be bounded. Cancellation SHALL reset the upstream stream before its registration is removed. A helper without this capability SHALL refuse only the new bidirectional operation without affecting existing HTTP or WebSocket paths.
+
+#### Scenario: Initial body does not close the upload
+
+- **WHEN** a bidirectional request opens with a body
+- **THEN** the upload remains open for subsequent Send commands and closes only on Finish or cancellation
+
+#### Scenario: Cancel reaches the upstream before local cleanup
+
+- **WHEN** the caller closes an active bidirectional stream
+- **THEN** the helper receives cancel and resets the upstream stream before Python unregisters its request
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.

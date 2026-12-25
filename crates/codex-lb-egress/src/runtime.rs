@@ -9,6 +9,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::http::{ClientKey, ClientPool, classify_error, execute_request, typed_failure_detail};
+use crate::http2_bidi::{self, Command as BidiCommand};
 use crate::websocket::{
     WebSocketCommand, emit_websocket_error, emit_websocket_setup_error, execute_websocket,
 };
@@ -19,6 +20,11 @@ pub type RequestError = Box<dyn std::error::Error + Send + Sync>;
 
 enum ActiveRequest {
     Http(oneshot::Sender<()>),
+    Http2Bidi {
+        commands: mpsc::Sender<BidiCommand>,
+        cancel: Option<oneshot::Sender<()>>,
+        finished: bool,
+    },
     WebSocket {
         commands: mpsc::Sender<WebSocketCommand>,
         abort: AbortHandle,
@@ -171,6 +177,43 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                             task_active.lock().await.remove(&request_id);
                         });
                     }
+                    NativeCommand::Http2BidiOpen(request) => {
+                        if request.request_id.is_empty() || request.connect_timeout_ms == 0
+                            || active.lock().await.contains_key(&request.request_id)
+                        {
+                            emit(&output, &http2_bidi::setup_error(
+                                &request.request_id, None, "native helper rejected the HTTP/2 request",
+                            )).await?;
+                            continue;
+                        }
+                        let request_id = request.request_id.clone();
+                        let (commands, command_rx) = mpsc::channel(http2_bidi::COMMAND_QUEUE);
+                        let (cancel, cancel_rx) = oneshot::channel();
+                        active.lock().await.insert(request_id.clone(), ActiveRequest::Http2Bidi {
+                            commands, cancel: Some(cancel), finished: false,
+                        });
+                        let task_output = output.clone();
+                        let task_active = active.clone();
+                        tasks.spawn(async move {
+                            let event = http2_bidi::execute(request, command_rx, cancel_rx, &task_output).await;
+                            let _ = emit(&task_output, &event).await;
+                            task_active.lock().await.remove(&request_id);
+                        });
+                    }
+                    NativeCommand::Http2BidiSendBytes { request_id, command_id, data } => {
+                        let Some(data) = http2_bidi::decode_data(&data) else {
+                            emit(&output, &http2_bidi::setup_error(
+                                &request_id, Some(command_id), "native helper rejected HTTP/2 send data",
+                            )).await?;
+                            continue;
+                        };
+                        dispatch_http2_bidi_command(&active, &output, request_id, command_id.clone(),
+                            BidiCommand::Send { command_id, data }).await?;
+                    }
+                    NativeCommand::Http2BidiFinish { request_id, command_id } => {
+                        dispatch_http2_bidi_command(&active, &output, request_id, command_id.clone(),
+                            BidiCommand::Finish { command_id }).await?;
+                    }
                     NativeCommand::WebsocketConnect(request) => {
                         if request.request_id.is_empty()
                             || request.connect_timeout_ms == 0
@@ -285,8 +328,18 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         .await?;
                     }
                     NativeCommand::Cancel { request_id } => {
-                        let cancellation = active.lock().await.remove(&request_id);
+                        let cancellation = {
+                            let mut active = active.lock().await;
+                            if let Some(ActiveRequest::Http2Bidi { cancel, .. }) = active.get_mut(&request_id) {
+                                if let Some(cancel) = cancel.take() {
+                                    let _ = cancel.send(());
+                                }
+                                continue;
+                            }
+                            active.remove(&request_id)
+                        };
                         match cancellation {
+                            Some(ActiveRequest::Http2Bidi { .. }) => unreachable!("handled above"),
                             Some(ActiveRequest::Http(cancellation)) => {
                                 let _ = cancellation.send(());
                             }
@@ -317,6 +370,11 @@ pub async fn run_stdio() -> Result<(), RequestError> {
             ActiveRequest::Http(cancellation) => {
                 let _ = cancellation.send(());
             }
+            ActiveRequest::Http2Bidi { cancel, .. } => {
+                if let Some(cancel) = cancel {
+                    let _ = cancel.send(());
+                }
+            }
             ActiveRequest::WebSocket { abort, .. } => {
                 abort.abort();
             }
@@ -325,6 +383,37 @@ pub async fn run_stdio() -> Result<(), RequestError> {
     while tasks.join_next().await.is_some() {}
     output.lock().await.flush().await?;
     Ok(())
+}
+
+async fn dispatch_http2_bidi_command(
+    active: &ActiveRequests,
+    output: &Output,
+    request_id: String,
+    command_id: String,
+    command: BidiCommand,
+) -> Result<(), std::io::Error> {
+    let finishing = matches!(command, BidiCommand::Finish { .. });
+    let error = match active.lock().await.get_mut(&request_id) {
+        Some(ActiveRequest::Http2Bidi {
+            commands,
+            cancel: Some(_),
+            finished,
+        }) if !*finished => match commands.try_send(command) {
+            Ok(()) => {
+                *finished = finishing;
+                return Ok(());
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => "native HTTP/2 command channel is full",
+            Err(mpsc::error::TrySendError::Closed(_)) => "native HTTP/2 command channel closed",
+        },
+        Some(ActiveRequest::Http2Bidi { finished: true, .. }) => "native HTTP/2 upload is finished",
+        _ => "native HTTP/2 stream is not active",
+    };
+    emit(
+        output,
+        &http2_bidi::setup_error(&request_id, Some(command_id), error),
+    )
+    .await
 }
 
 async fn dispatch_websocket_command(

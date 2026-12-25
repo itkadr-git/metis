@@ -21,6 +21,7 @@ pub const CAPABILITIES: &[&str] = &[
     "websocket_close_frame_provenance_v1",
     "websocket_ipc_fragments_v1",
     "websocket_send_ack",
+    "http2_bidi_v1",
 ];
 
 #[derive(Deserialize, Serialize)]
@@ -31,6 +32,16 @@ pub enum NativeCommand {
         max_protocol_version: u16,
     },
     Request(NativeRequest),
+    Http2BidiOpen(NativeHttp2BidiRequest),
+    Http2BidiSendBytes {
+        request_id: String,
+        command_id: String,
+        data: String,
+    },
+    Http2BidiFinish {
+        request_id: String,
+        command_id: String,
+    },
     WebsocketConnect(NativeWebSocketRequest),
     WebsocketSendText {
         request_id: String,
@@ -67,6 +78,17 @@ pub struct NativeRequest {
     pub client_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sse: Option<NativeSseOptions>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct NativeHttp2BidiRequest {
+    pub request_id: String,
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub connect_timeout_ms: u64,
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -144,6 +166,30 @@ pub enum NativeEvent {
     },
     End {
         request_id: String,
+    },
+    Http2BidiHead {
+        request_id: String,
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
+    Http2BidiChunk {
+        request_id: String,
+        data: String,
+    },
+    Http2BidiSent {
+        request_id: String,
+        command_id: String,
+    },
+    Http2BidiEnd {
+        request_id: String,
+    },
+    Http2BidiError {
+        request_id: String,
+        command_id: Option<String>,
+        message: String,
+        failure_phase: String,
+        retryable_same_contract: bool,
+        is_tls_verification_failure: bool,
     },
     WebsocketOpen {
         request_id: String,

@@ -22,7 +22,7 @@ pub(crate) struct FrameWriter<W> {
 }
 
 impl<W: AsyncWrite + Unpin> FrameWriter<W> {
-    fn new(writer: W) -> Self {
+    pub(crate) fn new(writer: W) -> Self {
         Self {
             writer,
             pending: Vec::new(),
@@ -58,7 +58,10 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     }
 }
 
-pub(crate) async fn emit(output: &Output, event: &NativeEvent) -> io::Result<()> {
+pub(crate) async fn emit<W: AsyncWrite + Unpin>(
+    output: &Output<W>,
+    event: &NativeEvent,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(event)?;
     bytes.push(b'\n');
     emit_bytes(output, bytes).await

@@ -6,6 +6,7 @@
 //! the stdio worker binary.
 
 mod http;
+mod http2_bidi;
 mod output;
 mod runtime;
 mod sse;

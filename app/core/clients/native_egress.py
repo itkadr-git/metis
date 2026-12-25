@@ -201,6 +201,16 @@ class NativeEgressRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeHttp2BidiRequest:
+    url: str
+    headers: Mapping[str, str]
+    connect_timeout_seconds: float
+    method: str = "POST"
+    body: bytes | None = None
+    proxy_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class NativeWebSocketRequest:
     url: str
     headers: Mapping[str, str]
@@ -256,6 +266,8 @@ class NativeEgressClient(Protocol):
     async def request(self, request: NativeEgressRequest) -> NativeEgressResponse: ...
 
     async def websocket(self, request: NativeWebSocketRequest) -> NativeEgressWebSocket: ...
+
+    async def http2_bidi(self, request: NativeHttp2BidiRequest) -> NativeEgressHttp2Bidi: ...
 
 
 class NativeResponsesEvent(str):
@@ -848,6 +860,258 @@ class NativeEgressWebSocket:
         )
 
 
+class NativeEgressHttp2Bidi:
+    """Bidirectional HTTP/2 stream multiplexed through the native helper."""
+
+    def __init__(
+        self,
+        *,
+        status: int,
+        headers: tuple[tuple[str, str], ...],
+        client: SubprocessNativeEgressClient,
+        process: asyncio.subprocess.Process,
+        request_id: str,
+        generation: int,
+        events: asyncio.Queue[dict[str, object] | BaseException],
+    ) -> None:
+        self.status = status
+        self.raw_headers = headers
+        self.headers: CIMultiDict[str] = CIMultiDict(headers)
+        self._client = client
+        self._process = process
+        self._request_id = request_id
+        self._generation = generation
+        self._events = events
+        self._chunks = _BoundedPayloadQueue[bytes | BaseException | None](
+            max_events=_NATIVE_STREAM_QUEUE_LIMIT,
+            max_bytes=_NATIVE_STREAM_QUEUE_BYTES_LIMIT,
+            payload_size=lambda item: len(item) if isinstance(item, bytes) else 0,
+        )
+        self._pending: dict[str, asyncio.Future[None]] = {}
+        self._command_sequence = 0
+        self._completed = False
+        self._closing = False
+        self._finishing = False
+        self._terminal_failure: BaseException | None = None
+        self._pump_task = asyncio.create_task(self._pump(), name=f"native-http2-bidi-{request_id}")
+
+    async def send_bytes(self, data: bytes) -> None:
+        if len(data) > 16 * 1024 * 1024 + 5:
+            raise ValueError("native HTTP/2 command exceeds the 16 MiB frame allowance")
+        await self._send(
+            "http2_bidi_send_bytes",
+            data=base64.b64encode(data).decode("ascii"),
+        )
+
+    async def finish(self) -> None:
+        if self._finishing:
+            return
+        self._finishing = True
+        try:
+            await self._send("http2_bidi_finish", allow_finishing=True)
+        except NativeEgressTransportError:
+            self._finishing = False
+            raise
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def iter_bytes(self) -> AsyncIterator[bytes]:
+        try:
+            while True:
+                if self._completed and self._chunks.empty():
+                    if self._terminal_failure is not None:
+                        raise self._terminal_failure
+                    return
+                item = await self._chunks.get()
+                if item is None:
+                    if self._terminal_failure is not None:
+                        raise self._terminal_failure
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            if not self._completed:
+                await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._completed:
+            return
+        self._closing = True
+        current = asyncio.current_task()
+        initial_cancelling = current.cancelling() if current is not None else 0
+
+        async def dispatch_cancel() -> None:
+            await self._client._dispatch_cancel(self._request_id, self._generation, self._events)
+
+        try:
+            cancellation = await _await_cleanup_deferring_cancellation(dispatch_cancel())
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() <= initial_cancelling:
+                cancellation = None
+        except BaseException:
+            self._closing = False
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() > initial_cancelling:
+                raise asyncio.CancelledError
+            raise
+
+        async def await_cancel_acknowledgement() -> None:
+            await asyncio.wait_for(asyncio.shield(self._pump_task), timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS)
+
+        try:
+            ack_cancellation = await _await_cleanup_deferring_cancellation(await_cancel_acknowledgement())
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() <= initial_cancelling:
+                ack_cancellation = None
+        except TimeoutError:
+            self._closing = False
+            current = asyncio.current_task()
+            if cancellation is not None or (current is not None and current.cancelling() > initial_cancelling):
+                raise asyncio.CancelledError
+            raise NativeEgressTransportError(
+                "native HTTP/2 cancellation was not acknowledged", failure_phase="cancel_timeout"
+            ) from None
+        except BaseException:
+            self._finish()
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() > initial_cancelling:
+                raise asyncio.CancelledError
+            raise
+        if not self._pump_task.done():
+            self._pump_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pump_task
+        self._finish()
+        if cancellation is not None:
+            raise cancellation
+        if ack_cancellation is not None:
+            raise ack_cancellation
+        current = asyncio.current_task()
+        if current is not None and current.cancelling() > initial_cancelling:
+            raise asyncio.CancelledError
+
+    async def _send(self, event_type: str, *, allow_finishing: bool = False, **payload: object) -> None:
+        if self._completed or self._closing or (self._finishing and not allow_finishing):
+            raise NativeEgressTransportError("native HTTP/2 stream is closed", failure_phase="send")
+        self._command_sequence += 1
+        command_id = f"{self._request_id}:{self._command_sequence}"
+        future = asyncio.get_running_loop().create_future()
+        self._pending[command_id] = future
+        try:
+            await self._client._send_command(
+                self._process,
+                self._generation,
+                {
+                    "type": event_type,
+                    "request_id": self._request_id,
+                    "command_id": command_id,
+                    **payload,
+                },
+            )
+            await asyncio.wait_for(asyncio.shield(future), timeout=_NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            error = NativeEgressTransportError("native HTTP/2 command acknowledgement timed out", failure_phase="send")
+            self._pending.pop(command_id, None)
+            await self.aclose()
+            raise error from exc
+        except BaseException:
+            self._pending.pop(command_id, None)
+            raise
+
+    async def _pump(self) -> None:
+        terminal_failure: BaseException | None = None
+        try:
+            while True:
+                item = await self._events.get()
+                if isinstance(item, BaseException):
+                    terminal_failure = item
+                    return
+                event_type = item.get("type")
+                if event_type == "http2_bidi_sent":
+                    command_id = item.get("command_id")
+                    if not isinstance(command_id, str):
+                        raise NativeEgressProtocolError("native HTTP/2 acknowledgement is missing command_id")
+                    future = self._pending.pop(command_id, None)
+                    if future is not None and not future.done():
+                        future.set_result(None)
+                    continue
+                if event_type == "http2_bidi_chunk":
+                    encoded = item.get("data")
+                    if not isinstance(encoded, str):
+                        raise NativeEgressProtocolError("native HTTP/2 chunk is missing base64 data")
+                    try:
+                        data = base64.b64decode(encoded, validate=True)
+                    except ValueError as exc:
+                        raise NativeEgressProtocolError("native HTTP/2 chunk contains invalid base64 data") from exc
+                    self._queue_chunk(data)
+                    continue
+                if event_type == "http2_bidi_error":
+                    failure = _transport_error_from_event(item)
+                    command_id = item.get("command_id")
+                    if item.get("failure_phase") == "setup" and isinstance(command_id, str):
+                        future = self._pending.pop(command_id, None)
+                        if future is not None and not future.done():
+                            future.set_exception(failure)
+                        continue
+                    terminal_failure = failure
+                    return
+                if event_type == "http2_bidi_end":
+                    if self._pending:
+                        self._fail_pending(
+                            NativeEgressTransportError(
+                                "native HTTP/2 stream ended before command acknowledgement", failure_phase="end"
+                            )
+                        )
+                    return
+                if event_type == "cancelled":
+                    terminal_failure = NativeEgressTransportError(
+                        "native HTTP/2 stream was cancelled", failure_phase="cancelled"
+                    )
+                    return
+                raise NativeEgressProtocolError(f"unexpected native HTTP/2 event: {event_type!r}")
+        except asyncio.CancelledError:
+            terminal_failure = NativeEgressTransportError(
+                "native HTTP/2 stream was closed locally", failure_phase="cancelled"
+            )
+            raise
+        except BaseException as exc:
+            terminal_failure = exc
+            await self._client._abort_request(self._request_id, self._generation, self._events)
+        finally:
+            if terminal_failure is not None:
+                self._fail_pending(terminal_failure)
+                if self._terminal_failure is None:
+                    self._terminal_failure = terminal_failure
+            self._queue_terminal()
+            self._finish()
+
+    def _queue_chunk(self, data: bytes) -> None:
+        try:
+            self._chunks.put_nowait(data)
+        except asyncio.QueueFull as exc:
+            raise NativeEgressTransportError(
+                "native HTTP/2 consumer exceeded the bounded message queue", failure_phase="consumer_backpressure"
+            ) from exc
+
+    def _queue_terminal(self) -> None:
+        with contextlib.suppress(asyncio.QueueFull):
+            self._chunks.put_nowait(None)
+
+    def _fail_pending(self, failure: BaseException) -> None:
+        for future in tuple(self._pending.values()):
+            if not future.done():
+                future.set_exception(failure)
+        self._pending.clear()
+
+    def _finish(self) -> None:
+        if self._completed:
+            return
+        self._completed = True
+        self._client._finish_request(self._request_id, self._generation, self._events)
+
+
 class _NativeEgressContent:
     def __init__(self, response: NativeEgressResponse) -> None:
         self._response = response
@@ -877,6 +1141,7 @@ class SubprocessNativeEgressClient:
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._closed = False
+        self._capabilities: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -1074,6 +1339,75 @@ class SubprocessNativeEgressClient:
             max_message_bytes=request.max_message_bytes,
         )
 
+    async def http2_bidi(self, request: NativeHttp2BidiRequest) -> NativeEgressHttp2Bidi:
+        if not self.available:
+            raise NativeEgressUnavailable(f"native egress helper is unavailable: {self.executable}")
+        if request.connect_timeout_seconds <= 0:
+            raise ValueError("native HTTP/2 connect_timeout_seconds must be positive")
+        if request.body is not None and len(request.body) > 16 * 1024 * 1024 + 5:
+            raise ValueError("native HTTP/2 body exceeds the 16 MiB frame allowance")
+
+        process, generation = await self._ensure_process()
+        if "http2_bidi_v1" not in self._capabilities:
+            raise NativeEgressUnavailable("native helper does not support HTTP/2 bidirectional streams")
+        self._request_sequence += 1
+        request_id = f"{generation}:{self._request_sequence}"
+        events: asyncio.Queue[dict[str, object] | BaseException] = _new_stream_queue()
+        self._streams[request_id] = (generation, events)
+        try:
+            await self._send_command(
+                process,
+                generation,
+                {
+                    "type": "http2_bidi_open",
+                    "request_id": request_id,
+                    "method": request.method,
+                    "url": request.url,
+                    "headers": list(request.headers.items()),
+                    "body": base64.b64encode(request.body).decode("ascii") if request.body is not None else None,
+                    "connect_timeout_ms": max(1, round(request.connect_timeout_seconds * 1000)),
+                    "proxy_url": request.proxy_url,
+                },
+            )
+            item = await asyncio.wait_for(events.get(), timeout=request.connect_timeout_seconds)
+            if isinstance(item, BaseException):
+                raise item
+            if item.get("type") == "http2_bidi_error":
+                raise _transport_error_from_event(item)
+            if item.get("type") != "http2_bidi_head":
+                raise NativeEgressProtocolError("native HTTP/2 stream did not begin with a head event")
+            status = item.get("status")
+            raw_headers = item.get("headers")
+            if not isinstance(status, int) or not isinstance(raw_headers, list):
+                raise NativeEgressProtocolError("native HTTP/2 head has an invalid shape")
+            headers = tuple(_decode_header_pair(pair) for pair in raw_headers)
+        except TimeoutError as exc:
+            cancellation = await _await_cleanup_deferring_cancellation(
+                self._cancel_request(request_id, generation, events)
+            )
+            if cancellation is not None:
+                raise cancellation
+            raise NativeEgressTransportError(
+                "native HTTP/2 response head timed out", failure_phase="timeout", retryable_same_contract=False
+            ) from exc
+        except BaseException:
+            cancellation = await _await_cleanup_deferring_cancellation(
+                self._cancel_request(request_id, generation, events)
+            )
+            if cancellation is not None:
+                raise cancellation
+            raise
+
+        return NativeEgressHttp2Bidi(
+            status=status,
+            headers=headers,
+            client=self,
+            process=process,
+            request_id=request_id,
+            generation=generation,
+            events=events,
+        )
+
     async def aclose(self) -> None:
         """Stop the current helper generation and fail any remaining streams."""
 
@@ -1173,6 +1507,7 @@ class SubprocessNativeEgressClient:
         missing = sorted(_REQUIRED_NATIVE_CAPABILITIES.difference(capabilities))
         if missing:
             raise NativeEgressProtocolError(f"native helper is missing required capabilities: {', '.join(missing)}")
+        self._capabilities = set(capabilities)
 
     async def _send_command(
         self,
@@ -1262,6 +1597,19 @@ class SubprocessNativeEgressClient:
             if process.returncode is None:
                 await _stop_process(process)
 
+    async def _dispatch_cancel(
+        self,
+        request_id: str,
+        generation: int,
+        events: asyncio.Queue[dict[str, object] | BaseException],
+    ) -> None:
+        state = self._streams.get(request_id)
+        if state != (generation, events):
+            return
+        process = self._process
+        if process is not None and generation == self._generation and process.returncode is None:
+            await self._send_command(process, generation, {"type": "cancel", "request_id": request_id})
+
     async def _cancel_request(
         self,
         request_id: str,
@@ -1288,6 +1636,8 @@ class SubprocessNativeEgressClient:
                                 "end",
                                 "error",
                                 "sse_event_too_large",
+                                "http2_bidi_end",
+                                "http2_bidi_error",
                             }:
                                 break
                 except (TimeoutError, NativeEgressError):

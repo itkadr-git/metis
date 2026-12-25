@@ -358,8 +358,30 @@ pub(crate) async fn connect_native_websocket(
         .ok_or(tokio_tungstenite::tungstenite::error::UrlError::UnsupportedUrlScheme)?;
 
     let tls_config = native_tls_config()?;
-    let stream: Box<dyn AsyncIo> = match native_request.proxy_url.as_deref() {
-        None => Box::new(TcpStream::connect(host_port(&host, port)).await?),
+    let stream = connect_transport(
+        &host,
+        port,
+        native_request.proxy_url.as_deref(),
+        &tls_config,
+    )
+    .await?;
+    client_async_tls_with_config(
+        request,
+        stream,
+        Some(native_websocket_config(native_request.max_message_bytes)),
+        Some(Connector::Rustls(tls_config)),
+    )
+    .await
+}
+
+pub(crate) async fn connect_transport(
+    host: &str,
+    port: u16,
+    proxy_url: Option<&str>,
+    tls_config: &Arc<ClientConfig>,
+) -> Result<Box<dyn AsyncIo>, WebSocketError> {
+    let stream: Box<dyn AsyncIo> = match proxy_url {
+        None => Box::new(TcpStream::connect(host_port(host, port)).await?),
         Some(proxy_url) => {
             let proxy = ProxyEndpoint::parse(proxy_url)?;
             let stream = TcpStream::connect(proxy.config.authority()).await?;
@@ -377,17 +399,10 @@ pub(crate) async fn connect_native_websocket(
             } else {
                 Box::new(stream)
             };
-            Box::new(connect_via_proxy(stream, &proxy.config, &host, port).await?)
+            Box::new(connect_via_proxy(stream, &proxy.config, host, port).await?)
         }
     };
-
-    client_async_tls_with_config(
-        request,
-        stream,
-        Some(native_websocket_config(native_request.max_message_bytes)),
-        Some(Connector::Rustls(tls_config)),
-    )
-    .await
+    Ok(stream)
 }
 
 // Keep each line below the parent's 24 MiB reader bound, including the
@@ -433,7 +448,7 @@ pub(crate) fn native_websocket_config(max_message_bytes: usize) -> WebSocketConf
     config
 }
 
-fn native_tls_config() -> Result<Arc<ClientConfig>, WebSocketError> {
+pub(crate) fn native_tls_config() -> Result<Arc<ClientConfig>, WebSocketError> {
     let certificates = rustls_native_certs::load_native_certs();
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(certificates.certs);
