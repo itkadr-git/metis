@@ -15,6 +15,7 @@ from typing import Final
 
 _CURSOR_MAX_PAYLOAD_BYTES: Final = 16 * 1024 * 1024
 _CURSOR_MAX_PROTO_FIELDS: Final = 100_000
+CURSOR_MAX_EXEC_ID_BYTES: Final = 1024
 _SURROGATE_REPLACEMENTS: Final = {codepoint: 0xFFFD for codepoint in range(0xD800, 0xE000)}
 _AGENT_CLIENT_RUN_REQUEST: Final = 1
 _AGENT_CLIENT_EXEC_MESSAGE: Final = 2

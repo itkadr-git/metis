@@ -21,6 +21,7 @@ from app.core.clients.cursor_agent_v1.connect import (
     parse_connect_end_stream,
 )
 from app.core.clients.cursor_agent_v1.wire import (
+    CURSOR_MAX_EXEC_ID_BYTES,
     CursorRunRequest,
     CursorToolResult,
     CursorWireError,
@@ -714,6 +715,8 @@ class CursorAgentRunner:
     async def _handle_exec(self, data: bytes) -> list[CursorRunnerEvent]:
         numeric_id = _varint(data, 1, maximum=0xFFFFFFFF) or 0
         exec_id = _text(data, 15)
+        if len(exec_id.encode("utf-8")) > CURSOR_MAX_EXEC_ID_BYTES:
+            raise CursorRunnerError("Cursor Agent v1 exec ID exceeds its bound")
         operation = _one_operation(data, {10, 11}, ignored={1, 15, 19, 55})
         if operation is None:
             raise CursorRunnerError("Cursor Agent v1 exec operation is missing")

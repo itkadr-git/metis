@@ -990,3 +990,12 @@ async def test_cancelled_stream_close_keeps_claim_until_retry_succeeds() -> None
     await asyncio.wait_for(runner.aclose(), 0.2)
     assert stream.closed
     assert index.continue_turn(turn).generation == 2
+
+
+async def test_oversized_exec_id_is_rejected_before_context_reply() -> None:
+    runner, stream, _, _, _ = _runner()
+    _, pending = await _started(runner, stream)
+    stream.emit(_exec(10, b"", numeric_id=0xFFFFFFFF, exec_id="x" * 1025))
+    with pytest.raises(CursorRunnerError, match="exec ID exceeds its bound"):
+        await asyncio.wait_for(pending, 1)
+    assert len(stream.sent) == 1

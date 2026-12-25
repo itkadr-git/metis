@@ -78,7 +78,7 @@ A Cursor conversation SHALL be bound to the verified API-key scope, source, publ
 
 ### Requirement: Caller tool dispatch is unique and bounded
 
-The runner SHALL validate the conversation generation before dispatch and while consuming every frame. Only `ExecServerMessage.mcp_args` SHALL create caller function calls; transcript notifications SHALL NOT execute them. Calls SHALL be registered before publication and published at most once. Pending calls, queued results and stored blobs SHALL be bounded.
+The runner SHALL validate the conversation generation before dispatch and while consuming every frame. Only `ExecServerMessage.mcp_args` SHALL create caller function calls; transcript notifications SHALL NOT execute them. Calls SHALL be registered before publication and published at most once. Pending calls, queued results, stored blobs and exec identifiers SHALL be bounded. Exec identifiers SHALL NOT exceed 1024 UTF-8 bytes.
 
 #### Scenario: Duplicate or foreign calls do not execute twice
 
@@ -103,6 +103,15 @@ The Cursor adapter SHALL emit a created response, ordered output-item lifecycles
 
 - **WHEN** Cursor emits a function call, accepts its result and then emits text
 - **THEN** the stream contains one complete invocation with the original call ID and a completed response containing both output items
+
+### Requirement: Responses input becomes stateless structured history
+
+Cursor serving SHALL convert supported Responses messages, assistant calls and tool outputs into bounded structured history. The latest user message SHALL become the new Run action while later assistant and tool records remain ordered before it. Function results SHALL retain call IDs, tool names, text and supported image content. Unsupported continuity, media or tool-choice modes SHALL be rejected before account acquisition.
+
+#### Scenario: A tool result is visible to the next answer
+
+- **WHEN** Responses input contains a user turn, an assistant call and that call's unique result
+- **THEN** the run action contains the user turn and structured history contains the matching call and result without duplicating the user message
 
 ### Requirement: Stream completion is explicit and credential-safe
 
