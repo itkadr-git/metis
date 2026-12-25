@@ -91,10 +91,12 @@ class CursorOwnershipIndex:
         self._ttl_seconds = ttl_seconds
         self._items: OrderedDict[str, CursorConversation] = OrderedDict()
         self._active: set[str] = set()
+        self._claims: dict[str, str] = {}
 
     def clear(self) -> None:
         self._items.clear()
         self._active.clear()
+        self._claims.clear()
 
     def start(self, scope: CursorConversationScope) -> CursorTurn:
         self._purge()
@@ -117,19 +119,49 @@ class CursorOwnershipIndex:
             raise CursorOwnershipError("Cursor conversation is already active")
         conversation.generation += 1
         conversation.pending_calls.clear()
+        self._claims.pop(conversation.handle, None)
         conversation.expires_at = self._clock.monotonic() + self._ttl_seconds
         self._active.add(conversation.handle)
         self._items.move_to_end(conversation.handle)
         return CursorTurn(conversation.handle, conversation.scope.access_hash, conversation.generation)
 
-    def finish(self, turn: CursorTurn) -> None:
+    def validate_run(self, turn: CursorTurn, *, upstream_model: str, conversation_id: str, claim: str) -> None:
         conversation = self._require(turn)
+        if conversation.scope.upstream_model != upstream_model or conversation.upstream_uuid != conversation_id:
+            raise CursorOwnershipError("Cursor run is foreign to its conversation owner")
+        if conversation.handle not in self._active:
+            raise CursorOwnershipError("Cursor conversation is not active")
+        current = self._claims.get(conversation.handle)
+        if current is not None and current != claim:
+            raise CursorOwnershipError("Cursor conversation is already active")
+        self._claims[conversation.handle] = claim
+
+    def claim_is_current(self, turn: CursorTurn, claim: str) -> bool:
+        try:
+            conversation = self._require(turn)
+            self._require_claim(conversation, claim)
+        except CursorOwnershipError:
+            return False
+        return True
+
+    def finish(self, turn: CursorTurn, *, claim: str | None = None) -> None:
+        conversation = self._require(turn)
+        self._require_mutation_claim(conversation, claim)
         self._active.discard(conversation.handle)
+        self._claims.pop(conversation.handle, None)
         conversation.expires_at = self._clock.monotonic() + self._ttl_seconds
 
-    def abort(self, turn: CursorTurn) -> None:
+    def abort(self, turn: CursorTurn, *, claim: str | None = None) -> None:
         conversation = self._require(turn)
+        self._require_mutation_claim(conversation, claim)
         self._active.discard(conversation.handle)
+        self._claims.pop(conversation.handle, None)
+
+    def abort_unclaimed(self, turn: CursorTurn) -> None:
+        conversation = self._require(turn)
+        if conversation.handle in self._claims:
+            raise CursorOwnershipError("Cursor conversation is already active")
+        self.abort(turn)
 
     def is_current(self, turn: CursorTurn) -> bool:
         try:
@@ -138,15 +170,19 @@ class CursorOwnershipIndex:
             return False
         return True
 
-    def register_calls(self, turn: CursorTurn, calls: Mapping[str, PendingCursorCall]) -> None:
+    def register_calls(
+        self, turn: CursorTurn, calls: Mapping[str, PendingCursorCall], *, claim: str | None = None
+    ) -> None:
         conversation = self._require(turn)
+        self._require_mutation_claim(conversation, claim)
         duplicated = (conversation.completed_call_ids | conversation.pending_calls.keys()).intersection(calls)
         if duplicated:
             raise CursorOwnershipError("Cursor tool call is already pending or completed")
         conversation.pending_calls.update(calls)
 
-    def consume_result(self, turn: CursorTurn, call_id: str) -> PendingCursorCall:
+    def consume_result(self, turn: CursorTurn, call_id: str, *, claim: str | None = None) -> PendingCursorCall:
         conversation = self._require(turn)
+        self._require_mutation_claim(conversation, claim)
         if call_id not in conversation.pending_calls:
             raise CursorOwnershipError("Cursor tool result is foreign, duplicated or late")
         call = conversation.pending_calls.pop(call_id)
@@ -164,12 +200,23 @@ class CursorOwnershipIndex:
             raise CursorOwnershipError("Cursor conversation is unavailable, foreign or stale")
         return conversation
 
+    def _require_mutation_claim(self, conversation: CursorConversation, claim: str | None) -> None:
+        if claim is not None:
+            self._require_claim(conversation, claim)
+        elif conversation.handle in self._claims:
+            raise CursorOwnershipError("Cursor mutation requires the active run claim")
+
+    def _require_claim(self, conversation: CursorConversation, claim: str) -> None:
+        if conversation.handle not in self._active or self._claims.get(conversation.handle) != claim:
+            raise CursorOwnershipError("Cursor run is inactive, foreign or stale")
+
     def _purge(self) -> None:
         now = self._clock.monotonic()
         for handle, conversation in tuple(self._items.items()):
             if conversation.expires_at <= now:
                 self._items.pop(handle, None)
                 self._active.discard(handle)
+                self._claims.pop(handle, None)
 
     def _trim(self) -> None:
         while len(self._items) >= self._capacity:

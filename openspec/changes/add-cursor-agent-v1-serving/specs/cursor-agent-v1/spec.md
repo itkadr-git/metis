@@ -76,6 +76,25 @@ A Cursor conversation SHALL be bound to the verified API-key scope, source, publ
 - **WHEN** another API-key scope or an older generation supplies a continuation or tool result
 - **THEN** it is rejected before a new Run or tool execution
 
+### Requirement: Caller tool dispatch is unique and bounded
+
+The runner SHALL validate the conversation generation before dispatch and while consuming every frame. Only `ExecServerMessage.mcp_args` SHALL create caller function calls; transcript notifications SHALL NOT execute them. Calls SHALL be registered before publication and published at most once. Pending calls, queued results and stored blobs SHALL be bounded.
+
+#### Scenario: Duplicate or foreign calls do not execute twice
+
+- **WHEN** the upstream repeats a call ID or a client supplies an unknown, duplicated or stale result ID
+- **THEN** the runner rejects it before another function-call publication or tool execution
+
+### Requirement: Tool results and cancellation preserve generation ownership
+
+Tool results SHALL be accepted only for pending calls in the same active generation. Duplicate, foreign, early and late results SHALL be rejected without execution or upstream reply. Accepted results SHALL be consumed once and returned with the original call ID, numeric exec ID and exec UUID. Heartbeats SHALL continue during caller execution. Cancellation SHALL invalidate late events and use bounded cleanup.
+
+#### Scenario: Cancellation invalidates late events and results
+
+- **WHEN** a run is cancelled and its conversation generation advances
+- **THEN** late checkpoints, calls, usage, terminal events and results from the old run cannot mutate or continue the new turn
+- **AND** stream cleanup remains bounded
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.

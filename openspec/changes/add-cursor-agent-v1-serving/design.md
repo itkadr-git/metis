@@ -18,6 +18,12 @@ The next transport task extends the existing Rust native egress capability for b
 
 Initial serving uses a new Run for each client turn and SHA-256-addressed structured history blobs. This releases the account while a client tool runs and avoids inventing checkpoint recovery before ownership and cancellation are proven. Tool calls and results keep their public call IDs and remain scoped to the verified API key, source, model and provider account.
 
+### Runner owns execution, replies and generation lifetime
+
+The runner consumes an already opened native stream. It sends the framed Run and heartbeat every five seconds, responds to request-context and KV operations, and maintains a bounded blob store. Only exec MCP arguments create caller work; transcript notifications are informational. A call is registered in the ownership index before its event becomes visible. Results are accepted only for a locally pending call that has not already been queued, then consumed through the same generation-checked index immediately before the MCP reply is encoded.
+
+Every inbound frame rechecks the active generation. Cancellation closes the stream through its bounded native cleanup and aborts the local active turn, so an old runner cannot finish or mutate a continued conversation. Successful completion requires turnEnded, EndStream and no pending calls.
+
 ### Credential-safe terminal behavior
 
 No upstream text, SQL parameters, access tokens, conversation bodies, tool arguments or tool results enter protocol errors or logs. Every read and decompression has a byte bound; every continuation checks its generation so late events from an older run cannot mutate a newer turn.
