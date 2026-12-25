@@ -95,6 +95,15 @@ Tool results SHALL be accepted only for pending calls in the same active generat
 - **THEN** late checkpoints, calls, usage, terminal events and results from the old run cannot mutate or continue the new turn
 - **AND** stream cleanup remains bounded
 
+### Requirement: Agent events project to bounded Responses streams
+
+The Cursor adapter SHALL emit a created response, ordered output-item lifecycles and a completed response with the public model and observed usage. Function calls SHALL preserve their call ID, name and JSON arguments. Internal tool-result acknowledgements SHALL NOT create another invocation. Retained output SHALL be bounded, and every emitted frame SHALL update stream observations.
+
+#### Scenario: Function calls and text form one valid Responses terminal
+
+- **WHEN** Cursor emits a function call, accepts its result and then emits text
+- **THEN** the stream contains one complete invocation with the original call ID and a completed response containing both output items
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.

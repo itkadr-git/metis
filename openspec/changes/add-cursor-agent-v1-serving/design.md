@@ -24,6 +24,10 @@ The runner consumes an already opened native stream. It sends the framed Run and
 
 Every inbound frame rechecks the active generation. Cancellation closes the stream through its bounded native cleanup and aborts the local active turn, so an old runner cannot finish or mutate a continued conversation. Successful completion requires turnEnded, EndStream and no pending calls.
 
+### Responses projection is independent from account serving
+
+A worker-local projector converts runner events into standard Responses frames before account selection is connected. It owns response IDs, sequence numbers and bounded terminal output items, while the existing source usage parser observes every emitted frame. Function calls open and close exactly once with their public call ID. Tool-result acknowledgements remain internal and never become a second invocation. The same terminal payload supports streamed and collected Responses delivery.
+
 ### Credential-safe terminal behavior
 
 No upstream text, SQL parameters, access tokens, conversation bodies, tool arguments or tool results enter protocol errors or logs. Every read and decompression has a byte bound; every continuation checks its generation so late events from an older run cannot mutate a newer turn.
