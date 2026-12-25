@@ -47,6 +47,10 @@ class CursorRunnerError(ValueError):
     pass
 
 
+class CursorRunnerTransportError(CursorRunnerError):
+    pass
+
+
 class CursorBidirectionalStream(Protocol):
     status: int
 
@@ -149,6 +153,13 @@ def _text(data: bytes, number: int) -> str:
         raise CursorRunnerError("Cursor Agent v1 text is not valid UTF-8") from None
 
 
+def _validate_park_frame(frame) -> None:
+    if frame.is_end_stream:
+        parse_connect_end_stream(decode_connect_payload(frame))
+    elif any(number == 5 for number, _, _ in decode_proto_fields(decode_connect_payload(frame))):
+        raise CursorRunnerError("Cursor Agent v1 upstream aborted execution")
+
+
 def _one_operation(
     data: bytes, operations: set[int], *, ignored: set[int], allow_unknown: bool = False
 ) -> tuple[int, bytes] | None:
@@ -236,6 +247,7 @@ class CursorAgentRunner:
         idle_timeout_seconds: float = 300.0,
         close_timeout_seconds: float = 5.0,
         max_pending_calls: int = 128,
+        park_after_function_call: bool = False,
         max_queued_results: int = 128,
         max_blobs: int = 4096,
         max_blob_bytes: int = 64 * 1024 * 1024,
@@ -253,6 +265,7 @@ class CursorAgentRunner:
         self._idle_timeout = idle_timeout_seconds
         self._close_timeout = close_timeout_seconds
         self._max_pending_calls = max_pending_calls
+        self._park_after_function_call = park_after_function_call
         self._max_blobs = max_blobs
         self._max_blob_bytes = max_blob_bytes
         self._results: asyncio.Queue[CursorToolResult] = asyncio.Queue(maxsize=max_queued_results)
@@ -354,7 +367,7 @@ class CursorAgentRunner:
             try:
                 self._iterator = self._stream.iter_bytes()
             except Exception:
-                raise CursorRunnerError("Cursor Agent v1 stream read failed") from None
+                raise CursorRunnerTransportError("Cursor Agent v1 stream read failed") from None
             read_task = self._track(anext(self._iterator), name="cursor-agent-read")
             result_task = self._track(self._results.get(), name="cursor-agent-result")
             while True:
@@ -401,9 +414,10 @@ class CursorAgentRunner:
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    raise CursorRunnerError("Cursor Agent v1 stream read failed") from None
+                    raise CursorRunnerTransportError("Cursor Agent v1 stream read failed") from None
                 read_task = None
-                for frame in self._decoder.feed(chunk):
+                frames = self._decoder.feed(chunk)
+                for frame_index, frame in enumerate(frames):
                     if self._closed:
                         return
                     while True:
@@ -439,6 +453,62 @@ class CursorAgentRunner:
                         return
                     self._require_current()
                     for event in events:
+                        if self._park_after_function_call and event.kind == "function_call":
+                            for remaining in frames[frame_index + 1 :]:
+                                _validate_park_frame(remaining)
+                            terminal_received = False
+                            for _ in range(64):
+                                read_task = self._track(anext(self._iterator), name="cursor-agent-read")
+                                ready, _ = await self._scheduler.wait({read_task}, timeout=0)
+                                if self._closed:
+                                    return
+                                if read_task not in ready:
+                                    break
+                                try:
+                                    next_chunk = read_task.result()
+                                except StopAsyncIteration:
+                                    self._decoder.finish(allow_unterminated=True)
+                                    read_task = None
+                                    break
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:
+                                    raise CursorRunnerTransportError("Cursor Agent v1 stream read failed") from None
+                                for next_frame in self._decoder.feed(next_chunk):
+                                    _validate_park_frame(next_frame)
+                                    if next_frame.is_end_stream:
+                                        terminal_received = True
+                                read_task = None
+                            else:
+                                if not terminal_received:
+                                    raise CursorRunnerError("Cursor Agent v1 park drain limit is exhausted")
+                            if terminal_received and read_task is None:
+                                read_task = self._track(anext(self._iterator), name="cursor-agent-read")
+                                ready, _ = await self._scheduler.wait({read_task}, timeout=0)
+                                if self._closed:
+                                    return
+                                if read_task in ready:
+                                    try:
+                                        trailing_chunk = read_task.result()
+                                    except StopAsyncIteration:
+                                        read_task = None
+                                    except asyncio.CancelledError:
+                                        raise
+                                    except Exception:
+                                        raise CursorRunnerTransportError("Cursor Agent v1 stream read failed") from None
+                                    else:
+                                        self._decoder.feed(trailing_chunk)
+                                        read_task = None
+                            if self._closed:
+                                return
+                            self._require_current()
+                            yield event
+                            if self._closed:
+                                return
+                            await self._succeed()
+                            if self._completed:
+                                yield CursorRunnerEvent("done")
+                            return
                         yield event
                         if self._closed:
                             return
@@ -556,7 +626,7 @@ class CursorAgentRunner:
         except (ConnectProtocolError, CursorWireError):
             raise
         except Exception:
-            raise CursorRunnerError("Cursor Agent v1 stream write failed") from None
+            raise CursorRunnerTransportError("Cursor Agent v1 stream write failed") from None
         self._operations.add(operation)
         operation.add_done_callback(self._operation_done)
         try:
@@ -564,7 +634,7 @@ class CursorAgentRunner:
         except asyncio.CancelledError:
             raise
         except Exception:
-            raise CursorRunnerError("Cursor Agent v1 stream write failed") from None
+            raise CursorRunnerTransportError("Cursor Agent v1 stream write failed") from None
         finally:
             self._operations.discard(operation)
 

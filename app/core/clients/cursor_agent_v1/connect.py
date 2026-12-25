@@ -137,8 +137,8 @@ class ConnectDecoder:
                 break
         return frames
 
-    def finish(self) -> None:
-        if self._buffer or not self._ended:
+    def finish(self, *, allow_unterminated: bool = False) -> None:
+        if self._buffer or (not allow_unterminated and not self._ended):
             raise ConnectProtocolError("Cursor Agent v1 stream ended before a complete EndStream frame")
 
 

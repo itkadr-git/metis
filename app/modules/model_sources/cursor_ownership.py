@@ -125,6 +125,9 @@ class CursorOwnershipIndex:
         self._items.move_to_end(conversation.handle)
         return CursorTurn(conversation.handle, conversation.scope.access_hash, conversation.generation)
 
+    def conversation_id(self, turn: CursorTurn) -> str:
+        return self._require(turn).upstream_uuid
+
     def validate_run(self, turn: CursorTurn, *, upstream_model: str, conversation_id: str, claim: str) -> None:
         conversation = self._require(turn)
         if conversation.scope.upstream_model != upstream_model or conversation.upstream_uuid != conversation_id:

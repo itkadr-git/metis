@@ -95,6 +95,11 @@ Tool results SHALL be accepted only for pending calls in the same active generat
 - **THEN** late checkpoints, calls, usage, terminal events and results from the old run cannot mutate or continue the new turn
 - **AND** stream cleanup remains bounded
 
+#### Scenario: Parked calls still reject partial terminal frames
+
+- **WHEN** a run parked after a function call reaches EOF with a partial terminal frame
+- **THEN** no invocation is published and the run fails instead of reporting success
+
 ### Requirement: Agent events project to bounded Responses streams
 
 The Cursor adapter SHALL emit a created response, ordered output-item lifecycles and a completed response with the public model and observed usage. Function calls SHALL preserve their call ID, name and JSON arguments. Internal tool-result acknowledgements SHALL NOT create another invocation. Retained output SHALL be bounded, and every emitted frame SHALL update stream observations.

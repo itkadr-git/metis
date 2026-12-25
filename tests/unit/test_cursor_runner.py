@@ -13,6 +13,7 @@ from app.core.clients.cursor_agent_v1.wire import (
     CursorToolResult,
     decode_proto_fields,
 )
+from app.core.clock import RealScheduler
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.model_sources.cursor_ownership import (
     CursorConversationScope,
@@ -999,3 +1000,74 @@ async def test_oversized_exec_id_is_rejected_before_context_reply() -> None:
     with pytest.raises(CursorRunnerError, match="exec ID exceeds its bound"):
         await asyncio.wait_for(pending, 1)
     assert len(stream.sent) == 1
+
+
+async def test_park_after_function_call_completes_without_client_side_reply() -> None:
+    index = CursorOwnershipIndex()
+    turn = _scope(index)
+    stream = _Stream()
+    runner = CursorAgentRunner(
+        stream,
+        _request(index, turn),
+        turn,
+        index,
+        park_after_function_call=True,
+    )
+    events, pending = await _started(runner, stream)
+    stream.emit(_mcp())
+    assert (await pending).kind == "function_call"
+    assert (await anext(events)).kind == "done"
+    assert stream.closed
+    assert index.continue_turn(turn).generation == 2
+    with pytest.raises(CursorOwnershipError, match="foreign, duplicated or late"):
+        runner.submit_tool_result(CursorToolResult("call-1", "late"))
+
+
+async def test_close_during_park_drain_blocks_function_publication() -> None:
+    class ParkScheduler(RealScheduler):
+        def __init__(self) -> None:
+            self.waiting = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def wait(self, fs, **kwargs):
+            if kwargs.get("timeout") == 0:
+                self.waiting.set()
+                await self.release.wait()
+            return await super().wait(fs, **kwargs)
+
+    scheduler = ParkScheduler()
+    index = CursorOwnershipIndex()
+    turn = _scope(index)
+    stream = _Stream()
+    runner = CursorAgentRunner(
+        stream,
+        _request(index, turn),
+        turn,
+        index,
+        scheduler=scheduler,
+        park_after_function_call=True,
+    )
+    events, pending = await _started(runner, stream)
+    stream.emit(_mcp())
+    await asyncio.wait_for(scheduler.waiting.wait(), 1)
+    await runner.aclose()
+    scheduler.release.set()
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, 1)
+
+
+async def test_park_rejects_partial_terminal_at_eof() -> None:
+    index = CursorOwnershipIndex()
+    turn = _scope(index)
+    stream = _Stream()
+    runner = CursorAgentRunner(
+        stream,
+        _request(index, turn),
+        turn,
+        index,
+        park_after_function_call=True,
+    )
+    events, pending = await _started(runner, stream)
+    stream.emit(_mcp(), b"\x02\x00\x00", None)
+    with pytest.raises(ConnectProtocolError, match="complete EndStream"):
+        await asyncio.wait_for(pending, 1)
