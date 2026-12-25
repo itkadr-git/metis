@@ -6,11 +6,16 @@ import uuid
 from typing import Final
 from urllib.parse import urlparse
 
+from app.core.clients.cursor import CURSOR_BASE_URL
 from app.core.clients.grok import GROK_CLI_CHAT_PROXY_BASE_URL
 from app.core.crypto import TokenEncryptor
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.db.models import ModelSource, ModelSourceModel
-from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX, GROK_UPSTREAM_MODEL_METADATA_KEY
+from app.modules.model_sources.catalog import (
+    CURSOR_MODEL_ID_PREFIX,
+    GROK_MODEL_ID_PREFIX,
+    GROK_UPSTREAM_MODEL_METADATA_KEY,
+)
 from app.modules.model_sources.repository import ModelSourcesRepository
 from app.modules.model_sources.schemas import (
     ModelSourceCreateRequest,
@@ -30,6 +35,8 @@ GROK_SUBSCRIPTION_SOURCE_BASE_URL: Final[str] = GROK_CLI_CHAT_PROXY_BASE_URL
 # ``grok/<slug>`` public ids forbid a second slash and require an
 # alphanumeric slug that neither starts nor ends with a separator.
 _GROK_MODEL_ID_RE = re.compile(r"grok/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_CURSOR_MODEL_ID_RE = re.compile(r"cursor/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+CURSOR_SUBSCRIPTION_SOURCE_BASE_URL: Final = CURSOR_BASE_URL
 # Route-shape capabilities a grok_subscription source must never declare.
 _GROK_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
     "supports_chat_completions",
@@ -40,7 +47,7 @@ _GROK_UNSUPPORTED_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
 )
 
 
-def _grok_subscription_capability_values() -> dict[str, bool]:
+def _subscription_capability_values() -> dict[str, bool]:
     """The fixed Responses-only capability set of the ``grok_subscription`` kind.
 
     Applied on create: omitted fields take these kind defaults instead of the
@@ -81,11 +88,13 @@ class ModelSourcesService:
     async def create_source(self, payload: ModelSourceCreateRequest) -> ModelSourceResponse:
         if payload.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
             _validate_grok_subscription_create(payload)
+        elif payload.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            _validate_cursor_subscription_create(payload)
         elif payload.kind != MODEL_SOURCE_KIND_OPENAI_COMPATIBLE:
             raise ModelSourceValidationError(f"Unsupported model source kind: {payload.kind}")
         model_rows = _model_inputs_to_rows(payload.models, kind=payload.kind)
-        if payload.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
-            capabilities: dict[str, bool] = _grok_subscription_capability_values()
+        if payload.kind in (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION):
+            capabilities: dict[str, bool] = _subscription_capability_values()
         else:
             capabilities = {
                 "supports_chat_completions": payload.supports_chat_completions,
@@ -130,6 +139,8 @@ class ModelSourcesService:
             raise ModelSourceValidationError(f"Model source kind is immutable (stored: {row.kind})")
         if row.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
             _validate_grok_subscription_update(payload)
+        elif row.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            _validate_cursor_subscription_update(payload)
         if "name" in fields and payload.name is not None:
             row.name = _normalize_name(payload.name)
         if "base_url" in fields and payload.base_url is not None:
@@ -250,6 +261,49 @@ def _validate_grok_subscription_update(payload: ModelSourceUpdateRequest) -> Non
         raise ModelSourceValidationError(f"Grok subscription sources do not support: {', '.join(unsupported)}")
 
 
+def _validate_cursor_subscription_create(payload: ModelSourceCreateRequest) -> None:
+    if _normalize_base_url(payload.base_url) != CURSOR_SUBSCRIPTION_SOURCE_BASE_URL:
+        raise ModelSourceValidationError(
+            f"Cursor subscription sources use the fixed public endpoint {CURSOR_SUBSCRIPTION_SOURCE_BASE_URL}"
+        )
+    if payload.api_key is not None:
+        raise ModelSourceValidationError(
+            "Cursor subscription sources do not store a source API key: credentials live in provider accounts"
+        )
+    fields = payload.model_fields_set
+    if "supports_responses" in fields and payload.supports_responses is not True:
+        raise ModelSourceValidationError(
+            "Cursor subscription sources serve Responses only: supports_responses must be true"
+        )
+    unsupported = [
+        name for name in _GROK_UNSUPPORTED_CAPABILITY_FIELDS if name in fields and getattr(payload, name) is True
+    ]
+    if unsupported:
+        raise ModelSourceValidationError(f"Cursor subscription sources do not support: {', '.join(unsupported)}")
+
+
+def _validate_cursor_subscription_update(payload: ModelSourceUpdateRequest) -> None:
+    fields = payload.model_fields_set
+    if "base_url" in fields and payload.base_url is not None:
+        if _normalize_base_url(payload.base_url) != CURSOR_SUBSCRIPTION_SOURCE_BASE_URL:
+            raise ModelSourceValidationError(
+                f"Cursor subscription sources use the fixed public endpoint {CURSOR_SUBSCRIPTION_SOURCE_BASE_URL}"
+            )
+    if "api_key" in fields:
+        raise ModelSourceValidationError(
+            "Cursor subscription sources do not store a source API key: credentials live in provider accounts"
+        )
+    if "supports_responses" in fields and payload.supports_responses is not True:
+        raise ModelSourceValidationError(
+            "Cursor subscription sources serve Responses only: supports_responses must be true"
+        )
+    unsupported = [
+        name for name in _GROK_UNSUPPORTED_CAPABILITY_FIELDS if name in fields and getattr(payload, name) is True
+    ]
+    if unsupported:
+        raise ModelSourceValidationError(f"Cursor subscription sources do not support: {', '.join(unsupported)}")
+
+
 def is_grok_public_model_id(model: str) -> bool:
     return _GROK_MODEL_ID_RE.fullmatch(model) is not None
 
@@ -272,6 +326,20 @@ def _validate_grok_model_input(model: str, item: ModelSourceModelInput) -> None:
     if not isinstance(upstream, str) or not upstream.strip():
         raise ModelSourceValidationError(
             f"Grok subscription model {model!r} requires a non-empty upstream_model in raw_metadata_json"
+        )
+
+
+def _validate_cursor_model_input(model: str, item: ModelSourceModelInput) -> None:
+    if _CURSOR_MODEL_ID_RE.fullmatch(model) is None:
+        raise ModelSourceValidationError(
+            f"Cursor subscription models use the public exact id {CURSOR_MODEL_ID_PREFIX}<slug>, got: {model!r}"
+        )
+    canonical = _validate_raw_metadata_json(item.raw_metadata_json)
+    raw = json.loads(canonical) if canonical is not None else {}
+    upstream = raw.get(GROK_UPSTREAM_MODEL_METADATA_KEY)
+    if not isinstance(upstream, str) or not upstream.strip():
+        raise ModelSourceValidationError(
+            f"Cursor subscription model {model!r} requires a non-empty upstream_model in raw_metadata_json"
         )
 
 
@@ -306,8 +374,14 @@ def _model_inputs_to_rows(
         if model in seen:
             raise ModelSourceValidationError(f"Duplicate model source model: {model}")
         seen.add(model)
+        if kind != MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION and model.startswith(CURSOR_MODEL_ID_PREFIX):
+            raise ModelSourceValidationError(
+                f"The reserved public id space {CURSOR_MODEL_ID_PREFIX} is available only for cursor_subscription"
+            )
         if kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
             _validate_grok_model_input(model, item)
+        elif kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            _validate_cursor_model_input(model, item)
         rows.append(
             ModelSourceModel(
                 model=model,

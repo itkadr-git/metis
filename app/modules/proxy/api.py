@@ -164,6 +164,7 @@ from app.core.openai.images import (
     V1ImageUsage,
 )
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
@@ -243,8 +244,9 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
-    GROK_MODEL_ID_PREFIX,
+    cursor_source_upstream_model_id,
     grok_source_upstream_model_id,
+    is_reserved_subscription_model_id,
     source_model_audio_cost_usd,
     source_model_cost_usd,
     source_model_request_overrides,
@@ -252,6 +254,13 @@ from app.modules.model_sources.catalog import (
     source_model_supports_compaction,
     source_model_supports_reasoning,
     source_models_to_upstream_models,
+)
+from app.modules.model_sources.cursor import prepare_cursor_run
+from app.modules.model_sources.cursor_serving import (
+    CURSOR_SOURCE_UPSTREAM_TRANSPORT,
+    CursorSourceResponsesStream,
+    collect_cursor_source_completion,
+    open_cursor_source_stream,
 )
 from app.modules.model_sources.forwarding import (
     ERROR_MODEL_SOURCE_RESPONSE_INVALID,
@@ -308,7 +317,9 @@ from app.modules.model_sources.projection import strip_source_telemetry
 from app.modules.model_sources.repository import ModelSourcesRepository, SourceEndpointCapability
 from app.modules.model_sources.selection import (
     allowed_source_ids_for_api_key,
+    cursor_owned_model_candidates,
     effective_model_for_api_key,
+    find_cursor_subscription_claim,
     find_grok_subscription_claim,
     grok_owned_model_candidates,
     select_responses_model_source,
@@ -1348,6 +1359,13 @@ async def responses(
     )
     if grok_surface_denial is not None:
         return grok_surface_denial
+    cursor_surface_denial = await _cursor_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if cursor_surface_denial is not None:
+        return cursor_surface_denial
     try:
         # Terminal compaction and file pins are structural subscription-only
         # constraints. Previous-response ownership is resolved from continuity
@@ -1433,6 +1451,11 @@ async def responses(
         )
         if grok_denial is not None:
             return grok_denial
+        cursor_denial = await _cursor_owned_model_source_denial(
+            request, responses_payload.model, api_key, raw_model=raw_source_model
+        )
+        if cursor_denial is not None:
+            return cursor_denial
     if source is None:
         try:
             responses_payload = await normalize_inline_gifs(responses_payload)
@@ -1607,6 +1630,13 @@ async def v1_responses(
     )
     if grok_surface_denial is not None:
         return grok_surface_denial
+    cursor_surface_denial = await _cursor_subscription_surface_denial(
+        request,
+        responses_payload,
+        raw_model=raw_source_model,
+    )
+    if cursor_surface_denial is not None:
+        return cursor_surface_denial
     try:
         # Share file-pin exclusions with Codex/WebSocket, but do not treat a
         # terminal compaction_trigger as a source-route exclusion: /v1 has no
@@ -1661,6 +1691,11 @@ async def v1_responses(
         )
         if grok_denial is not None:
             return grok_denial
+        cursor_denial = await _cursor_owned_model_source_denial(
+            request, responses_payload.model, api_key, raw_model=raw_source_model
+        )
+        if cursor_denial is not None:
+            return cursor_denial
     if source is None:
         try:
             responses_payload = await normalize_inline_gifs(responses_payload)
@@ -4162,7 +4197,7 @@ async def _build_codex_models_response_body(
     data: list[ModelListItem] = []
     seen_slugs: set[str] = set()
     for slug, model in models.items():
-        if slug.startswith(GROK_MODEL_ID_PREFIX) or not _is_codex_backend_catalog_model(model):
+        if is_reserved_subscription_model_id(slug) or not _is_codex_backend_catalog_model(model):
             continue
         if visibility_allowed_models is None:
             if allowed_models is not None and slug not in allowed_models:
@@ -4203,7 +4238,7 @@ async def _build_codex_models_response_body(
             )
     for slug, model in metadata_models.items():
         if (
-            slug.startswith(GROK_MODEL_ID_PREFIX)
+            is_reserved_subscription_model_id(slug)
             or slug in models
             or slug in source_model_slugs
             or not _is_codex_backend_catalog_model(model)
@@ -4216,6 +4251,8 @@ async def _build_codex_models_response_body(
         )
         seen_slugs.add(slug)
     for model in visible_source_models:
+        if is_reserved_subscription_model_id(model.slug):
+            continue
         if model.slug in seen_slugs:
             continue
         if visibility_allowed_models is None:
@@ -4302,7 +4339,7 @@ async def _build_v1_model_items(
     items: list[ModelListItem] = []
     seen_slugs: set[str] = set()
     for slug, model in models.items():
-        if slug.startswith(GROK_MODEL_ID_PREFIX) or not is_public_model(model, allowed_models):
+        if is_reserved_subscription_model_id(slug) or not is_public_model(model, allowed_models):
             continue
         items.append(
             _to_model_list_item(
@@ -4818,6 +4855,17 @@ async def v1_chat_completions(
             ),
             headers=rate_limit_headers,
         )
+    if cursor_owned_model_candidates(responses_payload.model, raw_model=effective_model):
+        return _logged_error_json_response(
+            request,
+            404,
+            openai_error(
+                "model_not_found",
+                "Cursor models are Responses-only and cannot use Chat Completions.",
+                error_type="invalid_request_error",
+            ),
+            headers=rate_limit_headers,
+        )
     source_route_attempted = not responses_shaped_payload and payload.messages is not None
     source_selection = (
         await _select_chat_model_source(
@@ -5135,6 +5183,16 @@ async def _select_responses_model_source_with_continuity(
             ),
             False,
         )
+    if cursor_owned_model_candidates(payload.model, raw_model=raw_model):
+        return (
+            await _select_responses_model_source(
+                payload.model,
+                api_key,
+                raw_model=raw_model,
+                require_streaming=require_streaming,
+            ),
+            False,
+        )
     turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
     source_selection = await _select_responses_model_source(
         payload.model,
@@ -5221,6 +5279,8 @@ async def _select_compact_model_source_with_continuity(
     if grok_owned_model_candidates(payload.model, raw_model=raw_model):
         # Compact is an unsupported surface for the Grok kind; the compact
         # route answers with the specific refusal after the disabled probe.
+        return None, False
+    if cursor_owned_model_candidates(payload.model, raw_model=raw_model):
         return None, False
     if _source_probe_is_guaranteed_miss(api_key, payload.model, raw_model=raw_model):
         return None, False
@@ -5433,6 +5493,8 @@ def _source_kind_label(source: ModelSource) -> str:
 
     if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
         return "a Grok subscription model source"
+    if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+        return "a Cursor subscription model source"
     return "an OpenAI-compatible model source"
 
 
@@ -5554,6 +5616,101 @@ async def _grok_owned_model_source_denial(
     error = openai_error(
         "model_not_found",
         f"The model '{candidates[0]}' is not served by any configured Grok subscription model source.",
+        error_type="invalid_request_error",
+    )
+    return _logged_error_json_response(request, 404, error)
+
+
+async def _cursor_subscription_surface_denial(
+    request: Request,
+    payload: ResponsesRequest,
+    *,
+    raw_model: str | None,
+) -> JSONResponse | None:
+    candidates = cursor_owned_model_candidates(payload.model, raw_model=raw_model)
+    if not candidates:
+        return None
+    if grok_requires_remote_state(payload):
+        error = openai_error(
+            "model_source_continuity_unsupported",
+            "Cursor subscription requires the full Responses input without remote file or provider state.",
+            error_type="invalid_request_error",
+        )
+        return _logged_error_json_response(request, 400, error)
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None and not proxy_affinity_module._is_synthesized_turn_state(turn_state):
+        error = openai_error(
+            "model_source_continuity_unsupported",
+            "Cursor subscription requires the full Responses input without an opaque turn-state anchor.",
+            error_type="invalid_request_error",
+        )
+        return _logged_error_json_response(request, 400, error)
+    try:
+        prepare_cursor_run(
+            strip_source_telemetry(payload.model_dump_for_forwarding()),
+            upstream_model="preflight",
+            conversation_id="0" * 36,
+        )
+    except ClientPayloadError as exc:
+        return _logged_error_json_response(request, 400, openai_client_payload_error(exc))
+    return None
+
+
+async def _cursor_owned_model_source_denial(
+    request: Request,
+    model: str,
+    api_key: ApiKeyData | None,
+    *,
+    raw_model: str | None = None,
+    compact: bool = False,
+) -> JSONResponse | None:
+    candidates = cursor_owned_model_candidates(model, raw_model=raw_model)
+    if not candidates:
+        return None
+    assigned_source_ids = allowed_source_ids_for_api_key(api_key)
+    for candidate in candidates:
+        claim = await find_cursor_subscription_claim(candidate)
+        if claim is None:
+            continue
+        if assigned_source_ids is not None and claim.id not in assigned_source_ids:
+            error = openai_error(
+                "model_source_not_assigned",
+                f"This API key is not assigned to the model source serving '{candidate}'.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 403, error)
+        model_row = next((entry for entry in claim.models if entry.model == candidate), None)
+        if compact:
+            error = openai_error(
+                "compaction_unsupported",
+                f"The '{candidate}' model is served by a Cursor subscription model source, "
+                "which does not support compaction.",
+                error_type="invalid_request_error",
+            )
+            return _logged_error_json_response(request, 400, error)
+        if not claim.is_enabled or model_row is None or not model_row.is_enabled:
+            error = openai_error(
+                "model_source_disabled",
+                f"The model '{candidate}' is served by a Cursor subscription model source that is disabled.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        if not model_row.supports_streaming:
+            error = openai_error(
+                "model_source_streaming_disabled",
+                f"The model '{candidate}' is served by a Cursor subscription model source with streaming disabled.",
+                error_type="upstream_error",
+            )
+            return _logged_error_json_response(request, 503, error)
+        error = openai_error(
+            "model_source_disabled",
+            f"The model '{candidate}' is served by a Cursor subscription model source that is disabled.",
+            error_type="upstream_error",
+        )
+        return _logged_error_json_response(request, 503, error)
+    error = openai_error(
+        "model_not_found",
+        f"The model '{candidates[0]}' is not served by any configured Cursor subscription model source.",
         error_type="invalid_request_error",
     )
     return _logged_error_json_response(request, 404, error)
@@ -5964,6 +6121,8 @@ async def _source_responses_response(
             upstream_transport=(
                 GROK_SOURCE_UPSTREAM_TRANSPORT
                 if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                else CURSOR_SOURCE_UPSTREAM_TRANSPORT
+                if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
                 else "openai_compatible_http"
             ),
         )
@@ -6009,6 +6168,11 @@ async def _source_responses_response(
             )
         if source_payload is None:
             source_payload = _shape_source_responses_payload(payload, source, api_key=api_key)
+        if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            if payload.tool_choice is not None:
+                source_payload["tool_choice"] = payload.tool_choice
+            if payload.parallel_tool_calls is not None:
+                source_payload["parallel_tool_calls"] = payload.parallel_tool_calls
         if payload.stream:
             await open_with_disconnect_watch(request, owner, _open_owned_source_stream(owner, source_payload))
             stream = owner.stream
@@ -6037,6 +6201,10 @@ async def _source_responses_response(
             result = await open_with_disconnect_watch(
                 request, owner, _open_grok_owned_source_completion(owner, source_payload)
             )
+        elif source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+            result = await open_with_disconnect_watch(
+                request, owner, _open_cursor_owned_source_completion(owner, source_payload)
+            )
         else:
             result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
         return await _finish_non_stream_source_dispatch(request, owner, result, rate_limit_headers=rate_limit_headers)
@@ -6061,6 +6229,13 @@ async def _source_responses_response(
             error_payload,
             headers=_source_error_response_headers(rate_limit_headers, exc),
         )
+    except ClientPayloadError as exc:
+        await owner.finish(
+            status="error",
+            error_code=exc.code or "invalid_request_error",
+            error_message="Cursor payload validation failed",
+        )
+        return _logged_error_json_response(request, 400, openai_client_payload_error(exc), headers=rate_limit_headers)
     except ClientDisconnectedDuringOpen as exc:
         await owner.abandon(ABANDON_SOURCE_STALL if exc.stall else ABANDON_CLIENT_DISCONNECTED_DURING_OPEN)
         return Response()
@@ -6074,6 +6249,8 @@ async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[
 
     if owner.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
         stream = await _open_grok_owned_source_stream(owner, source_payload)
+    elif owner.source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+        stream = await _open_cursor_owned_source_stream(owner, source_payload)
     else:
         stream = await stream_source_responses(
             owner.source,
@@ -6125,6 +6302,44 @@ async def _open_grok_owned_source_stream(
     )
 
 
+async def _open_cursor_owned_source_stream(
+    owner: SourceDispatch, source_payload: dict[str, JsonValue]
+) -> CursorSourceResponsesStream:
+    upstream_model = cursor_source_upstream_model_id(owner.source, owner.model)
+    if upstream_model is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": f"The Cursor subscription model '{owner.model}' lost its upstream model mapping",
+                    "type": "upstream_error",
+                    "code": "invalid_upstream_response",
+                }
+            },
+        )
+    wire_payload = {**source_payload, "model": upstream_model, "stream": True}
+    prepare_cursor_run(wire_payload, upstream_model=upstream_model, conversation_id="0" * 36)
+    key = owner.api_key
+    return await open_cursor_source_stream(
+        wire_payload,
+        public_model=owner.model,
+        upstream_model=upstream_model,
+        source_id=owner.source.id,
+        api_key_id=key.id if key is not None else "anonymous",
+        assigned_source_ids=allowed_source_ids_for_api_key(key),
+        assigned_account_ids=(
+            set(key.assigned_account_ids) if key is not None and key.account_assignment_scope_enabled else None
+        ),
+        allowed_models=set(key.allowed_models) if key is not None and key.allowed_models else None,
+        enforced_model=key.enforced_model if key is not None else None,
+        client_session=owner.request_id,
+        on_route=owner.record_grok_route,
+        defer_failure_health=owner.defer_failure_health,
+        scheduler=owner.scheduler,
+        clock=owner.clock,
+    )
+
+
 async def _open_grok_owned_source_completion(
     owner: SourceDispatch,
     source_payload: dict[str, JsonValue],
@@ -6139,6 +6354,28 @@ async def _open_grok_owned_source_completion(
             payload={
                 "error": {
                     "message": "Grok upstream returned invalid output items",
+                    "type": "upstream_error",
+                    "code": ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+                }
+            },
+            upstream_status_code=result.upstream_status_code,
+        )
+    return replace(result, payload=normalized)
+
+
+async def _open_cursor_owned_source_completion(
+    owner: SourceDispatch, source_payload: dict[str, JsonValue]
+) -> SourceResponsesCompletion:
+    owner.stream = await _open_cursor_owned_source_stream(owner, source_payload)
+    owner.observe_stream()
+    result = await collect_cursor_source_completion(owner.stream, scheduler=owner.scheduler)
+    normalized, _ = _normalize_public_response_mapping(result.payload)
+    if normalized is None:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "message": "Cursor upstream returned invalid output items",
                     "type": "upstream_error",
                     "code": ERROR_MODEL_SOURCE_RESPONSE_INVALID,
                 }
@@ -6226,7 +6463,11 @@ async def _finish_non_stream_source_dispatch(
 ) -> Response:
     response_id = result.payload.get("id")
     owner.source_response_id = response_id if isinstance(response_id, str) and response_id else None
-    if result.usage is None and _reservation_requires_usage(owner.reservation):
+    if (
+        result.usage is None
+        and owner.source.kind != MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+        and _reservation_requires_usage(owner.reservation)
+    ):
         await owner.finish(
             status="error",
             error_code="usage_unavailable",
@@ -8053,6 +8294,11 @@ async def _compact_responses(
     )
     if grok_denial is not None:
         return grok_denial
+    cursor_denial = await _cursor_owned_model_source_denial(
+        request, payload.model, api_key, raw_model=raw_source_model, compact=True
+    )
+    if cursor_denial is not None:
+        return cursor_denial
     apply_enforced_service_tier_model_fallback(
         payload,
         service_tier_was_enforced=enforcement.service_tier_was_enforced,

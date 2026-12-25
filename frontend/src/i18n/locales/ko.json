@@ -1079,6 +1079,7 @@
   "modelSources.fields.sourceType": "소스 유형",
   "modelSources.fields.upstreamApiKey": "Upstream API key",
   "modelSources.kinds.grokSubscription": "Grok 구독",
+  "modelSources.kinds.cursorSubscription": "Cursor 구독",
   "modelSources.kinds.openaiCompatible": "OpenAI 호환",
   "modelSources.selector.all": "전체",
   "modelSources.selector.empty": "항목 없음",

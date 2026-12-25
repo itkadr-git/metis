@@ -7,12 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, selectinload, with_expression
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 )
 from app.db.models import ModelSource, ModelSourceModel, ProviderModelSourceBinding
 from app.modules.account_providers.descriptors import ProviderKey
-from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX
+from app.modules.model_sources.catalog import CURSOR_MODEL_ID_PREFIX, GROK_MODEL_ID_PREFIX
 
 # JSON endpoints served only by model sources that opt in, with no
 # subscription fallback. Each maps to the source's persisted capability flag.
@@ -28,6 +29,7 @@ _ENDPOINT_CAPABILITY_COLUMNS: dict[SourceEndpointCapability, InstrumentedAttribu
 _RESPONSES_SOURCE_KINDS = (
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
 )
 
 
@@ -96,6 +98,7 @@ class ModelSourcesRepository:
             .where(ModelSource.kind == "openai_compatible")
             .where(ModelSource.supports_chat_completions.is_(True))
             .where(ModelSourceModel.model == model)
+            .where(ModelSourceModel.model.not_like(f"{CURSOR_MODEL_ID_PREFIX}%"))
             .where(_enablement_filter(only_disabled))
             .order_by(ModelSource.name, ModelSource.id)
             .limit(1)
@@ -124,7 +127,11 @@ class ModelSourcesRepository:
             .where(
                 ModelSource.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
                 if model.startswith(GROK_MODEL_ID_PREFIX)
-                else ModelSource.kind.in_(_RESPONSES_SOURCE_KINDS)
+                else (
+                    ModelSource.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                    if model.startswith(CURSOR_MODEL_ID_PREFIX)
+                    else ModelSource.kind.in_(_RESPONSES_SOURCE_KINDS)
+                )
             )
             .where(ModelSource.supports_responses.is_(True))
             .where(ModelSourceModel.model == model)
@@ -167,6 +174,19 @@ class ModelSourcesRepository:
         result = await self._session.execute(_with_grok_binding(stmt))
         return result.scalar_one_or_none()
 
+    async def find_cursor_subscription_claim_for_model(self, model: str) -> ModelSource | None:
+        stmt = (
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
+            .where(ModelSource.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION)
+            .where(ModelSourceModel.model == model)
+            .order_by(ModelSource.name, ModelSource.id)
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def find_audio_transcriptions_source_for_model(
         self,
         model: str,
@@ -181,6 +201,7 @@ class ModelSourcesRepository:
             .where(ModelSource.is_enabled.is_(True))
             .where(ModelSource.supports_audio_transcriptions.is_(True))
             .where(ModelSourceModel.model == model)
+            .where(ModelSourceModel.model.not_like(f"{CURSOR_MODEL_ID_PREFIX}%"))
             .where(ModelSourceModel.is_enabled.is_(True))
             .order_by(ModelSource.name, ModelSource.id)
             .limit(1)
@@ -207,6 +228,7 @@ class ModelSourcesRepository:
             .where(ModelSource.is_enabled.is_(True))
             .where(_ENDPOINT_CAPABILITY_COLUMNS[capability].is_(True))
             .where(ModelSourceModel.model == model)
+            .where(ModelSourceModel.model.not_like(f"{CURSOR_MODEL_ID_PREFIX}%"))
             .where(ModelSourceModel.is_enabled.is_(True))
             .order_by(ModelSource.name, ModelSource.id)
             .limit(1)

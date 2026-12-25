@@ -153,13 +153,6 @@ def _text(data: bytes, number: int) -> str:
         raise CursorRunnerError("Cursor Agent v1 text is not valid UTF-8") from None
 
 
-def _validate_park_frame(frame) -> None:
-    if frame.is_end_stream:
-        parse_connect_end_stream(decode_connect_payload(frame))
-    elif any(number == 5 for number, _, _ in decode_proto_fields(decode_connect_payload(frame))):
-        raise CursorRunnerError("Cursor Agent v1 upstream aborted execution")
-
-
 def _one_operation(
     data: bytes, operations: set[int], *, ignored: set[int], allow_unknown: bool = False
 ) -> tuple[int, bytes] | None:
@@ -454,8 +447,10 @@ class CursorAgentRunner:
                     self._require_current()
                     for event in events:
                         if self._park_after_function_call and event.kind == "function_call":
+                            usage_events: list[CursorRunnerEvent] = []
                             for remaining in frames[frame_index + 1 :]:
-                                _validate_park_frame(remaining)
+                                if (usage := self._park_usage_event(remaining)) is not None:
+                                    usage_events.append(usage)
                             terminal_received = False
                             for _ in range(64):
                                 read_task = self._track(anext(self._iterator), name="cursor-agent-read")
@@ -475,7 +470,8 @@ class CursorAgentRunner:
                                 except Exception:
                                     raise CursorRunnerTransportError("Cursor Agent v1 stream read failed") from None
                                 for next_frame in self._decoder.feed(next_chunk):
-                                    _validate_park_frame(next_frame)
+                                    if (usage := self._park_usage_event(next_frame)) is not None:
+                                        usage_events.append(usage)
                                     if next_frame.is_end_stream:
                                         terminal_received = True
                                 read_task = None
@@ -502,6 +498,10 @@ class CursorAgentRunner:
                             if self._closed:
                                 return
                             self._require_current()
+                            for usage_event in usage_events:
+                                yield usage_event
+                                if self._closed:
+                                    return
                             yield event
                             if self._closed:
                                 return
@@ -735,6 +735,24 @@ class CursorAgentRunner:
             await self._close_stream()
         except Exception:
             pass
+
+    def _park_usage_event(self, frame) -> CursorRunnerEvent | None:
+        if frame.is_end_stream:
+            parse_connect_end_stream(decode_connect_payload(frame))
+            return None
+        payload = decode_connect_payload(frame)
+        if any(number == 5 for number, _, _ in decode_proto_fields(payload)):
+            raise CursorRunnerError("Cursor Agent v1 upstream aborted execution")
+        interaction = next(
+            (value for number, kind, value in decode_proto_fields(payload) if number == 1 and kind == 2),
+            None,
+        )
+        if not isinstance(interaction, bytes):
+            return None
+        return next(
+            (event for event in self._handle_interaction(interaction) if event.kind in ("turn_ended", "usage")),
+            None,
+        )
 
     async def _handle_payload(self, payload: bytes) -> list[CursorRunnerEvent]:
         operation = _one_operation(payload, {1, 2, 3, 4, 5, 7}, ignored=set(), allow_unknown=True)

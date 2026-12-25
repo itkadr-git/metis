@@ -1079,6 +1079,7 @@
   "modelSources.fields.sourceType": "ソースタイプ",
   "modelSources.fields.upstreamApiKey": "上流 API キー",
   "modelSources.kinds.grokSubscription": "Grokサブスクリプション",
+  "modelSources.kinds.cursorSubscription": "Cursorサブスクリプション",
   "modelSources.kinds.openaiCompatible": "OpenAI互換",
   "modelSources.selector.all": "すべてのモデルソース",
   "modelSources.selector.empty": "ソースがありません",

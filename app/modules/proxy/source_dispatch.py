@@ -63,7 +63,7 @@ from app.core.metrics.prometheus import (
     model_source_timeout_total,
     model_source_usage_estimated_total,
 )
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
 from app.core.openai.parsing import classify_event_type
 from app.core.request_locality import resolve_request_client_host
 from app.core.types import JsonValue
@@ -613,6 +613,8 @@ class SourceDispatch:
         if self._row_written:
             return
         self._row_written = True
+        if usage is None and self._settled_at_estimate:
+            usage = self._estimate()
         request = self.request
         headers = request.headers
         holder = self.usage_holder
@@ -623,12 +625,14 @@ class SourceDispatch:
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
         cache_reported = None
         usage_origin = None
-        if self.source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+        if self.source.kind in (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION):
             cache_reported = usage is not None and usage.cache_reported
-            if usage is not None:
+            if self._settled_at_estimate:
+                usage_origin = "estimated"
+            elif usage is not None:
                 usage_origin = "provider"
             else:
-                usage_origin = "estimated" if self._settled_at_estimate else "unavailable"
+                usage_origin = "unavailable"
         try:
             async with get_background_session() as session:
                 await RequestLogsRepository(session).add_log(

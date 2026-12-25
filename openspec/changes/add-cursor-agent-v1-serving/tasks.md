@@ -18,6 +18,6 @@
 
 ## 4. Serving and acceptance
 
-- [ ] 4.1 Connect Cursor model sources to Responses streaming without entering Codex selection.
-- [ ] 4.2 Update release scope, catalog, key policy and request-log attribution.
+- [x] 4.1 Connect Cursor model sources to Responses streaming without entering Codex selection.
+- [x] 4.2 Update release scope, catalog, key policy and request-log attribution.
 - [ ] 4.3 Run offline regressions, packaging, native checks and isolated live Cursor acceptance before any production rollout.

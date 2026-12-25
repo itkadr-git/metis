@@ -1101,6 +1101,7 @@
   "modelSources.fields.sourceType": "Source type",
   "modelSources.fields.upstreamApiKey": "Upstream API key",
   "modelSources.kinds.grokSubscription": "Grok subscription",
+  "modelSources.kinds.cursorSubscription": "Cursor subscription",
   "modelSources.kinds.openaiCompatible": "OpenAI-compatible",
   "modelSources.selector.all": "All model sources",
   "modelSources.selector.empty": "Empty",

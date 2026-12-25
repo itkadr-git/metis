@@ -118,6 +118,15 @@ Cursor serving SHALL convert supported Responses messages, assistant calls and t
 - **WHEN** Responses input contains a user turn, an assistant call and that call's unique result
 - **THEN** the run action contains the user turn and structured history contains the matching call and result without duplicating the user message
 
+### Requirement: Cursor source routing is isolated and attributable
+
+A `cursor_subscription` source SHALL use Responses-only capabilities and a mandatory upstream model mapping. Its public models SHALL use the `cursor/<slug>` namespace and SHALL NOT enter Codex or OpenAI-compatible selection. Request logs SHALL record `cursor_agent_v1_h2` transport and the selected source's policy scope. Source assignment, model allowlists and account restrictions SHALL be enforced before upstream dispatch.
+
+#### Scenario: Reserved Cursor model bypasses subscription accounts
+
+- **WHEN** an API key requests a configured `cursor/<slug>` model
+- **THEN** only its Cursor source can serve it and the request log carries Cursor transport attribution
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.

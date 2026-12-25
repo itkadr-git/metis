@@ -136,16 +136,12 @@ def test_reasoning_closes_before_text_and_has_typed_done() -> None:
     assert [item["type"] for item in events[-1]["response"]["output"]] == ["reasoning", "message"]
 
 
-def test_token_delta_is_used_when_turn_counters_are_absent() -> None:
+def test_token_delta_without_input_count_does_not_invent_zero_input() -> None:
     events, _, holder = _project(
         [CursorRunnerEvent("usage", usage=CursorUsage(token_delta=7)), CursorRunnerEvent("done")]
     )
-    usage = events[-1]["response"]["usage"]
-    assert usage["input_tokens"] == 0
-    assert usage["output_tokens"] == 7
-    assert usage["total_tokens"] == 7
-    assert holder.usage is not None and holder.usage.output_tokens == 7
-    assert not holder.usage.cache_reported
+    assert events[-1]["response"]["usage"] is None
+    assert holder.usage is None
 
 
 def test_checkpoint_does_not_emit_custom_protocol_data() -> None:

@@ -312,7 +312,7 @@ class ProviderServingPool:
                 f"provider {provider_value!r} account {row.account_key!r} credentials cannot be decrypted for serving"
             ) from None
         route = None
-        if provider_value == ProviderKey.GROK.value:
+        if provider_value in {ProviderKey.GROK.value, ProviderKey.CURSOR.value}:
             if owner is not None:
                 route = ServingRoute(row.request_log_ref, "owner")
             elif preferred is None:

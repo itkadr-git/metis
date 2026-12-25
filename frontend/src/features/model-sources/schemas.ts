@@ -8,10 +8,12 @@ import { z } from "zod";
 // ``grok/<public-id>`` rows whose raw metadata carries ``upstream_model``.
 export const MODEL_SOURCE_KIND_OPENAI_COMPATIBLE = "openai_compatible";
 export const MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription";
+export const MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription";
 
 export const MODEL_SOURCE_KINDS = [
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
 ] as const;
 
 export const ModelSourceKindSchema = z.enum(MODEL_SOURCE_KINDS);
@@ -25,6 +27,8 @@ export function isModelSourceKind(value: string): value is ModelSourceKind {
 // Fixed public Grok subscription endpoint (the subscription quota lives on
 // the CLI chat-proxy host): operators configure the kind, never the URL.
 export const GROK_SUBSCRIPTION_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
+export const CURSOR_SUBSCRIPTION_BASE_URL = "https://api2.cursor.sh";
+export const CURSOR_MODEL_ID_PREFIX = "cursor/";
 
 // Public exact id prefix of ``grok_subscription`` source models; the upstream
 // Grok model id a public id maps to travels under this raw metadata key.

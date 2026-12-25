@@ -933,6 +933,7 @@
   "modelSources.fields.sourceType": "Тип источника",
   "modelSources.fields.upstreamApiKey": "API-ключ upstream",
   "modelSources.kinds.grokSubscription": "Подписка Grok",
+  "modelSources.kinds.cursorSubscription": "Подписка Cursor",
   "modelSources.kinds.openaiCompatible": "OpenAI-совместимый",
   "modelSources.selector.all": "Все источники моделей",
   "modelSources.selector.empty": "Пусто",

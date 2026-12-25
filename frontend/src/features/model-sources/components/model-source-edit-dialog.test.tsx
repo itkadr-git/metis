@@ -577,3 +577,27 @@ describe("ModelSourceEditDialog", () => {
     expect(payload.models).toBeUndefined();
   });
 });
+
+
+  it("preserves cursor_subscription kind and mapping during edit", () => {
+    const cursor = createGrokModelSource();
+    const source = createGrokModelSource({
+      kind: "cursor_subscription",
+      baseUrl: "https://api2.cursor.sh",
+      models: [
+        {
+          ...cursor.models[0],
+          model: "cursor/code",
+          displayName: "cursor/code",
+          rawMetadataJson: '{"upstream_model":"cursor-agent-v1"}',
+        },
+      ],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={vi.fn()} />,
+    );
+    expect(screen.getByTestId("model-source-kind-input")).toHaveValue("Cursor subscription");
+    expect(screen.getByTestId("grok-base-url-input")).toHaveValue("https://api2.cursor.sh");
+    expect(screen.getByTestId("grok-model-mappings-input")).toHaveValue("cursor/code=cursor-agent-v1");
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+  });

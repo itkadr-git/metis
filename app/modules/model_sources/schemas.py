@@ -33,9 +33,8 @@ class ModelSourceModelResponse(ModelSourceModelInput):
 
 class ModelSourceCreateRequest(DashboardModel):
     name: str = Field(min_length=1, max_length=128)
-    # Defaults to the existing OpenAI-compatible endpoint source; the only
-    # other operator-configurable kind is ``grok_subscription`` (validated
-    # fail-closed in the service). Unknown kinds are rejected, never guessed.
+    # Defaults to the existing OpenAI-compatible endpoint source. Subscription
+    # kinds are validated fail-closed in the service; unknown kinds are rejected.
     kind: str = MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
     base_url: str = Field(min_length=1, max_length=2048)
     api_key: str | None = Field(default=None, min_length=1)

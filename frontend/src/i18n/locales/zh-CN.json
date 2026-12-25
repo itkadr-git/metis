@@ -1079,6 +1079,7 @@
   "modelSources.fields.sourceType": "来源类型",
   "modelSources.fields.upstreamApiKey": "上游 API Key",
   "modelSources.kinds.grokSubscription": "Grok 订阅",
+  "modelSources.kinds.cursorSubscription": "Cursor 订阅",
   "modelSources.kinds.openaiCompatible": "OpenAI 兼容",
   "modelSources.selector.all": "全部",
   "modelSources.selector.empty": "无项目",

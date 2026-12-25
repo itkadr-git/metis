@@ -161,3 +161,31 @@ describe("ModelSourceCreateDialog", () => {
     expect(screen.getByLabelText("Upstream API key")).toBeInTheDocument();
   });
 });
+
+
+  it("submits cursor_subscription mappings with the fixed Cursor endpoint", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderCreateDialog();
+
+    await selectKind(user, "Cursor subscription");
+    expect(screen.getByTestId("grok-base-url-input")).toHaveValue("https://api2.cursor.sh");
+    expect(screen.queryByLabelText("Upstream API key")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Name"), "Cursor");
+    await user.type(screen.getByTestId("grok-model-mappings-input"), "cursor/code=cursor-agent-v1");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    const [payload] = onSubmit.mock.calls[0];
+    expect(payload.kind).toBe("cursor_subscription");
+    expect(payload.baseUrl).toBe("https://api2.cursor.sh");
+    expect("apiKey" in payload).toBe(false);
+    expect(payload.supportsResponses).toBe(true);
+    expect(payload.supportsChatCompletions).toBe(false);
+    expect(payload.models[0]).toMatchObject({
+      model: "cursor/code",
+      supportsStreaming: true,
+      rawMetadataJson: '{"upstream_model":"cursor-agent-v1"}',
+    });
+  });

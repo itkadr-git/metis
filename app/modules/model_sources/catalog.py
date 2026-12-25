@@ -4,6 +4,7 @@ import json
 from typing import Final
 
 from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     ReasoningLevel,
@@ -20,6 +21,8 @@ DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
 # id it maps to lives under ``upstream_model`` in ``raw_metadata_json``
 # (mandatory, enforced by the model-source create/update validation).
 GROK_MODEL_ID_PREFIX: Final[str] = "grok/"
+CURSOR_MODEL_ID_PREFIX: Final[str] = "cursor/"
+SUBSCRIPTION_MODEL_ID_PREFIXES: Final[tuple[str, ...]] = (GROK_MODEL_ID_PREFIX, CURSOR_MODEL_ID_PREFIX)
 GROK_UPSTREAM_MODEL_METADATA_KEY: Final[str] = "upstream_model"
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
@@ -33,9 +36,17 @@ def source_models_to_upstream_models(sources: list[ModelSource]) -> list[Upstrea
     for source in sources:
         if not source.is_enabled:
             continue
-        if source.kind != MODEL_SOURCE_KIND_OPENAI_COMPATIBLE:
+        if source.kind not in (MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION):
             continue
         for source_model in source.models:
+            if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION and (
+                not source.supports_responses or not source_model.supports_streaming
+            ):
+                continue
+            if source.kind == MODEL_SOURCE_KIND_OPENAI_COMPATIBLE and source_model.model.startswith(
+                CURSOR_MODEL_ID_PREFIX
+            ):
+                continue
             if not source_model.is_enabled or source_model.model.startswith(GROK_MODEL_ID_PREFIX):
                 continue
             models.append(_to_upstream_model(source, source_model))
@@ -49,6 +60,8 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
     # client-visible catalog payloads built from UpstreamModel.raw.
     raw.pop("source_request_overrides", None)
     raw.pop("supports_compaction", None)
+    if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+        raw.pop(GROK_UPSTREAM_MODEL_METADATA_KEY, None)
     context_window = source_model.context_window or DEFAULT_SOURCE_CONTEXT_WINDOW
     raw.setdefault("visibility", "list")
     raw.setdefault("shell_type", "shell_command")
@@ -367,3 +380,14 @@ def grok_source_upstream_model_id(source: ModelSource, model: str) -> str | None
     """
     entry = _enabled_source_model(source, model)
     return grok_mapping_id(entry) if entry is not None else None
+
+
+def cursor_source_upstream_model_id(source: ModelSource, model: str) -> str | None:
+    entry = _enabled_source_model(source, model)
+    if entry is None:
+        return None
+    return grok_mapping_id(entry)
+
+
+def is_reserved_subscription_model_id(model: str) -> bool:
+    return model.startswith(SUBSCRIPTION_MODEL_ID_PREFIXES)

@@ -7,8 +7,13 @@ from typing import cast
 import pytest
 
 from app.core.crypto import TokenEncryptor
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
+from app.core.openai.model_registry import (
+    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+)
 from app.db.models import ModelSource
+from app.modules.model_sources.catalog import source_models_to_upstream_models
 from app.modules.model_sources.repository import ModelSourcesRepository
 from app.modules.model_sources.schemas import ModelSourceCreateRequest, ModelSourceModelInput, ModelSourceUpdateRequest
 from app.modules.model_sources.service import ModelSourcesService, ModelSourceValidationError
@@ -454,3 +459,93 @@ async def test_update_grok_subscription_source_rejects_invalid_model_rows() -> N
             created.id,
             ModelSourceUpdateRequest(models=[_grok_model_input(raw_metadata_json="{}")]),
         )
+
+
+def _cursor_create_request(**overrides) -> ModelSourceCreateRequest:
+    fields: dict = {
+        "name": "Cursor subscription",
+        "kind": MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+        "base_url": "https://api2.cursor.sh",
+        "supports_responses": True,
+        "models": [
+            ModelSourceModelInput(
+                model="cursor/code",
+                supports_streaming=True,
+                supports_tools=True,
+                raw_metadata_json='{"upstream_model":"cursor-agent"}',
+            )
+        ],
+    }
+    fields.update(overrides)
+    return ModelSourceCreateRequest(**fields)
+
+
+@pytest.mark.asyncio
+async def test_create_cursor_subscription_source_persists_responses_only_contract() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+    created = await service.create_source(_cursor_create_request())
+    assert repo.created is not None
+    assert created.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+    assert created.supports_responses is True
+    assert created.supports_chat_completions is False
+    assert created.supports_audio_transcriptions is False
+    assert created.supports_embeddings is False
+    assert created.supports_decisions is False
+    assert created.supports_systemone is False
+    assert repo.created.api_key_encrypted is None
+    assert created.models[0].model == "cursor/code"
+    assert json.loads(created.models[0].raw_metadata_json)["upstream_model"] == "cursor-agent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"base_url": "https://example.invalid"},
+        {"api_key": "secret"},
+        {"supports_responses": False},
+        {"supports_chat_completions": True},
+        {"models": [ModelSourceModelInput(model="cursor/code")]},
+        {"models": [ModelSourceModelInput(model="other/code", raw_metadata_json='{"upstream_model":"agent"}')]},
+    ],
+)
+async def test_cursor_subscription_rejects_invalid_create_contract(overrides: dict) -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    with pytest.raises(ModelSourceValidationError):
+        await service.create_source(_cursor_create_request(**overrides))
+
+
+@pytest.mark.asyncio
+async def test_cursor_subscription_update_cannot_add_credentials_or_disable_responses() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+    created = await service.create_source(_cursor_create_request())
+    with pytest.raises(ModelSourceValidationError, match="do not store"):
+        await service.update_source(created.id, ModelSourceUpdateRequest(api_key="secret"))
+    with pytest.raises(ModelSourceValidationError, match="Responses only"):
+        await service.update_source(created.id, ModelSourceUpdateRequest(supports_responses=False))
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_source_cannot_claim_cursor_namespace() -> None:
+    service = ModelSourcesService(_as_repository(_FakeRepository()), encryptor=_fake_encryptor())
+    with pytest.raises(ModelSourceValidationError, match="reserved public id space"):
+        await service.create_source(
+            ModelSourceCreateRequest(
+                name="Compatible",
+                base_url="http://localhost:8000/v1",
+                models=[ModelSourceModelInput(model="cursor/code")],
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_cursor_streaming_disabled_model_is_hidden_from_source_catalog() -> None:
+    repo = _FakeRepository()
+    service = ModelSourcesService(_as_repository(repo), encryptor=_fake_encryptor())
+    created = await service.create_source(_cursor_create_request())
+    assert repo.created is not None
+    repo.created.models[0].supports_streaming = False
+    assert source_models_to_upstream_models([repo.created]) == []
+    assert created.models[0].supports_streaming is True

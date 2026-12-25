@@ -6,6 +6,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/comp
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   type ModelSourceKind,
@@ -104,7 +105,7 @@ export function ModelSourceFormFields({
   apiKeyPlaceholder,
 }: ModelSourceFormFieldsProps) {
   const { t } = useTranslation();
-  const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isMapping = kind !== MODEL_SOURCE_KIND_OPENAI_COMPATIBLE;
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -116,7 +117,11 @@ export function ModelSourceFormFields({
             <Select
               value={kind}
               onValueChange={(value) => {
-                if (value === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE || value === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION) {
+                if (
+                  value === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE ||
+                  value === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ||
+                  value === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                ) {
                   onKindChange(value);
                 }
               }}
@@ -130,6 +135,9 @@ export function ModelSourceFormFields({
                 </SelectItem>
                 <SelectItem value={MODEL_SOURCE_KIND_GROK_SUBSCRIPTION}>
                   {t("modelSources.kinds.grokSubscription")}
+                </SelectItem>
+                <SelectItem value={MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION}>
+                  {t("modelSources.kinds.cursorSubscription")}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -172,13 +180,13 @@ export function ModelSourceFormFields({
                 {...field}
                 placeholder="https://api.example.com/v1"
                 autoComplete="off"
-                readOnly={isGrok}
-                {...(isGrok ? { "aria-readonly": true } : {})}
-                className={isGrok ? "text-muted-foreground" : undefined}
-                data-testid={isGrok ? "grok-base-url-input" : undefined}
+                readOnly={isMapping}
+                {...(isMapping ? { "aria-readonly": true } : {})}
+                className={isMapping ? "text-muted-foreground" : undefined}
+                data-testid={isMapping ? "grok-base-url-input" : undefined}
               />
             </FormControl>
-            {isGrok ? (
+            {isMapping ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokBaseUrlHint")}</p>
             ) : null}
             <FormMessage />
@@ -186,7 +194,7 @@ export function ModelSourceFormFields({
         )}
       />
 
-      {isGrok ? (
+      {isMapping ? (
         <p className="text-xs text-muted-foreground" data-testid="grok-no-api-key-note">
           {t("modelSources.fields.grokNoApiKey")}
         </p>
@@ -213,19 +221,19 @@ export function ModelSourceFormFields({
           <FormItem>
             <FormLabel>{t("apiKeys.table.models")}</FormLabel>
             <FormControl>
-              {isGrok ? (
+              {isMapping ? (
                 <GrokModelsTextarea
                   name={field.name}
                   value={field.value}
                   onChange={field.onChange}
                   onBlur={field.onBlur}
-                  placeholder="grok/beta-coder=grok-code-fast-1"
+                  placeholder={kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION ? "cursor/code=cursor-agent-v1" : "grok/beta-coder=grok-code-fast-1"}
                 />
               ) : (
                 <Input {...field} placeholder="deepseek-v4-flash, local-coder" autoComplete="off" />
               )}
             </FormControl>
-            {isGrok ? (
+            {isMapping ? (
               <p className="text-xs text-muted-foreground">{t("modelSources.fields.grokModelsDescription")}</p>
             ) : null}
             <FormMessage />
@@ -310,7 +318,7 @@ export function ModelSourceFormFields({
 
       <div className="grid gap-2 sm:grid-cols-2">
         {CAPABILITY_TOGGLES.map(([key, labelKey]) => {
-          const lockedValue = isGrok ? GROK_LOCKED_CAPABILITIES[key] : undefined;
+          const lockedValue = isMapping ? GROK_LOCKED_CAPABILITIES[key] : undefined;
           return (
             <label key={key} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox

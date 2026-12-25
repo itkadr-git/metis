@@ -221,3 +221,13 @@ describe("grok draft defaults", () => {
     });
   });
 });
+
+
+  it("parses cursor mapping ids only in the cursor namespace", () => {
+    expect(parseGrokModelMappings("cursor/code=cursor-agent-v1", "cursor_subscription")).toEqual([
+      { publicId: "cursor/code", upstreamModel: "cursor-agent-v1" },
+    ]);
+    expect(parseGrokModelMappings("grok/code=cursor-agent-v1", "cursor_subscription")).toEqual([]);
+    expect(isValidGrokModelMappings("cursor/code=cursor-agent-v1", "cursor_subscription")).toBe(true);
+    expect(isValidGrokModelMappings("grok/code=cursor-agent-v1", "cursor_subscription")).toBe(false);
+  });

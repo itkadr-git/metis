@@ -696,3 +696,17 @@ async def test_exec_abort_after_mcp_is_rejected_before_park_publication(monkeypa
     with pytest.raises(Exception, match="invalid or incomplete response"):
         await asyncio.wait_for(completion, 1)
     assert pool.successes == 0
+
+
+async def test_park_preserves_turn_usage_for_settlement(monkeypatch: pytest.MonkeyPatch) -> None:
+    pool = _Pool()
+    native = _Stream()
+    stream, _ = await _open(monkeypatch, pool, native)
+    completion = asyncio.create_task(collect_cursor_source_completion(stream))
+    await _wait_initial(native)
+    native.emit(_frame(_b(1, _b(8, _v(1, 4)))), _mcp(), _turn_end(), _end())
+    result = await asyncio.wait_for(completion, 1)
+    assert result.usage is not None
+    assert result.usage.input_tokens == 10
+    assert result.usage.output_tokens == 4
+    assert pool.successes == 1

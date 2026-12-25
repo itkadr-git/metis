@@ -380,9 +380,9 @@ class CursorResponsesProjector:
 
     def _response_usage(self) -> dict[str, JsonValue] | None:
         latest = self._latest_usage
-        if latest is None and self._token_delta == 0:
+        if latest is None or latest.input_tokens is None:
             return None
-        input_tokens = latest.input_tokens if latest is not None and latest.input_tokens is not None else 0
+        input_tokens = latest.input_tokens
         output_tokens = (
             latest.output_tokens
             if latest is not None and latest.output_tokens is not None

@@ -7,7 +7,7 @@ import pytest
 from httpx import AsyncClient
 
 from app import __version__
-from app.db.models import ModelSource, ModelSourceModel
+from app.db.models import ModelSource
 from app.db.session import SessionLocal
 from app.modules.model_sources.repository import ModelSourcesRepository
 from tests.integration.test_v1_models import _create_model_source
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.integration
 
 _ACCOUNTS = "/api/provider-accounts"
 _SOURCES = "/api/model-sources/"
-_FUTURE_PROVIDERS = ("cursor", "gemini", "antigravity", "github_copilot")
+_FUTURE_PROVIDERS = ("gemini", "antigravity", "github_copilot")
 
 
 @pytest.fixture(autouse=True)
@@ -82,22 +82,22 @@ async def test_source_creation_rejects_future_subscription_kinds(async_client: A
 async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_client: AsyncClient) -> None:
     visible = "visible-compatible-model"
     compatible = await _create_model_source(async_client, name="compatible", model=visible, supports_responses=True)
-    archived = {f"src_{key}": f"archived-{key}" for key in _FUTURE_PROVIDERS}
+    archived = {}
+    for provider in _FUTURE_PROVIDERS:
+        model = f"archived-{provider}"
+        source_id = await _create_model_source(
+            async_client,
+            name=f"archived-{provider}",
+            model=model,
+            supports_responses=True,
+        )
+        archived[source_id] = model
+        async with SessionLocal() as session:
+            source = await session.get(ModelSource, source_id)
+            assert source is not None
+            source.kind = f"{provider}_subscription"
+            await session.commit()
     async with SessionLocal() as session:
-        for source_id, model in archived.items():
-            session.add(
-                ModelSource(
-                    id=source_id,
-                    name=source_id,
-                    kind=f"{source_id.removeprefix('src_')}_subscription",
-                    base_url="https://archived.invalid/v1",
-                    is_enabled=True,
-                    supports_responses=True,
-                    supports_chat_completions=True,
-                    models=[ModelSourceModel(model=model)],
-                )
-            )
-        await session.commit()
         repository = ModelSourcesRepository(session)
         for model in archived.values():
             assert await repository.find_responses_source_for_model(model) is None

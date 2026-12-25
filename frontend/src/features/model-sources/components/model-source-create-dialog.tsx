@@ -24,8 +24,11 @@ import {
   type ModelSourceFormValues,
 } from "@/features/model-sources/components/model-source-form";
 import {
+  CURSOR_SUBSCRIPTION_BASE_URL,
   GROK_SUBSCRIPTION_BASE_URL,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   type ModelSourceCreateRequest,
   type ModelSourceKind,
 } from "@/features/model-sources/schemas";
@@ -58,7 +61,7 @@ export function ModelSourceCreateDialog({
     },
   });
   const kind = useWatch({ control: form.control, name: "kind" });
-  const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isMapping = kind !== MODEL_SOURCE_KIND_OPENAI_COMPATIBLE;
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, initialModelSourceDraft);
 
   const handleKindChange = (nextKind: ModelSourceKind) => {
@@ -66,14 +69,21 @@ export function ModelSourceCreateDialog({
     // The two kinds list models in different formats and a Grok source owns a
     // single fixed endpoint, so switching resets both instead of carrying
     // half-interpretable text over.
-    form.setValue("baseUrl", nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? GROK_SUBSCRIPTION_BASE_URL : "");
+    form.setValue(
+      "baseUrl",
+      nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+        ? GROK_SUBSCRIPTION_BASE_URL
+        : nextKind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+          ? CURSOR_SUBSCRIPTION_BASE_URL
+          : "",
+    );
     form.setValue("models", "");
-    updateDraft(nextKind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? initialGrokModelSourceDraft : initialModelSourceDraft);
+    updateDraft(nextKind === MODEL_SOURCE_KIND_OPENAI_COMPATIBLE ? initialModelSourceDraft : initialGrokModelSourceDraft);
   };
 
   const handleSubmit = async (values: ModelSourceFormValues) => {
     const kind = values.kind;
-    const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+    const isMapping = kind !== MODEL_SOURCE_KIND_OPENAI_COMPATIBLE;
     const payload: ModelSourceCreateRequest = {
       kind,
       name: values.name,
@@ -84,12 +94,12 @@ export function ModelSourceCreateDialog({
       supportsEmbeddings: draft.supportsEmbeddings,
       supportsDecisions: draft.supportsDecisions,
       supportsSystemone: draft.supportsSystemone,
-      models: isGrok ? grokModelInputsFromForm(values, draft) : modelInputsFromForm(values, draft),
+      models: isMapping ? grokModelInputsFromForm(values, draft, {}, {}, kind) : modelInputsFromForm(values, draft),
     };
     // grok_subscription sources store no source API key: sending the field at
     // all would fail the backend contract. An empty OpenAI-compatible key
     // keeps meaning "no key".
-    if (!isGrok) {
+    if (!isMapping) {
       payload.apiKey = values.apiKey.trim() ? values.apiKey.trim() : undefined;
     }
     await onSubmit(payload);
@@ -115,7 +125,13 @@ export function ModelSourceCreateDialog({
                 draft={draft}
                 updateDraft={updateDraft}
                 kind={kind}
-                kindLabel={t(isGrok ? "modelSources.kinds.grokSubscription" : "modelSources.kinds.openaiCompatible")}
+                kindLabel={t(
+                  kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                    ? "modelSources.kinds.cursorSubscription"
+                    : isMapping
+                      ? "modelSources.kinds.grokSubscription"
+                      : "modelSources.kinds.openaiCompatible",
+                )}
                 kindEditable
                 onKindChange={handleKindChange}
                 apiKeyLabel={t("modelSources.fields.upstreamApiKey")}

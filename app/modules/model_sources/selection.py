@@ -17,7 +17,11 @@ from app.core.openai.model_registry import get_model_registry
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.catalog import GROK_MODEL_ID_PREFIX
+from app.modules.model_sources.catalog import (
+    CURSOR_MODEL_ID_PREFIX,
+    GROK_MODEL_ID_PREFIX,
+    is_reserved_subscription_model_id,
+)
 from app.modules.model_sources.grok_policy import grok_source_allowed
 from app.modules.model_sources.repository import ModelSourcesRepository
 
@@ -53,6 +57,11 @@ def grok_owned_model_candidates(model: str | None, *, raw_model: str | None = No
     return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(GROK_MODEL_ID_PREFIX)))
 
 
+def cursor_owned_model_candidates(model: str | None, *, raw_model: str | None = None) -> list[str]:
+    candidates = [candidate for candidate in (raw_model, model) if candidate]
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate.startswith(CURSOR_MODEL_ID_PREFIX)))
+
+
 async def find_grok_subscription_claim(model: str) -> ModelSource | None:
     """The Grok subscription source claiming ``model``, whatever its state.
 
@@ -62,6 +71,13 @@ async def find_grok_subscription_claim(model: str) -> ModelSource | None:
     """
     async with get_background_session() as session:
         claim = await ModelSourcesRepository(session).find_grok_subscription_claim_for_model(model)
+        detach_session_objects(session)
+        return claim
+
+
+async def find_cursor_subscription_claim(model: str) -> ModelSource | None:
+    async with get_background_session() as session:
+        claim = await ModelSourcesRepository(session).find_cursor_subscription_claim_for_model(model)
         detach_session_objects(session)
         return claim
 
@@ -109,12 +125,18 @@ async def select_responses_model_source(
                 candidate,
                 allowed_source_ids=assigned_source_ids,
                 # Both Grok representations consume the same upstream SSE stream.
-                require_streaming=require_streaming or candidate.startswith(GROK_MODEL_ID_PREFIX),
+                require_streaming=require_streaming or is_reserved_subscription_model_id(candidate),
                 only_disabled=only_disabled,
             )
             if source is None:
                 continue
             if candidate.startswith(GROK_MODEL_ID_PREFIX) and not grok_source_allowed(source, assigned_source_ids):
+                continue
+            if (
+                candidate.startswith(CURSOR_MODEL_ID_PREFIX)
+                and assigned_source_ids is not None
+                and source.id not in assigned_source_ids
+            ):
                 continue
             break
         else:
@@ -183,7 +205,7 @@ async def resolve_responses_model_source_ownership(
     raw = raw_model if raw_model is not None else effective_model_for_api_key(api_key, model)
     if not model and not raw:
         return ResponsesModelSourceOwnership.NOT_SOURCE_OWNED
-    if grok_owned_model_candidates(model, raw_model=raw):
+    if any(is_reserved_subscription_model_id(candidate) for candidate in (model, raw) if candidate):
         return ResponsesModelSourceOwnership.SOURCE_OWNED
     try:
         is_source_owned = (

@@ -30,6 +30,8 @@ import {
 } from "@/features/model-sources/components/model-source-form";
 import {
   isModelSourceKind,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+  MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   type ModelSource,
   type ModelSourceModel,
   type ModelSourceUpdateRequest,
@@ -173,7 +175,7 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
   // The kind is immutable server-side; the edit dialog renders it read-only
   // and derives its field contract from the stored value.
   const kind: ModelSourceKind = isModelSourceKind(source.kind) ? source.kind : "openai_compatible";
-  const isGrok = kind === "grok_subscription";
+  const isMapping = kind !== MODEL_SOURCE_KIND_OPENAI_COMPATIBLE;
   const form = useForm<ModelSourceFormValues>({
     resolver: (values, context, options) =>
       zodResolver(createModelSourceFormSchema(t, kind))(values, context, options),
@@ -182,7 +184,7 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
       name: source.name,
       baseUrl: source.baseUrl,
       apiKey: "",
-      models: isGrok ? formatGrokModelMappings(source) : modelIdsToInput(source),
+      models: isMapping ? formatGrokModelMappings(source) : modelIdsToInput(source),
     },
   });
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, source, draftFromSource);
@@ -191,14 +193,14 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
     const initialDraft = draftFromSource(source);
     const draftChangeFlags = getModelDraftChangeFlags(draft, initialDraft);
     const sourceModelIds = source.models.map((model) => model.model);
-    const mappings = isGrok ? parseGrokModelMappings(values.models) : [];
-    const modelNames = isGrok ? mappings.map((mapping) => mapping.publicId) : splitModelIds(values.models);
+    const mappings = isMapping ? parseGrokModelMappings(values.models, kind) : [];
+    const modelNames = isMapping ? mappings.map((mapping) => mapping.publicId) : splitModelIds(values.models);
     const existingMetadata = rawMetadataByModel(source);
     // A mapping edit that only re-points an existing public id at another
     // upstream model must still send the model rows, or the new mapping
     // would be silently dropped.
     const upstreamChanged =
-      isGrok &&
+      isMapping &&
       mappings.some(
         ({ publicId, upstreamModel }) =>
           grokUpstreamModelFromMetadata(existingMetadata[publicId]) !== upstreamModel,
@@ -219,7 +221,7 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
     if (modelIdsChanged || hasAnyModelDraftChange(draftChangeFlags)) {
       const existingModelsByName = new Map(source.models.map((model) => [model.model, model]));
       const inputs = buildModelInputs(modelNames, draft, draftChangeFlags, existingModelsByName);
-      payload.models = isGrok ? withGrokUpstreamMetadata(inputs, mappings) : inputs;
+      payload.models = isMapping ? withGrokUpstreamMetadata(inputs, mappings) : inputs;
     }
 
     // The stored key is never returned, so a blank field means "keep it";
@@ -227,7 +229,7 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
     // store no source API key at all, so the field is omitted for them even
     // when some value slipped in.
     const apiKey = values.apiKey.trim();
-    if (!isGrok && apiKey) {
+    if (!isMapping && apiKey) {
       payload.apiKey = apiKey;
     }
     try {
@@ -252,12 +254,18 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
             kind={kind}
             kindLabel={
               isModelSourceKind(source.kind)
-                ? t(isGrok ? "modelSources.kinds.grokSubscription" : "modelSources.kinds.openaiCompatible")
+                ? t(
+                    kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+                      ? "modelSources.kinds.cursorSubscription"
+                      : isMapping
+                        ? "modelSources.kinds.grokSubscription"
+                        : "modelSources.kinds.openaiCompatible",
+                  )
                 : source.kind
             }
             kindEditable={false}
             apiKeyLabel={t("modelSources.fields.upstreamApiKey")}
-            apiKeyPlaceholder={isGrok ? undefined : t("modelSources.editDialog.keepCurrentKey")}
+            apiKeyPlaceholder={isMapping ? undefined : t("modelSources.editDialog.keepCurrentKey")}
           />
         </div>
         <DialogFooter className="shrink-0 border-t px-6 py-4">

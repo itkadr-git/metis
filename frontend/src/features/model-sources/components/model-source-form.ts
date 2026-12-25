@@ -2,8 +2,11 @@ import { z } from "zod";
 import type { TFunction } from "i18next";
 
 import {
+  CURSOR_MODEL_ID_PREFIX,
+  CURSOR_SUBSCRIPTION_BASE_URL,
   GROK_SUBSCRIPTION_BASE_URL,
   GROK_UPSTREAM_MODEL_METADATA_KEY,
+  MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
   MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
   MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
   ModelSourceKindSchema,
@@ -21,23 +24,24 @@ export function createModelSourceFormSchema(
   t: TFunction,
   kind: ModelSourceKind = MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 ) {
-  const isGrok = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION;
+  const isMapping = kind !== MODEL_SOURCE_KIND_OPENAI_COMPATIBLE;
+  const fixedBaseUrl = kind === MODEL_SOURCE_KIND_GROK_SUBSCRIPTION ? GROK_SUBSCRIPTION_BASE_URL : CURSOR_SUBSCRIPTION_BASE_URL;
   return z.object({
     kind: ModelSourceKindSchema,
     name: z.string().min(1, t("modelSources.validation.nameRequired")),
-    baseUrl: isGrok
+    baseUrl: isMapping
       ? z.string().refine(
-          (value) => value === GROK_SUBSCRIPTION_BASE_URL,
+          (value) => value === fixedBaseUrl,
           t("modelSources.validation.grokBaseUrlFixed"),
         )
       : z.string().min(1, t("modelSources.validation.baseUrlRequired")),
     apiKey: z.string(),
-    models: isGrok
+    models: isMapping
       ? z
           .string()
           .min(1, t("modelSources.validation.modelsRequired"))
-          .refine(isValidGrokModelMappings, t("modelSources.validation.grokMappingInvalid"))
-          .refine(hasNoDuplicateGrokPublicIds, t("modelSources.validation.grokDuplicate"))
+          .refine((value) => isValidGrokModelMappings(value, kind), t("modelSources.validation.grokMappingInvalid"))
+          .refine((value) => hasNoDuplicateGrokPublicIds(value, kind), t("modelSources.validation.grokDuplicate"))
       : z.string().min(1, t("modelSources.validation.modelsRequired")),
   });
 }
@@ -204,6 +208,7 @@ export function mergeReasoningMetadata(
 // Same shape the backend enforces on create/update: alphanumeric slug, no
 // leading/trailing separator, no second slash.
 const GROK_PUBLIC_ID_PATTERN = /^grok\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+const CURSOR_PUBLIC_ID_PATTERN = /^cursor\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 export type GrokModelMapping = {
   publicId: string;
@@ -212,7 +217,16 @@ export type GrokModelMapping = {
 
 // Lines split on newlines only: the OpenAI-compatible list also treats commas
 // as separators, and neither side of a mapping may contain one by accident.
-export function parseGrokModelMappings(value: string): GrokModelMapping[] {
+function mappingMatches(publicId: string, kind: ModelSourceKind): boolean {
+  return kind === MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+    ? publicId.startsWith(CURSOR_MODEL_ID_PREFIX) && CURSOR_PUBLIC_ID_PATTERN.test(publicId)
+    : GROK_PUBLIC_ID_PATTERN.test(publicId);
+}
+
+export function parseGrokModelMappings(
+  value: string,
+  kind: ModelSourceKind = MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+): GrokModelMapping[] {
   const mappings: GrokModelMapping[] = [];
   for (const line of value.split("\n")) {
     const trimmed = line.trim();
@@ -221,22 +235,28 @@ export function parseGrokModelMappings(value: string): GrokModelMapping[] {
     if (separatorIndex <= 0) continue;
     const publicId = trimmed.slice(0, separatorIndex).trim();
     const upstreamModel = trimmed.slice(separatorIndex + 1).trim();
-    if (!GROK_PUBLIC_ID_PATTERN.test(publicId) || !upstreamModel) continue;
+    if (!mappingMatches(publicId, kind) || !upstreamModel) continue;
     mappings.push({ publicId, upstreamModel });
   }
   return mappings;
 }
 
-export function isValidGrokModelMappings(value: string): boolean {
+export function isValidGrokModelMappings(
+  value: string,
+  kind: ModelSourceKind = MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+): boolean {
   const lines = value
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  return lines.length > 0 && parseGrokModelMappings(value).length === lines.length;
+  return lines.length > 0 && parseGrokModelMappings(value, kind).length === lines.length;
 }
 
-export function hasNoDuplicateGrokPublicIds(value: string): boolean {
-  const publicIds = parseGrokModelMappings(value).map((mapping) => mapping.publicId);
+export function hasNoDuplicateGrokPublicIds(
+  value: string,
+  kind: ModelSourceKind = MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+): boolean {
+  const publicIds = parseGrokModelMappings(value, kind).map((mapping) => mapping.publicId);
   return new Set(publicIds).size === publicIds.length;
 }
 
@@ -340,6 +360,7 @@ export function grokModelInputsFromForm(
   draft: ModelSourceDraft,
   existingRawMetadata: Record<string, string | null> = {},
   existingEnabledByModel: Record<string, boolean> = {},
+  kind: ModelSourceKind = MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
 ): ModelSourceModelInput[] {
   const contextWindow = parsePositiveInt(draft.contextWindow);
   const maxOutputTokens = parsePositiveInt(draft.maxOutputTokens);
@@ -347,7 +368,7 @@ export function grokModelInputsFromForm(
   const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
   const outputPer1M = parseNonNegativeFloat(draft.outputPer1M);
   const audioPerMinute = parseNonNegativeFloat(draft.audioPerMinute);
-  return parseGrokModelMappings(values.models).map(({ publicId, upstreamModel }) => ({
+  return parseGrokModelMappings(values.models, kind).map(({ publicId, upstreamModel }) => ({
     model: publicId,
     displayName: publicId,
     contextWindow,
