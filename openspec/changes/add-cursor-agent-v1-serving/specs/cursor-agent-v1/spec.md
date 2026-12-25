@@ -48,6 +48,20 @@ Before opening AgentService/Run, the client SHALL POST an empty JSON object to S
 - **WHEN** server config returns an HTTP, non-Cursor, userinfo-bearing or path-bearing URL
 - **THEN** discovery fails as `invalid_response` and no Run stream is opened
 
+### Requirement: Protobuf run requests preserve conversation and tool contracts
+
+The Cursor Agent v1 wire codec SHALL encode model, conversation ID, user or resume action, checkpoint or SHA-256-addressed JSON history blobs, system instructions, MCP JSON Schemas, KV replies and MCP text/image results. It SHALL reject invalid JSON and oversized payloads without network I/O. Decoding SHALL be bounded and preserve repeated fields.
+
+#### Scenario: History is hashed and deduplicated
+
+- **WHEN** a run contains repeated JSON history messages
+- **THEN** conversation state carries each SHA-256 root in order and the blob store contains one copy per distinct message
+
+#### Scenario: Instructions and tool results keep their wire shape
+
+- **WHEN** a request carries instructions, an MCP schema and a text/image result
+- **THEN** the encoded context and result preserve the schema, text, image bytes and MIME type
+
 ### Requirement: Stream completion is explicit and credential-safe
 
 A complete Cursor Agent v1 stream SHALL contain EndStream and no partial trailing frame. Terminal JSON errors SHALL expose only an allowlisted protocol code and a fixed public message; upstream text SHALL be discarded.

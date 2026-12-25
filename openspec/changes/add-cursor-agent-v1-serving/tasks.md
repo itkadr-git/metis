@@ -12,7 +12,7 @@
 
 ## 3. Conversation and tools
 
-- [ ] 3.1 Add the limited protobuf wire codec, instructions and structured history blobs.
+- [x] 3.1 Add the limited protobuf wire codec, instructions and structured history blobs.
 - [ ] 3.2 Bind conversations and pending calls to API-key scope, source, model and provider owner.
 - [ ] 3.3 Handle function calls/results, duplicate or foreign IDs, late events and cancellation.
 
