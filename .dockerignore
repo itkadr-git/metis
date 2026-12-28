@@ -17,6 +17,7 @@ __pycache__/
 .idea/
 node_modules/
 frontend/node_modules/
+integrations/cursor-login/node_modules/
 coverage/
 frontend/coverage/
 dist/

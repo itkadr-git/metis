@@ -50,6 +50,68 @@ describe("AutologinPage", () => {
     });
   });
 
+  it("offers Cursor browser approval in the Russian console without entering the password queue", async () => {
+    await i18n.changeLanguage("ru");
+    useAuthStore.setState(admin);
+    const user = userEvent.setup();
+    const batch = vi.fn();
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", () => { batch(); return HttpResponse.error(); }),
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        error: { code: "cursor_login_unavailable", message: "private fixture diagnostic" },
+      }, { status: 503 })),
+    );
+    renderPage(true);
+    await user.click(screen.getByRole("combobox", { name: "Сервис для входа" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    await user.click(screen.getByRole("button", { name: "Войти в Cursor" }));
+    await screen.findByText(/Вход через браузер сейчас недоступен/);
+    expect(screen.getByRole("button", { name: "Повторить вход" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "По личному ключу" })).toBeEnabled();
+    expect(document.body).not.toHaveTextContent("private fixture diagnostic");
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it("cancels a late browser start when leaving Cursor for another service", async () => {
+    useAuthStore.setState(admin);
+    const user = userEvent.setup();
+    let release!: () => void;
+    const responseGate = new Promise<void>((resolve) => { release = resolve; });
+    const flowId = "a".repeat(43);
+    const started = vi.fn();
+    const cancel = vi.fn();
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/provider-accounts/cursor/auth/start", async () => {
+        started();
+        await responseGate;
+        return HttpResponse.json({ flowId, verificationUrl: `https://cursor.com/loginDeepControl?challenge=${"C".repeat(43)}&uuid=80000000-0000-4000-8000-000000000001&mode=login&redirectTarget=sdk`, intervalSeconds: 2, expiresInSeconds: 30 });
+      }),
+      http.post("/api/provider-accounts/cursor/auth/cancel", async ({ request }) => {
+        cancel(await request.json());
+        return HttpResponse.json({ status: "cancelled" });
+      }),
+    );
+    renderPage();
+    const choose = async (name: string) => {
+      await user.click(screen.getByRole("combobox", { name: "Sign-in service" }));
+      await user.click(await screen.findByRole("option", { name }));
+    };
+    await choose("Cursor");
+    await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    await waitFor(() => expect(started).toHaveBeenCalledOnce());
+    try {
+      await choose("ChatGPT");
+      expect(screen.getByRole("textbox", { name: "Account batch" })).toHaveValue("");
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId }));
+    await choose("Cursor");
+    expect(screen.queryByRole("link", { name: "Open Cursor" })).not.toBeInTheDocument();
+  });
+
   it("connects Cursor by personal key outside the Russian password queue and clears it on switching", async () => {
     await i18n.changeLanguage("ru");
     useAuthStore.setState(admin);
@@ -87,11 +149,13 @@ describe("AutologinPage", () => {
     expect(screen.queryByText("Учётки и очередь")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Партия учёток")).not.toBeInTheDocument();
     const key = () => screen.getByLabelText("Личный API-ключ Cursor");
+    await user.click(screen.getByRole("button", { name: "По личному ключу" }));
     await user.type(key(), "discarded-key");
     await choose("Grok (xAI)");
     expect(screen.getByText("Сводка по очереди")).toBeInTheDocument();
     expect(screen.getByLabelText("Партия учёток")).toHaveValue("");
     await choose("Cursor");
+    await user.click(screen.getByRole("button", { name: "По личному ключу" }));
     expect(key()).toHaveValue("");
     await user.type(key(), "test-key");
     await user.click(screen.getByRole("button", { name: "Добавить аккаунт" }));

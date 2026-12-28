@@ -12,6 +12,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked --package codex-lb-egress-worker --bin codex-lb-native-egress \
     && cp target/release/codex-lb-native-egress /tmp/codex-lb-native-egress
 
+FROM node:24-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS cursor-login
+WORKDIR /opt/metis/cursor-login
+COPY --chmod=0644 integrations/cursor-login/package*.json ./
+RUN npm ci --omit=optional --ignore-scripts --no-audit --no-fund \
+    && cp /usr/local/bin/node ./node && cp /usr/local/LICENSE ./NODE-LICENSE
+COPY --chmod=0644 integrations/cursor-login/login.mjs ./
+COPY --chmod=0644 integrations/cursor-login/check.mjs /tmp/check.mjs
+USER node
+RUN --network=none ./node /tmp/check.mjs
+
 FROM oven/bun:1.4.5-alpine AS frontend-build
 
 WORKDIR /app/frontend
@@ -77,6 +87,7 @@ COPY --from=python-build /staged-libs/lib/ /lib/
 COPY --from=python-build /staged-libs/usr/lib/ /usr/lib/
 COPY --from=python-build /usr/local /usr/local
 COPY --from=python-build /opt/venv /opt/venv
+COPY --from=cursor-login /opt/metis/cursor-login /opt/metis/cursor-login
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
 COPY --from=python-build --chown=nonroot:nonroot /var/lib/codex-lb /var/lib/codex-lb
 COPY --chown=nonroot:nonroot app app

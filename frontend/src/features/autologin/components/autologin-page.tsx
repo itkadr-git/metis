@@ -327,7 +327,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
         {heading}
         <section className="space-y-4 rounded-xl border border-border/60 bg-card p-4 sm:p-5">
           {serviceSelector}
-          <h2 className="text-sm font-semibold">{t("providerAccounts.onboardDialog.cursor.method")}</h2>
+          <h2 className="text-sm font-semibold">{t("providerAccounts.onboardDialog.cursor.browser.title")}</h2>
           <CursorOnboardForm onBusyChange={setCursorBusy} />
         </section>
       </div>

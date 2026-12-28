@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.core.clients import cursor
@@ -118,7 +119,13 @@ class CursorAccountOnboardingService:
                 raise CursorIdentityConflictError()
         return key
 
-    async def onboard_account(self, *, api_key: str, account_key: str | None = None) -> CursorOnboardingResult:
+    async def onboard_account(
+        self,
+        *,
+        api_key: str,
+        account_key: str | None = None,
+        before_write: Callable[[], None] | None = None,
+    ) -> CursorOnboardingResult:
         if not api_key.strip():
             raise IncompleteProviderAccountCredentialsError(ProviderKey.CURSOR.value, "API key")
         if account_key is not None and (not account_key.strip() or api_key in account_key):
@@ -129,6 +136,8 @@ class CursorAccountOnboardingService:
         usage = CursorUsageFacts.from_snapshot(snapshot)
         subject = f"{_SUBJECT_PREFIX}{owner.user_id}"
         key = await self._resolve_key(owner.user_id, subject, account_key)
+        if before_write is not None:
+            before_write()
         account = await self._onboarding.onboard_account(
             ProviderAccountImport(
                 provider_key=ProviderKey.CURSOR,

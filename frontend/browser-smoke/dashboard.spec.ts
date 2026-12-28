@@ -465,6 +465,21 @@ test("Russian Cursor connection is reachable from both accounts and automatic si
   });
   await page.route("**/api/provider-accounts", (route) => route.fulfill({ json: { accounts: [] } }));
   const cursorPath = "/api/provider-accounts/cursor/onboard";
+  const authPath = "/api/provider-accounts/cursor/auth";
+  const flowId = "a".repeat(43);
+  const verificationUrl = `https://cursor.com/loginDeepControl?challenge=${"B".repeat(43)}&uuid=80000000-0000-4000-8000-000000000001&mode=login&redirectTarget=sdk`;
+  await page.route(`**${authPath}/start`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({});
+    await route.fulfill({ json: { flowId, verificationUrl, intervalSeconds: 2, expiresInSeconds: 180 } });
+  });
+  await page.route(`**${authPath}/poll`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ flowId });
+    await route.fulfill({ json: { status: "pending" } });
+  });
+  await page.route(`**${authPath}/cancel`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ flowId });
+    await route.fulfill({ json: { status: "cancelled" } });
+  });
   await page.route(`**${cursorPath}`, async (route) => {
     expect(route.request().postDataJSON()).toEqual({ apiKey: "synthetic-key" });
     await route.fulfill({
@@ -486,6 +501,20 @@ test("Russian Cursor connection is reachable from both accounts and automatic si
       await dialog.getByRole("combobox", { name: consoleMode ? "Сервис для входа" : "Провайдер", exact: true }).click();
       await page.getByRole("option", { name: "Cursor", exact: true }).click();
       const input = dialog.getByLabel("Личный API-ключ Cursor");
+      await expect(input).toHaveCount(0);
+      await expect(dialog.getByText(/При подтверждении Cursor создаст личный API-ключ/)).toBeVisible();
+      await dialog.getByRole("button", { name: "Войти в Cursor" }).click();
+      const link = dialog.getByRole("link", { name: "Открыть Cursor" });
+      await expect(link).toHaveAttribute("href", verificationUrl);
+      await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+      await expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
+      await expect(link).toHaveAttribute("target", "_blank");
+      await expect(dialog).not.toContainText(flowId);
+      const cancelled = page.waitForResponse((response) => new URL(response.url()).pathname === `${authPath}/cancel`);
+      await dialog.getByRole("button", { name: "Отменить вход" }).click();
+      expect((await cancelled).ok()).toBe(true);
+      await expect(link).toHaveCount(0);
+      await dialog.getByRole("button", { name: "По личному ключу" }).click();
       await expect(input).toHaveAttribute("type", "password");
       await expect(input).toHaveValue("");
       await expect(dialog.getByLabel("Ключ аккаунта")).toHaveCount(0);
@@ -504,8 +533,9 @@ test("Russian Cursor connection is reachable from both accounts and automatic si
       await expect(dialog).toBeHidden();
     }
   }
-  expect(posts.filter((path) => path.includes("/provider-accounts/") || path.startsWith("/api/autologin/")))
-    .toEqual(Array(4).fill(cursorPath));
+  const mutations = posts.filter((path) => path.includes("/provider-accounts/") || path.startsWith("/api/autologin/"));
+  expect(mutations.filter((path) => path !== `${authPath}/poll`))
+    .toEqual(Array.from({ length: 4 }, () => [`${authPath}/start`, `${authPath}/cancel`, cursorPath]).flat());
 });
 
 test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {

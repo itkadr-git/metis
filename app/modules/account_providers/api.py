@@ -14,12 +14,15 @@ graph (`states.ACCOUNT_STATE_TRANSITIONS`): a same-state request is an
 idempotent no-op, an undeclared move answers the safe 409 envelope, and the
 request schema carries a target state only -- no token is accepted, echoed
 or rewritten, and the store write touches the state column alone. This
-surface stays out of request routing and account selection; OAuth flows,
-backup and any frontend are separate changes.
+surface stays out of request routing and account selection. Cursor browser
+approval and manual personal-key imports use the same verified onboarding.
 """
 
 from __future__ import annotations
 
+import json
+import secrets
+from collections.abc import Callable
 from hashlib import sha256
 from re import fullmatch
 from typing import Literal
@@ -54,6 +57,7 @@ from app.db.models import ProviderAccount
 from app.db.session import SessionLocal, get_session
 from app.modules.account_providers.activations import ProviderActivationRepository
 from app.modules.account_providers.cursor import CursorAccountOnboardingService
+from app.modules.account_providers.cursor_approval import CursorApprovals
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import (
     AccountProviderError,
@@ -73,6 +77,12 @@ from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
     CursorAccountOnboardRequest,
     CursorAccountOnboardResponse,
+    CursorLoginCancelled,
+    CursorLoginPending,
+    CursorLoginRequest,
+    CursorLoginStartRequest,
+    CursorLoginStartResponse,
+    CursorLoginSuccess,
     CursorUsageView,
     GrokProbeRequest,
     GrokProbeResponse,
@@ -90,6 +100,7 @@ from app.modules.account_providers.serving import ServingOwner
 from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyInvalidError, ApiKeysService
+from app.modules.dashboard_auth.service import DASHBOARD_SESSION_COOKIE
 from app.modules.model_sources import grok_serving
 from app.modules.model_sources.catalog import grok_source_upstream_model_id
 from app.modules.model_sources.forwarding import (
@@ -260,9 +271,103 @@ async def onboard_cursor_account(
     _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
     context: ProviderAccountsContext = Depends(get_provider_accounts_context),
 ) -> CursorAccountOnboardResponse:
+    return await _import_cursor_account(context, request, principal, payload.api_key, account_key=payload.account_key)
+
+
+_CURSOR_APPROVAL_COOKIE = "metis_cursor_approval"
+
+
+def _cursor_owner(request: Request, response: Response, principal: DashboardPrincipal, *, start: bool = False) -> bytes:
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    session = request.cookies.get(DASHBOARD_SESSION_COOKIE)
+    browser = request.cookies.get(_CURSOR_APPROVAL_COOKIE)
+    # Header-authenticated and local administrators may not have a dashboard cookie.
+    if not session and start:
+        if not browser or not fullmatch(r"[A-Za-z0-9_-]{43}", browser):
+            browser = secrets.token_urlsafe(32)
+        response.set_cookie(
+            _CURSOR_APPROVAL_COOKIE,
+            browser,
+            path="/api/provider-accounts/cursor/auth",
+            max_age=240,
+            secure=request.url.scheme == "https",
+            httponly=True,
+            samesite="strict",
+        )
+    identity = [
+        principal.auth_mode,
+        principal.auth_method,
+        principal.user_id,
+        principal.actor,
+        session,
+        None if session else browser,
+    ]
+    return sha256(json.dumps(identity).encode()).digest()
+
+
+@router.post("/cursor/auth/start")
+async def start_cursor_approval(
+    payload: CursorLoginStartRequest,
+    request: Request,
+    response: Response,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+) -> CursorLoginStartResponse:
+    owner = _cursor_owner(request, response, principal, start=True)
+    approvals: CursorApprovals = request.app.state.cursor_approvals
+    link = await approvals.start(owner)
+    return CursorLoginStartResponse(
+        flow_id=link.flow_id, verification_url=link.url, interval_seconds=2, expires_in_seconds=link.seconds
+    )
+
+
+@router.post("/cursor/auth/poll")
+async def poll_cursor_approval(
+    payload: CursorLoginRequest,
+    request: Request,
+    response: Response,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+    context: ProviderAccountsContext = Depends(get_provider_accounts_context),
+) -> CursorLoginPending | CursorLoginSuccess:
+    owner = _cursor_owner(request, response, principal)
+    approvals: CursorApprovals = request.app.state.cursor_approvals
+    async with approvals.claim(owner, payload.flow_id) as grant:
+        if grant is None:
+            return CursorLoginPending()
+        result = await _import_cursor_account(
+            context, request, principal, grant.api_key, before_write=grant.before_write
+        )
+        return CursorLoginSuccess(result=result)
+
+
+@router.post("/cursor/auth/cancel")
+async def cancel_cursor_approval(
+    payload: CursorLoginRequest,
+    request: Request,
+    response: Response,
+    principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    _write_access: DashboardPrincipal = Depends(require_dashboard_write_access),
+) -> CursorLoginCancelled:
+    owner = _cursor_owner(request, response, principal)
+    approvals: CursorApprovals = request.app.state.cursor_approvals
+    await approvals.cancel(owner, payload.flow_id)
+    return CursorLoginCancelled()
+
+
+async def _import_cursor_account(
+    context: ProviderAccountsContext,
+    request: Request,
+    principal: DashboardPrincipal,
+    api_key: str,
+    *,
+    account_key: str | None = None,
+    before_write: Callable[[], None] | None = None,
+) -> CursorAccountOnboardResponse:
     try:
         result = await CursorAccountOnboardingService(context.repository).onboard_account(
-            api_key=payload.api_key, account_key=payload.account_key
+            api_key=api_key, account_key=account_key, before_write=before_write
         )
     except CursorClientError as exc:
         raise DashboardUpstreamError(exc.message, code=exc.code) from None

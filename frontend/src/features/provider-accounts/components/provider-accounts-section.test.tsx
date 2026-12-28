@@ -92,14 +92,192 @@ afterEach(async () => {
   server.resetHandlers();
 });
 
-async function openCursorForm(user: ReturnType<typeof userEvent.setup>) {
+async function selectCursor(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByTestId("provider-accounts-add"));
   await user.click(screen.getByRole("combobox", { name: "Provider" }));
   await user.click(await screen.findByRole("option", { name: "Cursor" }));
+}
+
+async function openCursorForm(user: ReturnType<typeof userEvent.setup>) {
+  await selectCursor(user);
+  await user.click(screen.getByRole("button", { name: "With a personal key" }));
   return screen.getByLabelText("Cursor user API key");
 }
 
+const browserUrl = `https://cursor.com/loginDeepControl?challenge=${"B".repeat(43)}&uuid=80000000-0000-4000-8000-000000000001&mode=login&redirectTarget=sdk`;
+const browserFlowId = "f".repeat(43);
+
 describe("ProviderAccountsSection", () => {
+  it("offers browser approval by default in Russian and cancels when switching to the personal key", async () => {
+    await i18n.changeLanguage("ru");
+    const user = userEvent.setup();
+    const start = vi.fn();
+    const cancel = vi.fn();
+    const link = browserUrl;
+    server.use(...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", async ({ request }) => {
+        start(await request.json());
+        return HttpResponse.json({ flowId: browserFlowId, verificationUrl: link, intervalSeconds: 2, expiresInSeconds: 30 });
+      }),
+      http.post("/api/provider-accounts/cursor/auth/cancel", async ({ request }) => {
+        cancel(await request.json());
+        return HttpResponse.json({ status: "cancelled" });
+      }),
+    );
+    renderSection();
+    await user.click(screen.getByRole("button", { name: "Добавить аккаунт провайдера" }));
+    await user.click(screen.getByRole("combobox", { name: "Провайдер" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    expect(screen.queryByLabelText("Личный API-ключ Cursor")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Войти в Cursor" }));
+    const approval = await screen.findByRole("link", { name: "Открыть Cursor" });
+    expect(approval).toHaveAttribute("href", link);
+    expect(approval).toHaveAttribute("target", "_blank");
+    expect(approval).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByRole("button", { name: "Отменить вход" })).toBeVisible();
+    expect(start).toHaveBeenCalledExactlyOnceWith({});
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(browserFlowId);
+    await user.click(screen.getByRole("button", { name: "По личному ключу" }));
+    expect(screen.getByLabelText("Личный API-ключ Cursor")).toHaveValue("");
+    expect(approval).not.toBeInTheDocument();
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId: browserFlowId }));
+  });
+
+  it("polls through pending to verified success without caching the flow", async () => {
+    const user = userEvent.setup();
+    const store = storedAccountsState();
+    const poll = vi.fn();
+    const cancel = vi.fn();
+    server.use(...store.handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl: browserUrl,
+        intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", async ({ request }) => {
+        poll(await request.json(), request.headers.get("Cache-Control"));
+        if (poll.mock.calls.length === 1) return HttpResponse.json({ status: "pending" });
+        return HttpResponse.json({ status: "success", result: {
+          account: createProviderAccount({ provider: "cursor", email: "verified@example.org", accountKey: "fixture-id" }),
+          created: true, previousState: null,
+          usage: { billingCycleStartMs: null, billingCycleEndMs: null, enabled: true, spendLimitUsage: null,
+            planUsage: { totalSpend: null, includedSpend: null, bonusSpend: null, remaining: null, limit: null,
+              remainingBonus: null, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: null } },
+        } });
+      }),
+      http.post("/api/provider-accounts/cursor/auth/cancel", () => { cancel(); return HttpResponse.json({ status: "cancelled" }); }),
+    );
+    const { queryClient } = renderSection();
+    await selectCursor(user);
+    await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    await screen.findByRole("link", { name: "Open Cursor" });
+    expect(poll).not.toHaveBeenCalled();
+    await waitFor(() => expect(poll).toHaveBeenCalledOnce(), { timeout: 3500 });
+    expect(screen.getByText(/Waiting for approval/)).toBeVisible();
+    await screen.findByText("verified@example.org", {}, { timeout: 3500 });
+    expect(poll.mock.calls).toEqual([[{ flowId: browserFlowId }, "no-store"], [{ flowId: browserFlowId }, "no-store"]]);
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("fixture-id");
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+    await waitFor(() => expect(store.listRequests.length).toBeGreaterThan(1));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(cancel).not.toHaveBeenCalled();
+  }, 12_000);
+
+  it("cancels an active poll and discards its late result after explicit cancellation", async () => {
+    const user = userEvent.setup();
+    const poll = vi.fn();
+    const cancel = vi.fn();
+    let release!: () => void;
+    const responseGate = new Promise<void>((resolve) => { release = resolve; });
+    server.use(...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl: browserUrl,
+        intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", async () => {
+        poll();
+        await responseGate;
+        return HttpResponse.json({ error: { code: "cursor_login_failed", message: "late diagnostic" } }, { status: 502 });
+      }),
+      http.post("/api/provider-accounts/cursor/auth/cancel", async ({ request }) => {
+        cancel(await request.json());
+        return HttpResponse.json({ status: "cancelled" });
+      }),
+    );
+    renderSection();
+    await selectCursor(user);
+    await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    await screen.findByRole("link", { name: "Open Cursor" });
+    try {
+      await waitFor(() => expect(poll).toHaveBeenCalledOnce(), { timeout: 3500 });
+      await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+      await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId: browserFlowId }));
+    } finally {
+      await act(async () => { release(); });
+    }
+    expect(screen.queryByRole("link", { name: "Open Cursor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in to Cursor" })).toBeVisible();
+  });
+
+  it.each([
+    browserUrl.replace("cursor.com", "example.org"),
+    browserUrl.replace("cursor.com", "user@cursor.com"),
+    `${browserUrl}&extra=test`,
+    browserUrl.replace("redirectTarget=sdk", "redirectTarget=other"),
+    browserUrl.replace("&uuid=", "&challenge="),
+    browserUrl.replace("challenge=", "challenge=%0A"),
+    browserUrl.replace("uuid=8", "uuid=invalid"),
+    browserUrl.replace("challenge=B", "challenge="),
+    `${browserUrl}&`,
+    `${browserUrl}\n`,
+  ])("fails closed and cancels an untrusted browser URL: %s", async (verificationUrl) => {
+    const user = userEvent.setup();
+    const cancel = vi.fn();
+    const poll = vi.fn();
+    server.use(...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl, intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", () => {
+        poll();
+        return HttpResponse.json({ error: { code: "cursor_login_failed" } }, { status: 502 });
+      }),
+      http.post("/api/provider-accounts/cursor/auth/cancel", async ({ request }) => {
+        cancel(await request.json());
+        return HttpResponse.json({ status: "cancelled" });
+      }),
+    );
+    renderSection();
+    await selectCursor(user);
+    await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    expect(await screen.findByText(/Could not sign in to Cursor/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open Cursor" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(verificationUrl);
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId: browserFlowId }));
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("offers a new attempt after a flow expires", async () => {
+    const user = userEvent.setup();
+    server.use(...storedAccountsState().handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl: browserUrl,
+        intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", () => HttpResponse.json({
+        error: { code: "cursor_flow_not_found", message: "private fixture diagnostic" },
+      }, { status: 404 })),
+    );
+    renderSection();
+    await selectCursor(user);
+    await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    await screen.findByRole("link", { name: "Open Cursor" });
+    expect(await screen.findByText(/The sign-in attempt ended or expired/, {}, { timeout: 3500 })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry sign-in" })).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "Open Cursor" })).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("private fixture diagnostic");
+  });
+
   it("offers personal-key import in Russian and explains safe Cursor failures", async () => {
     await i18n.changeLanguage("ru");
     const user = userEvent.setup();
@@ -112,7 +290,7 @@ describe("ProviderAccountsSection", () => {
     await user.click(screen.getByRole("combobox", { name: "Провайдер" }));
     await user.click(await screen.findByRole("option", { name: "Cursor" }));
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent("По личному ключу");
+    await user.click(within(dialog).getByRole("button", { name: "По личному ключу" }));
     expect(dialog.querySelectorAll("input")).toHaveLength(1);
     expect(within(dialog).getByRole("link")).toHaveAttribute("href", "https://cursor.com/docs/sdk/typescript#authentication");
     const key = screen.getByLabelText("Личный API-ключ Cursor");
@@ -206,6 +384,7 @@ describe("ProviderAccountsSection", () => {
     await user.click(await screen.findByRole("option", { name: "Grok" }));
     await user.click(screen.getByRole("combobox", { name: "Provider" }));
     await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    await user.click(screen.getByRole("button", { name: "With a personal key" }));
     expect(screen.getByLabelText("Cursor user API key")).toHaveValue("");
     expect(screen.queryByText("Usage tracking disabled")).not.toBeInTheDocument();
   });

@@ -93,6 +93,7 @@ from app.db.session import (
 )
 from app.modules.account_providers import api as account_providers_api
 from app.modules.account_providers import grok_auth as account_providers_grok_auth
+from app.modules.account_providers.cursor_approval import CursorApprovals
 from app.modules.accounts import api as accounts_api
 from app.modules.accounts.deletion import build_account_deletion_scheduler
 from app.modules.accounts.repository import AccountsRepository
@@ -672,6 +673,7 @@ async def lifespan(app: FastAPI):
     import app.core.startup as startup_module
 
     app.state.reports_caches = ReportsCaches()
+    app.state.cursor_approvals = CursorApprovals()
     # First app code on uvicorn's loop: mask credential-bearing object reprs
     # (aiohttp ConnectionKey proxy URLs, BasicAuth) before the default handler
     # renders them into the 'asyncio' logger.
@@ -1049,6 +1051,7 @@ async def lifespan(app: FastAPI):
         shutdown_state.close_control_plane_task_admission()
         if not drained:
             logger.warning("Drain timeout reached, proceeding with shutdown")
+        await app.state.cursor_approvals.close()
         await close_local_autologin_supervisor()
 
         proxy_service = getattr(app.state, "proxy_service", None)

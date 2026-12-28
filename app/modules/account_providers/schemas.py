@@ -243,6 +243,34 @@ class CursorAccountOnboardResponse(ProviderAccountOnboardResponse):
     usage: CursorUsageView
 
 
+class CursorLoginStartRequest(DashboardModel, extra="forbid"):
+    pass
+
+
+class CursorLoginStartResponse(DashboardModel):
+    flow_id: str = Field(repr=False)
+    verification_url: str = Field(repr=False)
+    interval_seconds: int
+    expires_in_seconds: int
+
+
+class CursorLoginRequest(DashboardModel, extra="forbid", validate_by_name=False):
+    flow_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
+
+
+class CursorLoginPending(DashboardModel):
+    status: Literal["pending"] = "pending"
+
+
+class CursorLoginSuccess(DashboardModel):
+    status: Literal["success"] = "success"
+    result: CursorAccountOnboardResponse
+
+
+class CursorLoginCancelled(DashboardModel):
+    status: Literal["cancelled"] = "cancelled"
+
+
 class ProviderAccountDeleteResponse(DashboardModel):
     """Explicit, idempotent delete outcome for one (provider, account key)."""
 

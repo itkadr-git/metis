@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useCursorBrowserLogin } from "@/features/provider-accounts/hooks/use-cursor-browser-login";
 import { useCursorOnboard } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import type { CursorAccountOnboardResponse } from "@/features/provider-accounts/schemas";
 import { ApiError } from "@/lib/api-client";
@@ -44,32 +45,28 @@ type CursorOnboardFormProps = {
   onDone?: () => void;
 };
 
+const browserErrors: Record<string, string> = {
+  cursor_flow_not_found: "expired",
+  cursor_login_unavailable: "unavailable",
+  cursor_login_busy: "busy",
+  cursor_login_failed: "failed",
+};
+
+function cursorErrorKey(code: string | null, browser = false) {
+  if (code === "cursor_user_identity_required") return "providerAccounts.onboardDialog.cursor.identityRequired";
+  if (code === "cursor_identity_conflict") return "providerAccounts.onboardDialog.cursor.identityConflict";
+  return browser
+    ? `providerAccounts.onboardDialog.cursor.browser.${(code && Object.hasOwn(browserErrors, code)) ? browserErrors[code] : "failed"}`
+    : "providerAccounts.toasts.onboardFailed";
+}
+
 export function CursorOnboardForm({ onBusyChange, onDone }: CursorOnboardFormProps) {
   const { t } = useTranslation();
-  const [apiKey, setApiKey] = useState("");
+  const [manual, setManual] = useState(false);
   const [result, setResult] = useState<CursorAccountOnboardResponse>();
-  const { cursorOnboardMutation, onboardCursor } = useCursorOnboard();
-  const { error, isPending } = cursorOnboardMutation;
-  const code = error instanceof ApiError ? error.code : null;
-  const errorKey = code === "cursor_user_identity_required"
-    ? "providerAccounts.onboardDialog.cursor.identityRequired"
-    : code === "cursor_identity_conflict"
-      ? "providerAccounts.onboardDialog.cursor.identityConflict"
-      : "providerAccounts.toasts.onboardFailed";
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isPending || !apiKey.trim()) return;
-    onBusyChange(true);
-    try {
-      setResult(await onboardCursor({ apiKey: apiKey.trim() }));
-      setApiKey("");
-    } catch {
-      // Keep the masked key for retry and display only a known error code.
-    } finally {
-      onBusyChange(false);
-    }
-  }
+  const browser = useCursorBrowserLogin(setResult);
+  const { state } = browser;
+  const prefix = "providerAccounts.onboardDialog.cursor.browser";
 
   if (result) {
     return (
@@ -80,6 +77,62 @@ export function CursorOnboardForm({ onBusyChange, onDone }: CursorOnboardFormPro
         </Button>
       </div>
     );
+  }
+
+  return (
+    <div className="space-y-4">
+      {manual ? (
+        <ManualKeyForm onBusyChange={onBusyChange} onSuccess={setResult} onBack={() => setManual(false)} />
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">{t(`${prefix}.hint`)}</p>
+          {state.status === "failed" && <p role="alert" className="text-sm text-destructive">{t(cursorErrorKey(state.code, true))}</p>}
+          {state.status === "starting" || state.status === "pending" ? (
+            <>
+              <p role="status" className="text-sm">{t(`${prefix}.${state.status}`)}</p>
+              <div className="flex flex-wrap gap-2">
+                {state.status === "pending" && (
+                  <Button asChild>
+                    <a href={state.link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{t(`${prefix}.open`)}</a>
+                  </Button>
+                )}
+                <Button type="button" variant="outline" onClick={browser.cancel}>{t(`${prefix}.cancel`)}</Button>
+              </div>
+            </>
+          ) : (
+            <Button type="button" onClick={() => void browser.start()}>{t(`${prefix}.${state.status === "failed" ? "retry" : "start"}`)}</Button>
+          )}
+          <Button type="button" variant="link" onClick={() => { browser.cancel(); setManual(true); }}>
+            {t("providerAccounts.onboardDialog.cursor.method")}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ManualKeyForm({ onBusyChange, onSuccess, onBack }: Pick<CursorOnboardFormProps, "onBusyChange"> & {
+  onSuccess: (result: CursorAccountOnboardResponse) => void;
+  onBack: () => void;
+}) {
+  const { t } = useTranslation();
+  const [apiKey, setApiKey] = useState("");
+  const { cursorOnboardMutation, onboardCursor } = useCursorOnboard();
+  const { error, isPending } = cursorOnboardMutation;
+  const errorKey = cursorErrorKey(error instanceof ApiError ? error.code : null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isPending || !apiKey.trim()) return;
+    onBusyChange(true);
+    try {
+      onSuccess(await onboardCursor({ apiKey: apiKey.trim() }));
+      setApiKey("");
+    } catch {
+      // Keep the masked key for retry and display only a known error code.
+    } finally {
+      onBusyChange(false);
+    }
   }
 
   return (
@@ -106,6 +159,9 @@ export function CursorOnboardForm({ onBusyChange, onDone }: CursorOnboardFormPro
       {error && <p role="alert" className="text-sm text-destructive">{t(errorKey)}</p>}
       <Button type="submit" disabled={isPending || !apiKey.trim()}>
         {t("providerAccounts.onboardDialog.submit")}
+      </Button>
+      <Button type="button" variant="link" disabled={isPending} onClick={onBack}>
+        {t("providerAccounts.onboardDialog.cursor.browser.back")}
       </Button>
     </form>
   );

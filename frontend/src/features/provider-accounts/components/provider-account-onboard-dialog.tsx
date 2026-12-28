@@ -116,7 +116,7 @@ export function ProviderAccountOnboardDialog({
         <DialogHeader>
           <DialogTitle>{t("providerAccounts.onboardDialog.title")}</DialogTitle>
           <DialogDescription>{t(isCursor
-            ? "providerAccounts.onboardDialog.cursor.method"
+            ? "providerAccounts.onboardDialog.cursor.browser.title"
             : "providerAccounts.onboardDialog.description")}</DialogDescription>
         </DialogHeader>
 
