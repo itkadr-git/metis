@@ -152,7 +152,7 @@ class GeminiResponsesProjector:
             "output": [*output],
             "parallel_tool_calls": self._turn.parallel,
             "tools": [],
-            "tool_choice": "auto",
+            "tool_choice": self._turn.functions.choice,
             "usage": None if status == "in_progress" else self._usage,
             "error": _error(failure) if failure else None,
             "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
@@ -293,6 +293,8 @@ class GeminiResponsesProjector:
                 candidate: _Event = {"finishReason": "STOP", "content": content}
                 step = self._history.stage(self._turn, {"candidates": [candidate]}, first_message_id=self._message_id)
                 output = step.output
+            elif self._turn.functions.mode == "required" and self._reason == "STOP":
+                return self._fail(_INVALID)
             elif self._text:
                 output = [gemini_message("".join(self._text), self._message_id)]
             else:

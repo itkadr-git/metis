@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -20,6 +19,7 @@ from app.core.utils.time import to_utc_naive, utcnow
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_texts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 from app.modules.model_sources.selection import allowed_source_ids_for_api_key
 
@@ -92,14 +92,18 @@ class GeminiToolTurn:
     scope: GeminiToolScope
     _issuer: object
     _parents: frozenset[str]
-    _contents: bytes
+    _body: bytes
     prefix: bytes
-    tools: frozenset[str]
+    functions: GeminiFunctions
     parallel: bool
 
     @property
+    def body(self) -> dict[str, JsonValue]:
+        return json.loads(self._body)
+
+    @property
     def contents(self) -> list[dict[str, JsonValue]]:
-        return json.loads(self._contents)
+        return json.loads(self._body)["contents"]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -126,18 +130,6 @@ class GeminiToolStep:
     @property
     def output(self) -> list[dict[str, JsonValue]]:
         return json.loads(self._binding.public)
-
-
-def _declarations(request: ResponsesRequest) -> frozenset[str]:
-    if request.tool_choice not in (None, "auto", "none"):
-        raise _invalid("tool_choice")
-    names: set[str] = set()
-    for i, tool in enumerate(request.tools):
-        name = tool.get("name") if is_json_mapping(tool) and tool.get("type") == "function" else None
-        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", name) or name in names:
-            raise _invalid(f"tools[{i}]")
-        names.add(name)
-    return frozenset() if request.tool_choice == "none" else frozenset(names)
 
 
 def gemini_message(text: str, item_id: str) -> dict[str, JsonValue]:
@@ -206,7 +198,7 @@ def _project(
         if (
             set(call) - {"name", "args", "id"}
             or not isinstance(name, str)
-            or name not in turn.tools
+            or name not in turn.functions.allowed
             or not is_json_mapping(args)
         ):
             raise GeminiProjectionError()
@@ -233,25 +225,6 @@ def _project(
     return first_call, native, _encoded(output)
 
 
-def _user_message(item: Mapping[str, JsonValue], index: int) -> dict[str, JsonValue]:
-    error = _invalid(f"input[{index}]")
-    if item.get("type", "message") != "message" or set(item) - {"type", "role", "content", "id", "status"}:
-        raise error
-    content = item.get("content")
-    if isinstance(content, str):
-        content = [{"type": "input_text", "text": content}]
-    if not isinstance(content, list) or not content:
-        raise error
-    parts: list[JsonValue] = []
-    for part in content:
-        if not is_json_mapping(part) or set(part) != {"type", "text"} or part["type"] != "input_text":
-            raise error
-        if not isinstance(part["text"], str):
-            raise error
-        parts.append({"text": part["text"]})
-    return {"role": "user", "parts": parts}
-
-
 def _matches(item: JsonValue, expected: Mapping[str, JsonValue]) -> bool:
     if not is_json_mapping(item):
         return False
@@ -261,7 +234,7 @@ def _matches(item: JsonValue, expected: Mapping[str, JsonValue]) -> bool:
         content = item.get("content")
         if not isinstance(content, list) or len(content) != 1 or not is_json_mapping(part := content[0]):
             return False
-        item = {**item, "content": [{"annotations": [], **part}]}
+        item = {"type": "message", **item, "content": [{"annotations": [], **part}]}
     return {"status": "completed", "id": expected["id"], **item} == expected
 
 
@@ -376,27 +349,32 @@ class GeminiToolHistory:
         if not isinstance(items, list) or not items:
             raise _invalid()
         validate_grok_function_history(items)
-        tools = _declarations(request)
+        fields, functions, index = gemini_request_options(request, items)
         self._purge()
-        prefix = sha256(_history_bytes([request.instructions, request.tools]))
-        encoded: list[bytes] = []
+        prefix = sha256(_history_bytes([fields.get("systemInstruction"), request.tools]))
+        contents: list[JsonValue] = []
         parents: set[str] = set()
         size = 0
-        index = 0
         while index < len(items):
             item = items[index]
             if not is_json_mapping(item):
                 raise _invalid(f"input[{index}]")
-            if item.get("role") == "user":
-                chunk = (_user_message(item, index),)
+            role = item.get("role")
+            following = items[index + 1] if index + 1 < len(items) else None
+            # Signed steps can start with one projected text message before the first call.
+            leads_call = role == "assistant" and is_json_mapping(following) and following.get("type") == "function_call"
+            if role in ("user", "assistant") and not leads_call:
+                if role == "assistant" and following is None:
+                    raise _invalid(f"input[{index}]")
+                parts: list[JsonValue] = [{"text": text} for text in message_texts(item, index)]
+                message: dict[str, JsonValue] = {"role": "model" if role == "assistant" else "user", "parts": parts}
+                chunk = (message,)
                 index += 1
             else:
-                # The leading text of a model step may precede the first public call.
-                first = index
-                while first < len(items) and is_json_mapping(part := items[first]) and part.get("type") == "message":
-                    first += 1
-                call = items[first] if first < len(items) else None
-                call_id = call.get("call_id") if is_json_mapping(call) else None
+                call = following if leads_call else item
+                if not is_json_mapping(call) or call.get("type") != "function_call":
+                    raise _invalid(f"input[{index}]")
+                call_id = call.get("call_id")
                 if not isinstance(call_id, str):
                     raise _invalid(f"input[{index}]")
                 binding = self._entries.get(call_id)
@@ -411,15 +389,19 @@ class GeminiToolHistory:
                 size += len(raw) + 1
                 if size >= _MAX_HISTORY_BYTES:
                     raise _invalid()
-                encoded.append(raw)
+                contents.append(message)
                 prefix.update(raw)
+        fields["contents"] = contents
+        body = _history_bytes(fields)
+        if len(body) > _MAX_HISTORY_BYTES:
+            raise _invalid()
         return GeminiToolTurn(
             scope=scope,
             _issuer=self._issuer,
             _parents=frozenset(parents),
-            _contents=b"[" + b",".join(encoded) + b"]",
+            _body=body,
             prefix=prefix.digest(),
-            tools=tools,
+            functions=functions,
             parallel=request.parallel_tool_calls is not False,
         )
 

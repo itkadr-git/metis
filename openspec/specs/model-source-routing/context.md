@@ -161,6 +161,12 @@ For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cac
 
 The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
 
+## Gemini request translation
+
+The internal [request adapter](spec.md#requirement-gemini-requests-preserve-normalized-text-and-signed-history) consumes normalized Responses input. It joins effective instructions and leading developer text, preserves user/model text parts and validates full tool history. Model selection, account, project and delivery mode belong to transport. The body is a detached JSON snapshot, bounded together with instructions and declarations.
+
+The [Google API schema](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta) defines `functionDeclarations`, `parametersJsonSchema` and the `AUTO`, `NONE` and `ANY` calling modes. A forced function must be declared. The next turn can change selection independently of the signed transcript. Text generation controls include an output limit, sampling values and up to five stop strings. Provider support for sampling controls varies by model. The adapter rejects strict declarations it cannot enforce.
+
 ## Gemini response projection
 
 The internal [response projector](spec.md#requirement-gemini-response-projection-has-one-authoritative-outcome) accepts one decoded `generateContent` response or the decoded chunks from `streamGenerateContent`. A finish reason closes the candidate, but a usage trailer or provider error can still follow. The caller signals clean EOF separately. Visible text can arrive before that signal. A failed terminal supersedes any visible prefix. Only validated tool steps are eligible for publication after settlement. The projected response keeps the public model name; provider error messages and opaque parts stay off the client wire.
@@ -169,7 +175,7 @@ The internal [response projector](spec.md#requirement-gemini-response-projection
 
 The internal [signed function adapter](spec.md#requirement-gemini-function-steps-preserve-native-parts-and-result-ownership) follows Google's [thought signatures](https://aistudio.google.com/docs/thought-signatures.md?generate-content=true). The first call of each step carries its own signature. Group parallel responses by the issued call IDs and restore native part order, even when two calls use the same name. Provider IDs are optional. A client submits the issued output items in order with one string result per call. The original signed parts stay on the worker.
 
-The caller supplies a current authenticated scope and an explicit conversation. It validates the full transcript before transport and publishes a staged step only after success, with the current grant and access. Worker loss or expiry requires starting a fresh conversation. The signed subset accepts user text and completed tool steps; unsupported parts fail locally. See [release scope](../subscription-release-scope/spec.md) for available connectors.
+The caller supplies a current authenticated scope and an explicit conversation. It validates the full transcript before transport and publishes a staged step only after success, with the current grant and access. Worker loss or expiry requires starting a fresh conversation. The signed subset accepts text history and completed tool steps; unsupported parts fail locally. See [release scope](../subscription-release-scope/spec.md) for available connectors.
 
 ## Grok function parameter regex compatibility
 
