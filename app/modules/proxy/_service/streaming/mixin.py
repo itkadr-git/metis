@@ -403,6 +403,7 @@ from app.modules.proxy.http_bridge_forwarding import (
 from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
+from app.modules.proxy.images_service import ImageLogUsage
 from app.modules.proxy.load_balancer import AccountConcurrencyCaps, AccountLease
 from app.modules.proxy.request_policy import client_reasoning_effort_for_log
 from app.modules.proxy.tool_call_dedupe import mark_duplicate_tool_call_downstream_event
@@ -491,6 +492,8 @@ class _StreamingMixin(_StreamingRetryMixin):
         access_token = proxy._encryptor.decrypt(account.access_token_encrypted)
         account_id = _header_account_id(account.chatgpt_account_id)
         model = settlement.model = payload.model
+        image_model = payload._codex_lb_image_log_model
+        image_log = ImageLogUsage(image_model) if image_model is not None else None
         requested_service_tier = payload.service_tier
         service_tier = requested_service_tier
         actual_service_tier: str | None = None
@@ -602,7 +605,7 @@ class _StreamingMixin(_StreamingRetryMixin):
                 if isinstance(exc, StopAsyncIteration):
                     error_code = "stream_incomplete"
                     error_message = "Upstream websocket closed before response.completed"
-                    if payload._codex_lb_image_log_model is not None:
+                    if image_log is not None:
                         failure_metadata = _RequestLogFailureMetadata(
                             failure_phase="upstream", failure_detail="upstream_eof_before_terminal_event"
                         )
@@ -789,7 +792,9 @@ class _StreamingMixin(_StreamingRetryMixin):
                 else:
                     if first_payload is not None and not preserve_raw_sse_line:
                         first = format_sse_event(first_payload)
-                    terminal_event_seen = terminal_event_seen or _stamp_terminal(settlement, event_type, clock)
+                    terminal_event_seen = terminal_event_seen or _stamp_terminal(
+                        settlement, event_type, clock, first_payload, image_log
+                    )
                     if latencies.first_token_ms is None:
                         latencies.first_token_ms = _ttft_event_latency_ms(
                             event_type, first_payload, ttft_reasoning_deltas, attempt_started_at, now=clock.monotonic()
@@ -885,16 +890,12 @@ class _StreamingMixin(_StreamingRetryMixin):
                                 else request_id
                             )
                             rewritten_code, rewritten_message, upstream_error_code = rewritten_error
-                            (
-                                line,
-                                event,
-                                event_payload,
-                                event_type,
-                            ) = _facade()._build_rewritten_stream_response_failed_event(
+                            failure_frame = _facade()._build_rewritten_stream_response_failed_event(
                                 response_id=response_id,
                                 error_code=rewritten_code,
                                 error_message=rewritten_message,
                             )
+                            line, event, event_payload, event_type = failure_frame
                             error_code = rewritten_code
                             error_message = rewritten_message
                             settlement.error = _upstream_error_from_openai(error)
@@ -940,16 +941,12 @@ class _StreamingMixin(_StreamingRetryMixin):
                     if event_type == "response.incomplete":
                         status = "error"
                 if event_type == "response.completed" and suppressed_duplicate_tool_call:
-                    (
-                        line,
-                        event,
-                        event_payload,
-                        event_type,
-                    ) = _facade()._build_rewritten_stream_response_failed_event(
+                    failure_frame = _facade()._build_rewritten_stream_response_failed_event(
                         response_id=response_id,
                         error_code=_facade()._SUPPRESSED_DUPLICATE_TOOL_CALL_ERROR_CODE,
                         error_message=_facade()._SUPPRESSED_DUPLICATE_TOOL_CALL_MESSAGE,
                     )
+                    line, event, event_payload, event_type = failure_frame
                     status = "error"
                     error_code = _facade()._SUPPRESSED_DUPLICATE_TOOL_CALL_ERROR_CODE
                     error_message = _facade()._SUPPRESSED_DUPLICATE_TOOL_CALL_MESSAGE
@@ -972,7 +969,9 @@ class _StreamingMixin(_StreamingRetryMixin):
                 settlement.downstream_visible = True
                 if event_type in _facade()._TEXT_DELTA_EVENT_TYPES:
                     settlement.downstream_text_visible = True
-                terminal_event_seen = terminal_event_seen or _stamp_terminal(settlement, event_type, clock)
+                terminal_event_seen = terminal_event_seen or _stamp_terminal(
+                    settlement, event_type, clock, event_payload, image_log
+                )
                 yield line
             if not terminal_event_seen:
                 status, error_code, error_message, failure_metadata = _mark_upstream_stream_incomplete(settlement)
@@ -1066,7 +1065,7 @@ class _StreamingMixin(_StreamingRetryMixin):
                 request_id=request_id,
                 response_id=response_id,
                 model=model,
-                image_log_model=payload._codex_lb_image_log_model,
+                image_log=image_log,
                 attempt_started_at=attempt_started_at,
                 status=status,
                 error_code=error_code,

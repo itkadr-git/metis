@@ -115,8 +115,10 @@ def test_http_phase_observation_ignores_equivalent_keepalives(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("image_request", [False, True])
 async def test_http_stream_throughput_sample_stops_at_the_terminal_frame_not_the_downstream_drain(
     monkeypatch: pytest.MonkeyPatch,
+    image_request: bool,
 ) -> None:
     request_logs = _RequestLogsRecorder()
     service, clock, scheduler = _virtual_service(request_logs)
@@ -133,6 +135,7 @@ async def test_http_stream_throughput_sample_stops_at_the_terminal_frame_not_the
                 "response": {
                     "id": "resp_http_terminal",
                     "usage": {"input_tokens": 3_000, "output_tokens": 400},
+                    "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
                 },
             }
         )
@@ -144,6 +147,9 @@ async def test_http_stream_throughput_sample_stops_at_the_terminal_frame_not_the
         {"model": "gpt-5.6-sol", "instructions": "hi", "input": [], "stream": True, "reasoning": {"effort": "low"}}
     )
 
+    if image_request:
+        payload._codex_lb_image_log_model = "gpt-image-2"
+    settlement = proxy_service._StreamSettlement()
     chunks: list[str] = []
     async for chunk in service._stream_once(
         account,
@@ -154,7 +160,7 @@ async def test_http_stream_throughput_sample_stops_at_the_terminal_frame_not_the
         request_started_at=clock.monotonic(),
         api_key=None,
         api_key_reservation=None,
-        settlement=proxy_service._StreamSettlement(),
+        settlement=settlement,
         suppress_text_done_events=False,
         upstream_stream_transport=None,
         request_transport="http",
@@ -168,6 +174,10 @@ async def test_http_stream_throughput_sample_stops_at_the_terminal_frame_not_the
 
     assert len(chunks) == 3
     (row,) = request_logs.calls
+    assert (settlement.input_tokens, settlement.output_tokens) == (3_000, 400)
+    assert (row["model"], row["input_tokens"], row["output_tokens"]) == (
+        ("gpt-image-2", 9, 26) if image_request else ("gpt-5.6-sol", 3_000, 400)
+    )
     # The persisted row is the wall latency to the generator's close ...
     assert row["latency_ms"] == 22_000
     assert row["latency_first_token_ms"] == 2_000

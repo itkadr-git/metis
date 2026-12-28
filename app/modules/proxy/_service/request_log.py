@@ -13,6 +13,7 @@ from app.modules.proxy._load_balancer.throughput_cohort import record_tps_sample
 from app.modules.proxy._load_balancer.ttft_cohort import record_ttft_sample
 from app.modules.proxy.affinity import _extract_model_class
 from app.modules.proxy.affinity_observation import AffinityObservation
+from app.modules.proxy.images_service import ImageLogUsage
 from app.modules.proxy.repo_bundle import ProxyRepoFactory
 
 logger = logging.getLogger("app.modules.proxy.service")
@@ -155,7 +156,7 @@ class _RequestLogMixin:
         model: str | None,
         latency_ms: int,
         status: str,
-        image_log_model: str | None = None,
+        image_log: ImageLogUsage | None = None,
         latency_first_token_ms: int | None = None,
         latency_queue_ms: int | None = None,
         latency_response_created_ms: int | None = None,
@@ -222,7 +223,7 @@ class _RequestLogMixin:
                 api_key_id=api_key.id if api_key else None,
                 request_id=request_id,
                 archive_request_id=archive_request_id,
-                model=image_log_model or model,
+                model=image_log.model if image_log is not None else model,
                 latency_ms=latency_ms,
                 status=status,
                 latency_first_token_ms=latency_first_token_ms,
@@ -236,11 +237,11 @@ class _RequestLogMixin:
                 session_previous_gap_ms=session_previous_gap_ms,
                 error_code=error_code,
                 error_message=error_message,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_input_tokens=cached_input_tokens,
-                reasoning_tokens=reasoning_tokens,
-                cache_write_input_tokens=cache_write_input_tokens,
+                input_tokens=image_log.input_tokens if image_log is not None else input_tokens,
+                output_tokens=image_log.output_tokens if image_log is not None else output_tokens,
+                cached_input_tokens=image_log.cached_input_tokens if image_log is not None else cached_input_tokens,
+                reasoning_tokens=None if image_log is not None else reasoning_tokens,
+                cache_write_input_tokens=None if image_log is not None else cache_write_input_tokens,
                 reasoning_effort=reasoning_effort,
                 transport=transport,
                 upstream_transport=upstream_transport,

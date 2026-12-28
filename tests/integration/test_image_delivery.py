@@ -8,9 +8,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.core import conversation_archive
 from app.core.config.settings import get_settings
+from app.db.models import RequestLog
 from app.db.session import SessionLocal
 from app.dependencies import get_proxy_service_for_app
 from app.modules.api_keys.repository import ApiKeysRepository
@@ -23,12 +25,19 @@ from tests.integration.test_proxy_images import _enable_api_key_auth, _import_ac
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _ROOTS = ("/v1", "/backend-api/codex", "/backend-api/codex/v1")
 _LINK = "https://example.invalid/temporary/owner-image"
-_USAGE = {"input_tokens": 9, "output_tokens": 26}
+_USAGE = {"input_tokens": 9, "output_tokens": 26, "input_tokens_details": {"cached_tokens": 3}}
+_HOST_USAGE = {
+    "input_tokens": 40,
+    "output_tokens": 5,
+    "input_tokens_details": {"cached_tokens": 17, "cache_write_tokens": 2},
+    "output_tokens_details": {"reasoning_tokens": 1},
+}
 
 
 @dataclass
 class _Provider:
     calls: list[str] = field(default_factory=list)
+    image_usage: dict[str, object] | None = field(default_factory=lambda: dict(_USAGE))
 
     async def serve(self, request: web.Request) -> web.Response:
         self.calls.append(request.path)
@@ -38,9 +47,15 @@ class _Provider:
         links = {"url": _LINK, "download_url": _LINK, "image_url": _LINK}
         if request.path.endswith("/responses"):
             item = {"id": identity, "type": "image_generation_call", "result": image, "status": "completed", **links}
-            output = {"id": f"resp_delivery_{num}", "output": [item], "tool_usage": {"image_gen": _USAGE}}
-            events = _sse({"type": "response.created", "response": {"id": output["id"], "status": "in_progress"}})
-            events += _sse({"type": "response.completed", "response": {**output, "status": "completed"}})
+            output = {"id": f"resp_delivery_{num}", "output": [item], "status": "completed"}
+            if self.image_usage is not None:
+                output["tool_usage"] = {"image_gen": self.image_usage}
+            events = ""
+            if num == 1:
+                output["usage"] = _HOST_USAGE
+            else:
+                events = _sse({"type": "response.created", "response": {"id": output["id"], "status": "in_progress"}})
+            events += _sse({"type": "response.completed", "response": output})
             return web.Response(text=events, content_type="text/event-stream")
         item = {"id": identity, "b64_json": image, "revised_prompt": "square", **links}
         raw = {"created": 1, "output_format": "png", "data": [item], "usage": _USAGE, **links}
@@ -112,7 +127,11 @@ async def test_image_delivery_is_private_per_key(gateway, app_instance, delivery
                 assert item["revised_prompt"] == "square"
                 assert response.headers["x-codex-imagegen-request-id"] == f"req_{n}"
         assert item["b64_json"] == raster_frame(70 + n)
-        assert (usage["input_tokens"], usage["output_tokens"]) == (9, 26)
+        assert (usage["input_tokens"], usage["output_tokens"], usage["input_tokens_details"]["cached_tokens"]) == (
+            9,
+            26,
+            3,
+        )
         assert _LINK not in response.text and "location" not in response.headers
         directives = {part.strip() for part in response.headers.get("cache-control", "").lower().split(",")}
         assert {"private", "no-store"} <= directives
@@ -124,6 +143,37 @@ async def test_image_delivery_is_private_per_key(gateway, app_instance, delivery
         async with SessionLocal() as db:
             (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
             assert limit.current_value == 35
+            row = (await db.scalars(select(RequestLog).where(RequestLog.api_key_id == key_id))).one()
+            assert row.model == "gpt-image-2"
+            assert (row.input_tokens, row.output_tokens, row.cached_input_tokens) == (9, 26, 3)
+            assert (row.reasoning_tokens, row.cache_write_input_tokens) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("image_usage", "expected", "status"),
+    [
+        (None, (None, None, None), "released"),
+        ({"input_tokens": 0, "input_tokens_details": {"cached_tokens": 0}}, (0, None, 0), "finalized"),
+    ],
+)
+async def test_first_frame_image_log_keeps_unknown_and_zero_counts(
+    gateway, app_instance, delivery, image_usage, expected, status
+):
+    provider, ((key_id, headers), _) = delivery
+    provider.image_usage = image_usage
+    path = "/v1/images/generations"
+    response = await gateway.post(path, headers=headers, **_request(path, False))
+    assert response.status_code == 200
+    assert response.json()["data"][0]["b64_json"] == raster_frame(71)
+    assert provider.calls == ["/backend-api/codex/responses"]
+    assert await get_proxy_service_for_app(app_instance).drain_persistence_tasks(timeout_seconds=5)
+    assert [row.status for row in await _reservations(key_id)] == [status]
+    async with SessionLocal() as db:
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
+        assert limit.current_value == 0
+        row = (await db.scalars(select(RequestLog).where(RequestLog.api_key_id == key_id))).one()
+        assert (row.input_tokens, row.output_tokens, row.cached_input_tokens) == expected
+        assert (row.reasoning_tokens, row.cache_write_input_tokens) == (None, None)
 
 
 async def test_result_id_and_external_link_grant_no_read_or_edit(gateway, app_instance, delivery):

@@ -144,9 +144,11 @@ The decoder checks PNG, JPEG and WebP files in a bounded worker, retaining origi
 
 An Images stream may already hold a provider connection and a quota reservation before the first response header is sent. The transport owner closes the body, translator, replay iterator and upstream, including when the client leaves during a write. The JSON collector uses the same protected settlement when interrupted. Usage can arrive in the first upstream event; capture it before any downstream send. Only `tool_usage.image_gen` governs the image charge. A disconnect releases unconsumed reservations and leaves the account available. Waiting for ASGI exit alone races a client that drains tracked work immediately after `[DONE]`. The Responses adapter releases the slot and registers settlement before writing this marker. The database commit can finish asynchronously. See `tests/integration/test_image_stream_disconnect.py` and `tests/integration/test_image_collect_cancel.py`.
 
-## Unconfirmed outcomes
+## Image usage in the request log
 
-The Images adapter sets the public model on the internal request as private metadata. The first log insert uses that model for reporting; routing, cache identity and latency measurements still use the host. A response ID alone is not unique across attempts or keys. An unrelated request with the same ID must retain its model and cost.
+The Images adapter sets the public model on the internal request as private metadata. For each translated attempt the stream captures input, output and cached input from terminal `response.tool_usage.image_gen` before yielding the frame. The first log insert uses that public model and its counters. Explicit zeroes are reported; absent counters stay unknown. The host's `response.usage` still drives routing measurements, including throughput, and ordinary Responses logs. Native Images use their direct usage. A response ID alone is not unique across attempts or keys, so there is no later correction by ID.
+
+## Unconfirmed outcomes
 
 The request log API sets `imageOutcomeUnknown: true` for a supported built-in image model with a downstream cancellation before confirmation or upstream EOF before a terminal event. Native POST cancellation is identified while waiting for the response, not while validating a received response. The UI displays the original category and error with a reminder to check the file and usage. Log persistence is separate from billing: an insert failure leaves an operational warning, not a retried generation.
 

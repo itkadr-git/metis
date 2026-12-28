@@ -437,6 +437,7 @@ from app.modules.proxy.http_bridge_forwarding import (
 from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
+from app.modules.proxy.images_service import ImageLogUsage
 from app.modules.proxy.load_balancer import AccountSelection
 from app.modules.usage.updater import UsageUpdater
 
@@ -913,8 +914,14 @@ def _mark_stream_settlement_interrupted(
     )
 
 
-def _stamp_terminal(settlement: _StreamSettlement, event_type: str | None, clock: Clock) -> bool:
-    """Return whether ``event_type`` is an upstream terminal frame, stamping its parse instant on the settlement.
+def _stamp_terminal(
+    settlement: _StreamSettlement,
+    event_type: str | None,
+    clock: Clock,
+    event_payload: Mapping[str, JsonValue] | None,
+    image_log: ImageLogUsage | None,
+) -> bool:
+    """Stamp terminal time and capture the public image counters before downstream delivery.
 
     Called at the HTTP stream's terminal-detection sites before the frame is
     yielded downstream, so the throughput cohort sample's span ends when the
@@ -924,6 +931,8 @@ def _stamp_terminal(settlement: _StreamSettlement, event_type: str | None, clock
     if event_type not in {"response.completed", "response.failed", "response.incomplete", "error"}:
         return False
     settlement.upstream_terminal_at = clock.monotonic()
+    if image_log is not None:
+        image_log.capture_terminal(event_payload)
     return True
 
 
@@ -1574,7 +1583,7 @@ async def _finalize_stream_request_log(
     request_id: str,
     response_id: str,
     model: str | None,
-    image_log_model: str | None,
+    image_log: ImageLogUsage | None,
     attempt_started_at: float,
     status: str,
     error_code: str | None,
@@ -1632,7 +1641,7 @@ async def _finalize_stream_request_log(
         request_id=response_id,
         archive_request_id=request_id,
         model=model,
-        image_log_model=image_log_model,
+        image_log=image_log,
         latency_ms=int((clock.monotonic() - attempt_started_at) * 1000),
         status=status,
         error_code=error_code,

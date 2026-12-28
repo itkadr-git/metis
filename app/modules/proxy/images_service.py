@@ -16,6 +16,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Collection, Mapping
+from dataclasses import dataclass
 from typing import Final, cast
 
 from app.core.errors import OpenAIErrorEnvelope, openai_error
@@ -360,6 +361,33 @@ def _stash_image_usage_tokens(captured: dict[str, object], usage: V1ImageUsage) 
         captured["image_cached_input_tokens"] = cached
 
 
+def _terminal_image_usage(payload: Mapping[str, JsonValue] | None) -> V1ImageUsage | None:
+    if payload is None or payload.get("type") not in (
+        _UPSTREAM_RESPONSE_COMPLETED_EVENT,
+        _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
+        _UPSTREAM_RESPONSE_FAILED_EVENT,
+        _UPSTREAM_ERROR_EVENT,
+    ):
+        return None
+    response = payload.get("response")
+    return _extract_image_usage(response) if is_json_mapping(response) else None
+
+
+@dataclass(slots=True)
+class ImageLogUsage:
+    model: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_input_tokens: int | None = None
+
+    def capture_terminal(self, payload: Mapping[str, JsonValue] | None) -> None:
+        usage = _terminal_image_usage(payload)
+        if usage is not None:
+            self.input_tokens = usage.input_tokens
+            self.output_tokens = usage.output_tokens
+            self.cached_input_tokens = usage.cached_tokens
+
+
 def capture_image_metadata(captured: dict[str, object], payload: Mapping[str, JsonValue]) -> V1ImageUsage | None:
     response = payload.get("response")
     if not is_json_mapping(response):
@@ -367,14 +395,7 @@ def capture_image_metadata(captured: dict[str, object], payload: Mapping[str, Js
     response_id = response.get("id")
     if isinstance(response_id, str) and response_id:
         captured.setdefault("response_id", response_id)
-    if payload.get("type") not in (
-        _UPSTREAM_RESPONSE_COMPLETED_EVENT,
-        _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
-        _UPSTREAM_RESPONSE_FAILED_EVENT,
-        _UPSTREAM_ERROR_EVENT,
-    ):
-        return None
-    usage = _extract_image_usage(response)
+    usage = _terminal_image_usage(payload)
     if usage is not None:
         _stash_image_usage_tokens(captured, usage)
     return usage
@@ -809,6 +830,7 @@ def make_not_found_error(message: str) -> OpenAIErrorEnvelope:
 
 
 __all__ = [
+    "ImageLogUsage",
     "capture_image_metadata",
     "collect_responses_stream_for_images",
     "decode_data_url",

@@ -46,8 +46,11 @@ Metis closes the provider stream and frees the account slot. If the provider
 already reported image usage, it is charged once, even when the final write
 failed. Otherwise the key reservation is released. With the Responses adapter,
 Metis frees the account slot and queues usage accounting before sending `[DONE]`.
-The request log and quota display can update shortly afterward. When the
-connection closes before confirmation, the request log can flag the image
+The request log and quota display can update shortly afterward. For generation
+and editing, compare the [logged image counts](../openspec/specs/images-api-compat/context.md#image-usage-in-the-request-log)
+with `usage` in the JSON result or final `.completed` event. A missing counter
+means the provider did not report it. When the connection closes before
+confirmation, the request log can flag the image
 [result as unknown](../openspec/specs/images-api-compat/context.md#unconfirmed-outcomes).
 Check the output and usage for that request ID before submitting another request.
 
