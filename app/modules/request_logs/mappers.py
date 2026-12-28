@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import cast as typing_cast
 
 from app.core.openai.images import is_supported_image_model
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, SUBSCRIPTION_SOURCE_KINDS
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CONTROLLED_INTERRUPTION_ERROR_CODE,
@@ -55,9 +55,11 @@ def to_request_log_entry(
     include_api_key_identity: bool = True,
 ) -> RequestLogEntry:
     log_like = typing_cast(RequestLogLike, log)
-    if log.model_source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
-        # Older Grok rows also stored a zero for missing prices.
-        amount = None if log.cost_usd == 0 and log.usage_origin is None else log.cost_usd
+    is_cursor = log.model_source_kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+    if log.model_source_kind in SUBSCRIPTION_SOURCE_KINDS:
+        # Older rows could store zero even when no price could be calculated.
+        ambiguous_zero = log.usage_origin is None or (is_cursor and log.usage_origin != "provider")
+        amount = None if log.cost_usd == 0 and ambiguous_zero else log.cost_usd
         cost_breakdown = RequestLogCostBreakdown(total_usd=amount)
     else:
         cost_breakdown = RequestLogCostBreakdown(**cost_breakdown_from_log(log_like, precision=6).__dict__)
@@ -106,9 +108,9 @@ def to_request_log_entry(
         upstream_status_code=log.upstream_status_code,
         upstream_error_code=log.upstream_error_code,
         bridge_stage=log.bridge_stage,
-        tokens=total_tokens_from_log(log_like),
+        tokens=None if is_cursor and log.output_tokens is None else total_tokens_from_log(log_like),
         input_tokens=log.input_tokens,
-        output_tokens=output_tokens_from_log(log_like),
+        output_tokens=log.output_tokens if is_cursor else output_tokens_from_log(log_like),
         output_tokens_raw=log.output_tokens,
         reasoning_tokens=log.reasoning_tokens,
         cached_input_tokens=cached_input_tokens_from_log(log_like),

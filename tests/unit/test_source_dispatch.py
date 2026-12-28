@@ -20,7 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from starlette.requests import Request
 
-from app.db.models import ModelSource
+from app.db.models import ModelSource, ModelSourceModel
 from app.modules.api_keys.service import (
     API_KEY_USAGE_RESERVATION_DEFAULT_INPUT_TOKENS,
     API_KEY_USAGE_RESERVATION_DEFAULT_OUTPUT_TOKENS,
@@ -350,6 +350,23 @@ async def test_success_with_usage_settles_at_source_usage_and_cost(recorder: _Re
     row = recorder.rows[0]
     assert row["input_tokens"] == 100 and row["output_tokens"] == 20 and row["cached_input_tokens"] == 5
     assert row["cost_usd"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_rate, settlement", [(None, 0.0), (2.0, 0.002)])
+async def test_cursor_unknown_log_amount_is_independent_of_key_settlement(
+    recorder: _Recorder, input_rate: float | None, settlement: float
+) -> None:
+    source = _source()
+    source.kind = "cursor_subscription"
+    source.models = [ModelSourceModel(model="cursor/alpha", is_enabled=True, input_per_1m=input_rate)]
+    owner = _owner(recorder, source=source, model="cursor/alpha", reservation=_reservation())
+    await owner.finish(status="success", usage=SourceUsage(input_tokens=1000, output_tokens=5))
+    (settled,) = recorder.settle_calls
+    (logged,) = recorder.rows
+    assert settled["cost_usd_override"] == pytest.approx(settlement)
+    assert logged["cost_usd"] is None and logged["usage_origin"] == "provider"
+    assert logged["input_tokens"] == 1000 and logged["output_tokens"] == 5
 
 
 @pytest.mark.asyncio

@@ -53,7 +53,7 @@ class CursorResponsesProjector:
         self._output: list[JsonValue] = []
         self._retained_bytes = 0
         self._latest_usage: CursorUsage | None = None
-        self._token_delta = 0
+        self._token_delta: int | None = None
         self._terminal: dict[str, JsonValue] | None = None
 
     @property
@@ -81,7 +81,7 @@ class CursorResponsesProjector:
             frames.extend(self._close_active())
         elif kind == "usage":
             if event.usage is not None and event.usage.token_delta is not None:
-                self._token_delta += event.usage.token_delta
+                self._token_delta = (self._token_delta or 0) + event.usage.token_delta
         elif kind == "done":
             frames.extend(self._complete())
         elif kind not in ("checkpoint", "tool_result_accepted"):
@@ -364,11 +364,14 @@ class CursorResponsesProjector:
         frames = self._close_active()
         response = self._response_envelope(status="completed", output=self._output, usage=self._response_usage())
         frames.append(self._event({"type": "response.completed", "response": response}))
-        if self._holder.usage is not None:
-            cache_reported = self._latest_usage is not None and self._latest_usage.cached_input_tokens is not None
+        if self._holder.usage is not None and self._latest_usage is not None:
             self._holder.usage = replace(
                 self._holder.usage,
-                cache_reported=cache_reported and self._holder.usage.cache_reported,
+                cache_reported=self._latest_usage.cached_input_tokens is not None and self._holder.usage.cache_reported,
+                output_reported=self._latest_usage.output_tokens is not None or self._token_delta is not None,
+                reasoning_tokens=self._holder.usage.reasoning_tokens
+                if self._latest_usage.reasoning_tokens is not None
+                else None,
             )
         self._terminal = response
         self._done = True
@@ -379,12 +382,10 @@ class CursorResponsesProjector:
         if latest is None or latest.input_tokens is None:
             return None
         input_tokens = latest.input_tokens
-        output_tokens = (
-            latest.output_tokens if latest is not None and latest.output_tokens is not None else self._token_delta
-        )
-        cached = latest.cached_input_tokens if latest is not None and latest.cached_input_tokens is not None else 0
-        cache_write = latest.cache_write_tokens if latest is not None and latest.cache_write_tokens is not None else 0
-        reasoning = latest.reasoning_tokens if latest is not None and latest.reasoning_tokens is not None else 0
+        output_tokens = latest.output_tokens if latest.output_tokens is not None else (self._token_delta or 0)
+        cached = latest.cached_input_tokens or 0
+        cache_write = latest.cache_write_tokens or 0
+        reasoning = latest.reasoning_tokens or 0
         return {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,

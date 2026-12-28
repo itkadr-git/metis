@@ -245,19 +245,20 @@ function routeProvider(request: RequestLog | null) {
   }
 }
 
-const MIN_VISIBLE_GROK_COST_USD = 0.000001;
-const grokCostFormatter = new Intl.NumberFormat("en-US", {
+const MIN_VISIBLE_SUBSCRIPTION_COST_USD = 0.000001;
+const subscriptionCostFormatter = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 6,
 });
 
-function formatGrokRequestCost(request: RequestLog): string | null {
+function formatSubscriptionRequestCost(request: RequestLog): string | null {
   const { costUsd, usageOrigin } = request;
-  if (costUsd == null || (costUsd === 0 && usageOrigin == null)) return null;
+  const ambiguousZero = usageOrigin == null || (request.modelSourceKind === "cursor_subscription" && usageOrigin !== "provider");
+  if (costUsd == null || (costUsd === 0 && ambiguousZero)) return null;
   if (costUsd === 0) return formatCurrency(costUsd);
-  if (costUsd < MIN_VISIBLE_GROK_COST_USD) return `<${grokCostFormatter.format(MIN_VISIBLE_GROK_COST_USD)}`;
-  return grokCostFormatter.format(costUsd);
+  if (costUsd < MIN_VISIBLE_SUBSCRIPTION_COST_USD) return `<${subscriptionCostFormatter.format(MIN_VISIBLE_SUBSCRIPTION_COST_USD)}`;
+  return subscriptionCostFormatter.format(costUsd);
 }
 
 function formatRequestCostSummary(request: RequestLog | null, t: ReturnType<typeof useTranslation>["t"]): string | null {
@@ -363,9 +364,8 @@ export function RecentRequestsTable({
   const selectedProviderRef = canSeeProviderRoute && selectedProvider ? selectedRequest?.providerAccountRef : null;
   const selectedRouteReason = canSeeProviderRoute && selectedProvider ? selectedRequest?.routeReason : null;
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
-  const selectedGrokRequest = selectedRequest?.modelSourceKind === "grok_subscription" ? selectedRequest : null;
-  const selectedGrokCost = selectedGrokRequest ? formatGrokRequestCost(selectedGrokRequest) : null;
-  const selectedRequestCostSummary = selectedGrokRequest ? null : formatRequestCostSummary(selectedRequest, t);
+  const selectedSubscriptionCost = selectedProvider && selectedRequest ? formatSubscriptionRequestCost(selectedRequest) : null;
+  const selectedRequestCostSummary = selectedProvider ? null : formatRequestCostSummary(selectedRequest, t);
   const visibleColumns = configuredVisibleColumns ?? ALL_REQUEST_LOG_COLUMNS;
   const visibleColumnSet = useMemo(() => new Set(visibleColumns), [visibleColumns]);
   const hasConfiguredLayout =
@@ -584,10 +584,10 @@ export function RecentRequestsTable({
                   </TableCell> : null}
                   {isColumnVisible("cost") ? <TableCell
                     className="wrap-anywhere text-right align-top font-mono text-xs whitespace-normal tabular-nums"
-                    data-testid={request.modelSourceKind === "grok_subscription" ? "request-grok-cost" : undefined}
+                    data-testid={provider ? `request-${provider.toLowerCase()}-cost` : undefined}
                   >
-                    {request.modelSourceKind === "grok_subscription"
-                      ? formatGrokRequestCost(request) ?? "—"
+                    {provider
+                      ? formatSubscriptionRequestCost(request) ?? "—"
                       : formatCurrency(request.costUsd)}
                   </TableCell> : null}
                   {isColumnVisible("details") ? <TableCell className="pr-4 align-top whitespace-normal">
@@ -839,12 +839,12 @@ export function RecentRequestsTable({
               />
             ) : null}
 
-            {selectedGrokRequest ? (
-              <div className="space-y-2" data-testid="request-grok-cost-details">
+            {selectedProvider ? (
+              <div className="space-y-2" data-testid={`request-${selectedProvider.toLowerCase()}-cost-details`}>
                 <h3 className="text-sm font-medium">{t("dashboard.requestDetails.grokCost.title")}</h3>
-                <p className="font-mono text-sm">{selectedGrokCost ?? "—"}</p>
+                <p className="font-mono text-sm">{selectedSubscriptionCost ?? "—"}</p>
                 <p className="text-xs text-muted-foreground">
-                  {t(selectedGrokCost === null
+                  {t(selectedSubscriptionCost === null
                     ? "dashboard.requestDetails.grokCost.unavailable"
                     : "dashboard.requestDetails.grokCost.disclaimer")}
                 </p>

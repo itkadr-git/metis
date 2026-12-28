@@ -16,11 +16,9 @@ logger = logging.getLogger(__name__)
 
 MODEL_SOURCE_KIND_SUBSCRIPTION = "subscription"
 MODEL_SOURCE_KIND_OPENAI_COMPATIBLE = "openai_compatible"
-# A persisted-but-unrouted Grok subscription source kind: operator configuration
-# only. Request selection and the repository stay gated on
-# ``openai_compatible`` until a later change activates Grok routing.
 MODEL_SOURCE_KIND_GROK_SUBSCRIPTION = "grok_subscription"
 MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION = "cursor_subscription"
+SUBSCRIPTION_SOURCE_KINDS = (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION)
 
 
 @dataclass(frozen=True)

@@ -95,7 +95,7 @@ const LAYOUT_REQUEST = {
 
 const GROK_REF = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
-function renderGrokRequest(diagnostics: Record<string, unknown> = {}) {
+function renderSubscriptionRequest(diagnostics: Record<string, unknown> = {}) {
   const { requests } = RequestLogsResponseSchema.parse({
     requests: [{
       ...LAYOUT_REQUEST,
@@ -173,7 +173,7 @@ describe("RecentRequestsTable", () => {
   });
 
   it("labels Cursor account references consistently and hides them after losing access", () => {
-    renderGrokRequest({ model: "cursor/code", modelSourceKind: "cursor_subscription", routeReason: "rotation" });
+    renderSubscriptionRequest({ model: "cursor/code", modelSourceKind: "cursor_subscription", routeReason: "rotation" });
     expect(screen.getByText("a1b2c3d4…")).toHaveAttribute("title", "Cursor account ID");
     const dialog = within(openRequestDetails());
     expect(dialog.getByText("Cursor account ID")).toBeVisible();
@@ -190,7 +190,7 @@ describe("RecentRequestsTable", () => {
     vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
-      renderGrokRequest();
+      renderSubscriptionRequest();
       expect(screen.getByText("a1b2c3d4…")).toBeInTheDocument();
       expect(screen.queryByText(GROK_REF)).not.toBeInTheDocument();
       const dialog = within(openRequestDetails());
@@ -211,7 +211,7 @@ describe("RecentRequestsTable", () => {
   });
 
   it.each(["conversations:read", "accounts:write"])("hides cached Grok routing after losing %s", (permission) => {
-    renderGrokRequest();
+    renderSubscriptionRequest();
     const dialog = within(openRequestDetails());
     expect(dialog.getByText(GROK_REF)).toBeInTheDocument();
     act(() => useAuthStore.setState({
@@ -230,29 +230,40 @@ describe("RecentRequestsTable", () => {
     ["unavailable", "No data"],
   ])("shows %s token provenance without routing permissions", (usageOrigin, label) => {
     useAuthStore.setState({ permissions: [] });
-    renderGrokRequest({ providerAccountRef: null, routeReason: null, usageOrigin });
+    renderSubscriptionRequest({ providerAccountRef: null, routeReason: null, usageOrigin });
     expect(within(openRequestDetails()).getByText(label)).toBeInTheDocument();
   });
 
-  it.each([
-    ["unknown", null, "provider", "—"],
-    ["legacy zero", 0, undefined, "—"],
-    ["legacy zero with null provenance", 0, null, "—"],
-    ["estimated token usage", null, "estimated", "—"],
-    ["explicit zero", 0, "provider", "$0.00"],
-    ["small positive amount", 0.00123456, "provider", "$0.001235"],
-    ["one millionth", 0.000001, "provider", "$0.000001"],
-    ["less than one millionth", 0.0000009, "provider", "<$0.000001"],
-  ])("shows %s as the Grok catalog cost in the row and details", (_case, costUsd, usageOrigin, amount) => {
-    renderGrokRequest({ costUsd, costBreakdown: { totalUsd: costUsd }, usageOrigin });
-    expect(screen.getByRole("cell", { name: amount })).toBeInTheDocument();
-    const dialog = within(openRequestDetails());
-    const heading = dialog.getByRole("heading", { name: "Calculated cost at source rates" });
-    const pricing = within(heading.parentElement!);
-    expect(pricing.getByText(amount)).toBeInTheDocument();
-    expect(pricing.getByText(amount === "—"
-      ? "Not enough pricing or token data"
-      : "This amount does not confirm a charge.")).toBeInTheDocument();
+  describe.each([
+    ["grok_subscription", "grok/test"],
+    ["cursor_subscription", "cursor/test"],
+  ])("%s catalog cost", (modelSourceKind, model) => {
+    it.each([
+      ["unknown", null, "provider", "—"],
+      ["legacy zero", 0, undefined, "—"],
+      ["legacy zero with null provenance", 0, null, "—"],
+      ["estimated token usage", null, "estimated", "—"],
+      ["explicit zero", 0, "provider", "$0.00"],
+      ["small positive amount", 0.00123456, "provider", "$0.001235"],
+      ["one millionth", 0.000001, "provider", "$0.000001"],
+      ["less than one millionth", 0.0000009, "provider", "<$0.000001"],
+    ])("shows %s in the row and details", (_case, costUsd, usageOrigin, amount) => {
+      renderSubscriptionRequest({ modelSourceKind, model, costUsd, costBreakdown: { totalUsd: costUsd }, usageOrigin });
+      expect(screen.getByRole("cell", { name: amount })).toBeInTheDocument();
+      const dialog = within(openRequestDetails());
+      const heading = dialog.getByRole("heading", { name: "Calculated cost at source rates" });
+      const pricing = within(heading.parentElement!);
+      expect(pricing.getByText(amount, { exact: true })).toBeInTheDocument();
+      expect(pricing.getByText(amount === "—"
+        ? "Not enough pricing or token data"
+        : "This amount does not confirm a charge.")).toBeInTheDocument();
+    });
+  });
+
+  it.each(["estimated", "unavailable"])("treats a historical Cursor zero with %s usage as unknown", (usageOrigin) => {
+    renderSubscriptionRequest({ modelSourceKind: "cursor_subscription", model: "cursor/test", costUsd: 0, usageOrigin });
+    expect(screen.getByTestId("request-cursor-cost")).toHaveTextContent("—");
+    expect(within(openRequestDetails()).getByTestId("request-cursor-cost-details")).toHaveTextContent("Not enough pricing or token data");
   });
 
   it.each([undefined, 64])("fits a sub-microdollar Grok amount with a saved width of %s", (width) => {

@@ -344,6 +344,59 @@ test("Russian request log warns before retrying an unconfirmed image", async ({ 
   }
 });
 
+test("Russian request log distinguishes unknown, zero and tiny Cursor costs", async ({ page, baseURL }) => {
+  const dashboardUrl = new URL("/dashboard?lang=ru-RU", baseURL);
+  const cases = [
+    { suffix: "unknown", costUsd: null, usageOrigin: "provider", amount: "—" },
+    { suffix: "legacy", costUsd: 0, usageOrigin: undefined, amount: "—" },
+    { suffix: "zero", costUsd: 0, usageOrigin: "provider", amount: "$0.00" },
+    { suffix: "tiny", costUsd: 0.0000009, usageOrigin: "provider", amount: "<$0.000001" },
+  ] as const;
+  const requests = cases.map(({ suffix, costUsd, usageOrigin }) => createRequestLogEntry({
+    requestId: `req_cursor_cost_smoke_${suffix}`,
+    accountId: null,
+    model: `cursor/smoke-cost-${suffix}`,
+    modelSourceKind: "cursor_subscription",
+    usageOrigin,
+    costUsd,
+    costBreakdown: { inputUsd: null, cachedInputUsd: null, outputUsd: null, totalUsd: costUsd },
+  }));
+
+  await installMobileContainmentFixtures(page);
+  await page.route(/\/api\/request-logs(?:\?.*)?$/, (route) => route.fulfill({
+    json: createRequestLogsResponse(requests, requests.length, false),
+  }));
+  await page.route("**/api/settings/telemetry", (route) => route.fulfill({
+    json: createTelemetryConsent({ state: "disabled", source: "persisted", active: false }),
+  }));
+  await page.route("**/*", (route) => new URL(route.request().url()).origin === dashboardUrl.origin
+    ? route.fallback()
+    : route.abort());
+
+  await page.goto(dashboardUrl.href, { waitUntil: "domcontentloaded" });
+  for (const { suffix, amount } of cases) {
+    const width = suffix === "tiny" || suffix === "legacy" ? 320 : 1440;
+    await resizeViewportAndSettle(page, { width, height: 800 });
+    const row = page.getByRole("row").filter({
+      has: page.getByText(`cursor/smoke-cost-${suffix}`, { exact: true }),
+    });
+    const cost = row.getByTestId("request-cursor-cost");
+    await expect(cost).toBeVisible();
+    await expect(cost).toHaveText(amount);
+    expect(await cost.evaluate((cell) => cell.scrollWidth - cell.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await row.getByRole("button", { name: "Подробности" }).click();
+    const dialog = page.getByRole("dialog", { name: "Подробности запроса" });
+    const pricing = dialog.getByRole("heading", { name: "Расчётная стоимость по тарифу источника" }).locator("..");
+    await expect(pricing.getByText(amount, { exact: true })).toBeVisible();
+    await expect(pricing.getByText(amount === "—"
+      ? "Недостаточно данных о тарифе или токенах"
+      : "Сумма не подтверждает списание.", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+});
+
 test("Russian workspace keeps filters, access indicators and content inside the viewport", async ({ page }) => {
   await installMobileContainmentFixtures(page);
   await page.route("**/api/dashboard-auth/session", (route) => route.fulfill({

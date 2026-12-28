@@ -63,7 +63,7 @@ from app.core.metrics.prometheus import (
     model_source_timeout_total,
     model_source_usage_estimated_total,
 )
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import SUBSCRIPTION_SOURCE_KINDS
 from app.core.openai.parsing import classify_event_type
 from app.core.request_locality import resolve_request_client_host
 from app.core.types import JsonValue
@@ -284,20 +284,20 @@ def error_message_from_payload(payload: Mapping[str, JsonValue]) -> str | None:
 def source_usage_cost_usd(
     source: ModelSource, model: str, usage: SourceUsage | None, *, for_log: bool = False
 ) -> float | None:
-    """Keep the explicit settlement override separate from Grok's nullable catalog valuation."""
+    """Keep the settlement override separate from a subscription's nullable catalog valuation."""
 
-    if usage is None:
+    subscription_log = for_log and source.kind in SUBSCRIPTION_SOURCE_KINDS
+    if usage is None or (subscription_log and not usage.output_reported):
         return None
-    grok_log = for_log and source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
     cost_usd = source_model_cost_usd(
         source,
         model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cached_input_tokens=usage.cached_input_tokens if not grok_log or usage.cache_reported else None,
-        require_complete_rates=grok_log,
+        cached_input_tokens=usage.cached_input_tokens if not subscription_log or usage.cache_reported else None,
+        require_complete_rates=subscription_log,
     )
-    if grok_log:
+    if subscription_log:
         return cost_usd
     return 0.0 if cost_usd is None else cost_usd
 
@@ -623,7 +623,7 @@ class SourceDispatch:
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
         cache_reported = None
         usage_origin = None
-        if self.source.kind in (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION):
+        if self.source.kind in SUBSCRIPTION_SOURCE_KINDS:
             cache_reported = usage is not None and usage.cache_reported
             if self._settled_at_estimate:
                 usage_origin = "estimated"
@@ -646,7 +646,7 @@ class SourceDispatch:
                     session_id=_owner_lookup_session_id_from_headers(headers),
                     model=self.model,
                     input_tokens=usage.input_tokens if usage is not None else None,
-                    output_tokens=usage.output_tokens if usage is not None else None,
+                    output_tokens=usage.output_tokens if usage is not None and usage.output_reported else None,
                     cached_input_tokens=usage.cached_input_tokens
                     if usage is not None and cache_reported is not False
                     else None,

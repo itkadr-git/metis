@@ -37,6 +37,10 @@ Connect Cursor from **Accounts → Add account → Automatic login → Cursor**.
 
 The key editor shows configured models. For Cursor, check the key's `GET /v1/models` response for the public `cursor/<slug>` ID. This list requires a current active account that reported the mapped model. Discovery alone does not establish a successful inference or its cost. Use that ID with HTTP `POST /v1/responses` (JSON or streaming). If the key has a model allowlist, include the exact public ID. Clearing the source selection revokes access to Cursor. See [model source routing](../openspec/specs/model-source-routing/spec.md).
 
+### Cursor request cost
+
+The request journal shows a calculation at the model source's rates, separate from the provider's bill and the key's limits. A dash means token or price data was incomplete. A known zero is shown as `$0.00`; a positive amount below one millionth of a dollar is shown as `<$0.000001`. When the cached and regular input rates differ, the calculation needs a measured cache count. Editing the rates only affects future requests. See [Cursor request history](../openspec/specs/model-source-routing/spec.md#requirement-cursor-request-history-preserves-source-price-availability).
+
 ## Credit limits
 
 A `credits` rule is a local per-key budget based on the [published Codex text-token rates](https://learn.chatgpt.com/docs/pricing#token-rates). It does not debit purchased credits or reproduce the exact remaining allowance of a ChatGPT subscription. The dated supported-model rate card lives in `app/core/usage/credit_pricing.py`; unknown models are not assigned a guessed USD conversion rate.

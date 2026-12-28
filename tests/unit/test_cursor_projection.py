@@ -144,6 +144,26 @@ def test_token_delta_without_input_count_does_not_invent_zero_input() -> None:
     assert holder.usage is None
 
 
+@pytest.mark.parametrize(
+    ("output", "deltas", "expected", "reported"),
+    [(None, [], 0, False), (None, [0], 0, True), (None, [3, 5], 8, True), (0, [3], 0, True), (2, [3], 2, True)],
+)
+def test_projection_distinguishes_output_fallback_from_provider_counts(
+    output: int | None, deltas: list[int], expected: int, reported: bool
+) -> None:
+    events, _, holder = _project(
+        [
+            *(CursorRunnerEvent("usage", usage=CursorUsage(token_delta=delta)) for delta in deltas),
+            CursorRunnerEvent("turn_ended", usage=CursorUsage(input_tokens=12, output_tokens=output)),
+            CursorRunnerEvent("done"),
+        ]
+    )
+    assert events[-1]["response"]["usage"]["output_tokens"] == expected
+    assert holder.usage is not None and holder.usage.output_tokens == expected
+    assert holder.usage.output_reported is reported
+    assert holder.usage.reasoning_tokens is None
+
+
 def test_checkpoint_does_not_emit_custom_protocol_data() -> None:
     events, _, _ = _project([CursorRunnerEvent("checkpoint", checkpoint=b"private", blobs={"key": b"value"})])
     assert len(events) == 1

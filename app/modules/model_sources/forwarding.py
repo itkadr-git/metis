@@ -96,6 +96,7 @@ class SourceUsage:
     cached_input_tokens: int = 0
     reasoning_tokens: int | None = None
     cache_reported: bool = False
+    output_reported: bool = True
 
 
 @dataclass(frozen=True, slots=True)

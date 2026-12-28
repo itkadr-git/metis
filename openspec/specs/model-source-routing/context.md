@@ -167,9 +167,11 @@ The [account inventory](../grok-auth/context.md) and request details share a loc
 
 `usageOrigin` identifies the source of the token counts or a successful estimate used to settle a client limit. A failed response can carry observed provider usage even when its reservation is released. Estimates have null measurement fields. This field does not identify a billing plan or an upstream charge.
 
-## Grok request cost
+## Grok and Cursor request cost
 
 The request list and detail view use the stored source-catalog valuation. A dash means the provider usage or applicable rates were insufficient. The cache rate defaults to the input rate. If the two rates differ, the cached count is needed whenever the input is nonzero. Positive amounts below one millionth of a dollar are shown as `<$0.000001`. A zero amount reflects a calculation at the configured rates. Older Grok rows that stored zero before usage provenance was recorded are ambiguous and displayed as unknown.
+
+For [Cursor requests](spec.md#requirement-cursor-request-history-preserves-source-price-availability), the terminal output count takes precedence over accumulated output deltas. Without either, the compatible response still carries its zero fallback, while the journal leaves the measurement and amount unknown. For example, 1,000 input tokens (800 cached) and 5 output tokens at $2, $0.50 and $4 per million regular input, cache reads and output respectively cost $0.00082. Missing cache data makes this example unpriceable. Earlier Cursor zeros with estimated or unavailable usage appear as unknown. Earlier zeros with measured usage cannot reliably be distinguished from explicit zero tariffs, so they are retained.
 
 The reservation's cost override serves key accounting separately. It cannot prove a subscription charge. Existing aggregate totals are sums across records; the per-request availability rule applies in the request log.
 

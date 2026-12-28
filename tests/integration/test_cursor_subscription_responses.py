@@ -336,6 +336,10 @@ async def test_cursor_function_call_without_usage_settles_estimate_for_limited_k
         assert log.usage_origin == "estimated"
         assert log.input_tokens is None
         assert log.output_tokens is None
+        assert log.cost_usd is None
+    response = await async_client.get("/api/request-logs", params={"model": "cursor/code"})
+    (entry,) = response.json()["requests"]
+    assert entry["usageOrigin"] == "estimated" and entry["costUsd"] is entry["costBreakdown"]["totalUsd"] is None
 
 
 async def test_model_source_create_rolls_back_parent_and_children_on_child_failure(async_client) -> None:

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased, make_transient_to_detached
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+from app.core.openai.model_registry import SUBSCRIPTION_SOURCE_KINDS
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CLIENT_DISCONNECT_ERROR_CODE,
@@ -1230,7 +1230,7 @@ class RequestLogsRepository:
                 upstream_proxy_fail_closed_reason=upstream_proxy_fail_closed_reason,
                 requested_at=requested_at or utcnow(),
             )
-            if cost_usd is not None or model_source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION:
+            if cost_usd is not None or model_source_kind in SUBSCRIPTION_SOURCE_KINDS:
                 log.cost_usd = cost_usd
             elif model_source_id is not None:
                 log.cost_usd = 0.0
