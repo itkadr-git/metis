@@ -23,10 +23,12 @@ vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
     isSuccess: true,
     error: null,
   })),
-  useProviderAccountMutations: vi.fn(() => ({
-    onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
-    cursorOnboardMutation: { isPending: false, isError: false, reset: vi.fn() },
+  useCursorOnboard: vi.fn(() => ({
+    cursorOnboardMutation: { isPending: false, error: null, reset: vi.fn() },
     onboardCursor: vi.fn(),
+  })),
+  useProviderAccountMutations: vi.fn(() => ({
+    onboardMutation: { isPending: false, error: null, mutateAsync: vi.fn(), reset: vi.fn() },
     deleteMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
     stateMutation: { isPending: false, error: null, mutateAsync: vi.fn(), variables: undefined },
   })),

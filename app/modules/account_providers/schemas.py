@@ -198,8 +198,15 @@ class ProviderAccountOnboardResponse(DashboardModel):
 
 
 class CursorAccountOnboardRequest(DashboardModel, extra="forbid", validate_by_name=False):
-    account_key: str = Field(min_length=1, max_length=512, pattern=r"\S")
+    account_key: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"\S")
     api_key: str = Field(min_length=1, max_length=_TOKEN_FIELD_MAX_LENGTH, pattern=r"\S", repr=False)
+
+    @field_validator("account_key")
+    @classmethod
+    def _no_explicit_null(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("omit accountKey for automatic identification")
+        return value
 
 
 class CursorPlanUsageView(DashboardModel, from_attributes=True):

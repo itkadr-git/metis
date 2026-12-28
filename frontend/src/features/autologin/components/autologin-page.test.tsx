@@ -1,9 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import i18n from "@/i18n";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { ADMIN_PERMISSIONS, createProviderAccount } from "@/test/mocks/factories";
 import { AutologinPage } from "@/features/autologin/components/autologin-page";
 import { decodeSeparator } from "@/features/autologin/utils";
 import { server } from "@/test/mocks/server";
@@ -38,6 +41,82 @@ describe("AutologinPage", () => {
     localStorage.removeItem("codex-lb-autologin-account");
     localStorage.removeItem("codex-lb-autologin-separators");
   });
+
+  const admin = { authenticated: true, role: "admin", permissions: ADMIN_PERMISSIONS, canWrite: true } as const;
+  afterEach(async () => {
+    await act(async () => {
+      useAuthStore.setState(useAuthStore.getInitialState());
+      if (i18n.language !== "en") await i18n.changeLanguage("en");
+    });
+  });
+
+  it("connects Cursor by personal key outside the Russian password queue and clears it on switching", async () => {
+    await i18n.changeLanguage("ru");
+    useAuthStore.setState(admin);
+    const user = userEvent.setup();
+    const batch = vi.fn();
+    const requests: unknown[] = [];
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.post("/api/autologin/import", () => { batch(); return HttpResponse.error(); }),
+      http.post("/api/provider-accounts/cursor/onboard", async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({
+          account: createProviderAccount({ provider: "cursor", email: null, accountKey: "cursor-user-23" }),
+          created: false, previousState: "paused",
+          usage: {
+            billingCycleStartMs: null, billingCycleEndMs: null, enabled: true, spendLimitUsage: null,
+            planUsage: { totalSpend: null, includedSpend: null, bonusSpend: null, remaining: null, limit: null,
+              remainingBonus: null, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: null },
+          },
+        });
+      }),
+    );
+    renderPage(true);
+    const choose = async (name: string) => {
+      await user.click(screen.getByRole("combobox", { name: "Сервис для входа" }));
+      await user.click(await screen.findByRole("option", { name }));
+    };
+    await user.type(screen.getByLabelText("Партия учёток"), "test-batch");
+    await screen.findByText(/API-ключ YesCaptcha/);
+    await choose("Cursor");
+    expect(screen.queryByText("Сводка по очереди")).not.toBeInTheDocument();
+    expect(screen.getByText("По личному ключу")).toBeInTheDocument();
+    expect(screen.queryByText(/API-ключ YesCaptcha/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Окно браузера неактивно/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Учётки и очередь")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Партия учёток")).not.toBeInTheDocument();
+    const key = () => screen.getByLabelText("Личный API-ключ Cursor");
+    await user.type(key(), "discarded-key");
+    await choose("Grok (xAI)");
+    expect(screen.getByText("Сводка по очереди")).toBeInTheDocument();
+    expect(screen.getByLabelText("Партия учёток")).toHaveValue("");
+    await choose("Cursor");
+    expect(key()).toHaveValue("");
+    await user.type(key(), "test-key");
+    await user.click(screen.getByRole("button", { name: "Добавить аккаунт" }));
+    await screen.findByText("Аккаунт Cursor обновлён.");
+    expect(requests).toEqual([{ apiKey: "test-key" }]);
+    expect(batch).not.toHaveBeenCalled();
+    expect(document.body).not.toHaveTextContent("cursor-user-23");
+    expect(screen.queryByLabelText("Личный API-ключ Cursor")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Добавить аккаунт" }));
+    expect(key()).toHaveValue("");
+    expect(requests).toHaveLength(1);
+    await choose("ChatGPT");
+    expect(screen.getByText("Учётки и очередь")).toBeInTheDocument();
+    await screen.findByText(/API-ключ YesCaptcha/);
+  });
+
+  it.each([{ canWrite: false }, { role: "guest" as const }, { authenticated: false }, { permissions: [] }])(
+    "hides Cursor without admin write access: %o", async (access) => {
+      useAuthStore.setState({ ...admin, ...access });
+      server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })));
+      renderPage();
+      await userEvent.setup().click(screen.getByRole("combobox", { name: "Sign-in service" }));
+      expect(screen.queryByRole("option", { name: "Cursor" })).not.toBeInTheDocument();
+    },
+  );
 
   it("omits the standalone page heading when embedded in Accounts", () => {
     server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })));
@@ -249,6 +328,7 @@ describe("AutologinPage", () => {
   });
 
   it("names the active sign-in and its queue position in the overview", async () => {
+    server.use(http.get("/api/autologin/5/screen", () => HttpResponse.json({ error: { message: "No window" } }, { status: 404 })));
     server.use(http.get("/api/autologin", () => HttpResponse.json({
       accounts: [
         {

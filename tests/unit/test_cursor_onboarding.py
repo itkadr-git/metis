@@ -11,7 +11,6 @@ from app.modules.account_providers.cursor import CursorAccountOnboardingService,
 from app.modules.account_providers.errors import InvalidAccountIdentityError, ProviderStateTransitionError
 from app.modules.account_providers.onboarding import (
     IncompleteProviderAccountCredentialsError,
-    ProviderAccountOnboardingService,
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.states import ProviderAccountState
@@ -31,7 +30,7 @@ async def repository(db_setup: bool) -> AsyncIterator[ProviderAccountRepository]
 
 @pytest.fixture
 def service(repository: ProviderAccountRepository) -> CursorAccountOnboardingService:
-    return CursorAccountOnboardingService(ProviderAccountOnboardingService(repository))
+    return CursorAccountOnboardingService(repository)
 
 
 @pytest.fixture
@@ -70,6 +69,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
             named_model_selected_display_message=TEXT,
         )
     )
+    monkeypatch.setattr(cursor, "fetch_user", AsyncMock(return_value=cursor.CursorUser(42, "owner@example.org")))
     monkeypatch.setattr(cursor, "exchange_user_api_key", exchange)
     monkeypatch.setattr(cursor, "fetch_current_period_usage", proof)
     return exchange, proof
@@ -93,7 +93,7 @@ async def test_proof_and_safe_projection(
     assert not hasattr(usage, "display_threshold")
     assert all(value not in repr(result) for value in (API_KEY, TOKEN, TEXT))
     (row,) = await repository.list("cursor")
-    assert row.account_key == KEY and row.identity_subject is None
+    assert row.account_key == KEY and row.identity_subject == "cursor:user:42"
     assert row.refresh_token_encrypted is None and row.id_token_encrypted is None
     credentials = repository.decrypt_credentials(row)
     assert credentials.access_token == TOKEN and credentials.refresh_token is None

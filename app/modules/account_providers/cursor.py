@@ -2,13 +2,14 @@ from dataclasses import dataclass
 
 from app.core.clients import cursor
 from app.modules.account_providers.descriptors import ProviderKey
-from app.modules.account_providers.errors import InvalidAccountIdentityError
+from app.modules.account_providers.errors import CursorIdentityConflictError, InvalidAccountIdentityError
 from app.modules.account_providers.onboarding import (
     IncompleteProviderAccountCredentialsError,
     OnboardedProviderAccount,
     ProviderAccountImport,
     ProviderAccountOnboardingService,
 )
+from app.modules.account_providers.repository import ProviderAccountRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,25 +83,59 @@ class CursorOnboardingResult:
     usage: CursorUsageFacts
 
 
-class CursorAccountOnboardingService:
-    def __init__(self, onboarding: ProviderAccountOnboardingService) -> None:
-        self._onboarding = onboarding
+_SUBJECT_PREFIX = "cursor:user:"
+_ACCOUNT_PREFIX = "cursor-user-"
 
-    async def onboard_account(self, *, api_key: str, account_key: str) -> CursorOnboardingResult:
-        if not account_key.strip():
-            raise InvalidAccountIdentityError(ProviderKey.CURSOR.value)
+
+class CursorAccountOnboardingService:
+    def __init__(self, repository: ProviderAccountRepository) -> None:
+        self._repository = repository
+        self._onboarding = ProviderAccountOnboardingService(repository)
+
+    async def guard_manual_import(self, account_key: str, subject: str | None) -> None:
+        if account_key.startswith(_ACCOUNT_PREFIX) or (subject or "").startswith(_SUBJECT_PREFIX):
+            raise CursorIdentityConflictError()
+        rows = await self._repository.lock_cursor_accounts_for_import()
+        if any(
+            row.account_key == account_key and (row.identity_subject or "").startswith(_SUBJECT_PREFIX) for row in rows
+        ):
+            raise CursorIdentityConflictError()
+
+    async def _resolve_key(self, user_id: int, subject: str, requested: str | None) -> str:
+        rows = await self._repository.lock_cursor_accounts_for_import()
+        matches = [row.account_key for row in rows if row.identity_subject == subject]
+        if matches:
+            if len(matches) != 1 or (requested is not None and requested != matches[0]):
+                raise CursorIdentityConflictError()
+            return matches[0]
+        key = requested if requested is not None else f"{_ACCOUNT_PREFIX}{user_id}"
+        if requested is not None and requested.startswith(_ACCOUNT_PREFIX):
+            raise CursorIdentityConflictError()
+        for row in rows:
+            if row.account_key == key or (
+                requested is None and not (row.identity_subject or "").startswith(_SUBJECT_PREFIX)
+            ):
+                raise CursorIdentityConflictError()
+        return key
+
+    async def onboard_account(self, *, api_key: str, account_key: str | None = None) -> CursorOnboardingResult:
         if not api_key.strip():
             raise IncompleteProviderAccountCredentialsError(ProviderKey.CURSOR.value, "API key")
+        if account_key is not None and (not account_key.strip() or api_key in account_key):
+            raise InvalidAccountIdentityError(ProviderKey.CURSOR.value)
+        owner = await cursor.fetch_user(api_key=api_key, allow_direct_egress=True)
         exchange = await cursor.exchange_user_api_key(api_key=api_key, allow_direct_egress=True)
         snapshot = await cursor.fetch_current_period_usage(access_token=exchange.access_token, allow_direct_egress=True)
         usage = CursorUsageFacts.from_snapshot(snapshot)
+        subject = f"{_SUBJECT_PREFIX}{owner.user_id}"
+        key = await self._resolve_key(owner.user_id, subject, account_key)
         account = await self._onboarding.onboard_account(
             ProviderAccountImport(
                 provider_key=ProviderKey.CURSOR,
-                account_key=account_key,
+                account_key=key,
                 access_token=exchange.access_token,
-                refresh_token=None,
-                identity_subject=None,
+                email=owner.email,
+                identity_subject=subject,
             )
         )
         return CursorOnboardingResult(account=account, usage=usage)

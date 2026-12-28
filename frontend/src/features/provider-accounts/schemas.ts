@@ -154,7 +154,6 @@ export const ProviderAccountOnboardResponseSchema = z.object({
 });
 
 export const CursorAccountOnboardRequestSchema = z.object({
-  accountKey: ProviderAccountOnboardRequestSchema.shape.accountKey.regex(/\S/),
   apiKey: z.string().max(64 * 1024).regex(/\S/),
 });
 export type CursorAccountOnboardRequest = z.infer<typeof CursorAccountOnboardRequestSchema>;

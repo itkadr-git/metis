@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Callable
 from hashlib import sha256
@@ -29,6 +30,13 @@ TEXT = "untrusted-provider-message"
 PAYLOAD = {"accountKey": KEY, "apiKey": API_KEY}
 
 
+@pytest.fixture(autouse=True)
+def personal_key(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    owner = AsyncMock(return_value=cursor.CursorUser(42, "owner@example.org"))
+    monkeypatch.setattr(cursor, "fetch_user", owner)
+    return owner
+
+
 @pytest.fixture
 def upstream(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     exchange = AsyncMock(side_effect=[cursor.CursorExchangeResult(TOKEN), cursor.CursorExchangeResult(ROTATED)])
@@ -49,6 +57,127 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     return exchange, proof
 
 
+async def test_cursor_personal_key_only(async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock]) -> None:
+    first = await async_client.post(URL, json={"apiKey": API_KEY})
+    assert first.status_code == 200
+    identity = first.json()["account"]
+    assert identity["accountKey"] == "cursor-user-42"
+    assert identity["identitySubject"] == "cursor:user:42" and identity["email"] == "owner@example.org"
+    assert first.json()["created"] is True
+    second = await async_client.post(URL, json={"apiKey": "another-personal-key"})
+    assert second.status_code == 200 and second.json()["created"] is False
+    assert second.json()["account"]["accountKey"] == identity["accountKey"]
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert row.email == "owner@example.org" and row.identity_subject == "cursor:user:42"
+        assert TokenEncryptor().decrypt(row.access_token_encrypted) == ROTATED
+    _assert_safe(first.text + second.text)
+
+
+async def test_verified_owner_preserves_alias_and_pause(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock], personal_key: AsyncMock
+) -> None:
+    first = await async_client.post(URL, json={**PAYLOAD, "accountKey": "work"})
+    assert first.status_code == 200
+    personal_key.assert_awaited_once_with(api_key=API_KEY, allow_direct_egress=True)
+    pause = await async_client.post("/api/provider-accounts/cursor/work/state", json={"state": "paused"})
+    assert pause.status_code == 200
+    personal_key.return_value = cursor.CursorUser(42, "new@example.org")
+    again = await async_client.post(URL, json={"apiKey": "second-user-key"})
+    assert again.status_code == 200 and again.json()["created"] is False
+    assert again.json()["previousState"] == "paused"
+    listing = await async_client.get("/api/provider-accounts?provider=cursor")
+    (account,) = listing.json()["accounts"]
+    assert (account["state"], account["accountKey"], account["email"]) == ("paused", "work", "new@example.org")
+
+
+@pytest.mark.parametrize(("next_user", "alias"), [(43, "work"), (42, "other")])
+async def test_verified_owner_or_alias_mismatch_keeps_grant(
+    async_client: AsyncClient,
+    upstream: tuple[AsyncMock, AsyncMock],
+    personal_key: AsyncMock,
+    next_user: int,
+    alias: str,
+) -> None:
+    first = await async_client.post(URL, json={**PAYLOAD, "accountKey": "work"})
+    assert first.status_code == 200
+    personal_key.return_value = cursor.CursorUser(next_user, "owner@example.org")
+    refusal = await async_client.post(URL, json={**PAYLOAD, "accountKey": alias})
+    assert refusal.status_code == 409 and refusal.json()["error"]["code"] == "cursor_identity_conflict"
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert row.account_key == "work" and TokenEncryptor().decrypt(row.access_token_encrypted) == TOKEN
+    assert len(await _audits()) == 1
+    _assert_safe(refusal.text)
+
+
+async def test_same_display_email_never_merges_two_personal_owners(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock], personal_key: AsyncMock
+) -> None:
+    first = await async_client.post(URL, json={"apiKey": API_KEY})
+    personal_key.return_value = cursor.CursorUser(43, "owner@example.org")
+    second = await async_client.post(URL, json={"apiKey": "second-user-key"})
+    assert first.status_code == second.status_code == 200
+    assert first.json()["account"]["accountKey"] != second.json()["account"]["accountKey"]
+    assert second.json()["created"] is True
+
+
+async def test_generic_cursor_import_cannot_replace_or_spoof_verified_owner(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock]
+) -> None:
+    first = await async_client.post(URL, json={**PAYLOAD, "accountKey": "work"})
+    assert first.status_code == 200
+    for alias, subject in (("work", None), ("other", "cursor:user:43"), ("cursor-user-43", None)):
+        result = await async_client.post(
+            "/api/provider-accounts/onboard",
+            json={"provider": "cursor", "accessToken": ROTATED, "accountKey": alias, "identitySubject": subject},
+        )
+        assert result.status_code == 409 and result.json()["error"]["code"] == "cursor_identity_conflict"
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert row.account_key == "work" and TokenEncryptor().decrypt(row.access_token_encrypted) == TOKEN
+    assert len(await _audits()) == 1
+
+
+async def test_unverified_legacy_record_is_not_adopted_or_duplicated(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock]
+) -> None:
+    legacy = await async_client.post(
+        "/api/provider-accounts/onboard", json={"provider": "cursor", "accessToken": "old", "accountKey": "work"}
+    )
+    assert legacy.status_code == 200
+    for body in ({"apiKey": API_KEY}, {**PAYLOAD, "accountKey": "work"}):
+        refusal = await async_client.post(URL, json=body)
+        assert refusal.status_code == 409 and refusal.json()["error"]["code"] == "cursor_identity_conflict"
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert row.account_key == "work" and TokenEncryptor().decrypt(row.access_token_encrypted) == "old"
+    assert len(await _audits()) == 1
+
+
+async def test_concurrent_aliases_cannot_create_duplicate_cursor_owners(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock]
+) -> None:
+    answers = await asyncio.gather(*(async_client.post(URL, json={**PAYLOAD, "accountKey": key}) for key in ("a", "b")))
+    assert sorted(result.status_code for result in answers) == [200, 409]
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert row.account_key in ("a", "b") and row.identity_subject == "cursor:user:42"
+    assert len(await _audits()) == 1
+
+
+async def test_user_verification_failure_never_exchanges_or_writes(
+    async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock], personal_key: AsyncMock
+) -> None:
+    personal_key.side_effect = cursor.CursorClientError("cursor_user_identity_required", "Personal key required")
+    response = await async_client.post(URL, json={"apiKey": API_KEY})
+    assert response.status_code == 502 and response.json()["error"]["code"] == "cursor_user_identity_required"
+    for call in upstream:
+        call.assert_not_awaited()
+    await _assert_no_mutation()
+    _assert_safe(response.text)
+
+
 async def test_cursor_onboard(
     async_client: AsyncClient, upstream: tuple[AsyncMock, AsyncMock], caplog: pytest.LogCaptureFixture
 ):
@@ -58,7 +187,7 @@ async def test_cursor_onboard(
     assert body["created"] is True and body["previousState"] is None
     account = body["account"]
     assert (account["provider"], account["accountKey"], account["state"]) == ("cursor", KEY, "active")
-    assert account["identitySubject"] is None and account["createdAt"]
+    assert account["identitySubject"] == "cursor:user:42" and account["createdAt"]
     usage = body["usage"]
     assert (usage["billingCycleStartMs"], usage["billingCycleEndMs"], usage["enabled"]) == (100, 200, False)
     assert usage["planUsage"]["includedSpend"] == 12
@@ -75,7 +204,11 @@ async def test_cursor_onboard(
     async with SessionLocal() as session:
         (row,) = (await session.scalars(select(ProviderAccount))).all()
         assert (row.provider_key, row.account_key, row.state) == ("cursor", KEY, "active")
-        assert row.identity_subject is None and row.refresh_token_encrypted is None and row.id_token_encrypted is None
+        assert (
+            row.identity_subject == "cursor:user:42"
+            and row.refresh_token_encrypted is None
+            and row.id_token_encrypted is None
+        )
         assert TokenEncryptor().decrypt(row.access_token_encrypted) == ROTATED
         assert ROTATED.encode() not in row.access_token_encrypted
         row.state = "banned"
@@ -224,19 +357,21 @@ async def test_refresh_failure_does_not_commit_or_log_credentials(
     [
         {"accountKey": " \t", "apiKey": API_KEY},
         {"accountKey": KEY, "apiKey": "\n"},
-        {"apiKey": API_KEY},
+        {"accountKey": None, "apiKey": API_KEY},
         {**PAYLOAD, "accessToken": TOKEN},
         {"account_key": KEY, "api_key": API_KEY},
     ],
 )
 async def test_validation(
-    payload: dict[str, str],
+    payload: dict[str, str | None],
+    personal_key: AsyncMock,
     async_client: AsyncClient,
     upstream: tuple[AsyncMock, AsyncMock],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     response = await async_client.post(URL, json=payload)
     assert response.status_code == 422
+    personal_key.assert_not_awaited()
     assert response.json() == {"error": {"code": "validation_error", "message": "Invalid request payload"}}
     for call in upstream:
         call.assert_not_awaited()
@@ -251,6 +386,7 @@ async def test_validation(
 async def test_access(
     dependency: Callable[..., object],
     code: str,
+    personal_key: AsyncMock,
     app_instance: FastAPI,
     async_client: AsyncClient,
     upstream: tuple[AsyncMock, AsyncMock],
@@ -262,6 +398,7 @@ async def test_access(
     app_instance.dependency_overrides[dependency] = deny
     response = await async_client.post(URL, json=PAYLOAD)
     assert response.status_code == 403 and response.json()["error"]["code"] == code
+    personal_key.assert_not_awaited()
     for call in upstream:
         call.assert_not_awaited()
     await _assert_no_mutation()

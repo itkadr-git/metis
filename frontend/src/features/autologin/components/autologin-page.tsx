@@ -35,6 +35,9 @@ import {
   submitAutologinSms,
 } from "@/features/autologin/api";
 import type { AutologinAccount, AutologinImportResponse } from "@/features/autologin/schemas";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { CursorOnboardForm } from "@/features/provider-accounts/components/cursor-onboard-form";
+import { CURSOR_PROVIDER_KEY } from "@/features/provider-accounts/schemas";
 import { SmsSettingsPanel } from "@/features/autologin/components/sms-settings";
 import { decodeSeparator } from "@/features/autologin/utils";
 import { readPreference, savePreference } from "@/lib/appearance-storage";
@@ -111,7 +114,12 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     return Number.isInteger(stored) && stored > 0 ? stored : null;
   });
   const [text, setText] = useState("");
-  const [provider, setProvider] = useState<AutologinProvider>("openai");
+  const canConnectCursor = useAuthStore((state) => state.authenticated && state.role === "admin"
+    && state.canWrite && state.can("accounts:write"));
+  const [service, setService] = useState<AutologinProvider | typeof CURSOR_PROVIDER_KEY>("openai");
+  const [cursorBusy, setCursorBusy] = useState(false);
+  const provider = service === CURSOR_PROVIDER_KEY && !canConnectCursor ? "openai" : service;
+  const isCursor = provider === CURSOR_PROVIDER_KEY;
   const [smsLinks, setSmsLinks] = useState("");
   const [recordSeparator, setRecordSeparator] = useState(savedSeparators.record ?? "");
   const [emailPasswordSeparator, setEmailPasswordSeparator] = useState(savedSeparators.emailPassword ?? "");
@@ -125,6 +133,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const accountsQuery = useQuery({
     queryKey: ["autologin", "accounts"],
     queryFn: listAutologinAccounts,
+    enabled: !isCursor,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
   });
@@ -150,7 +159,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const screenQuery = useQuery({
     queryKey: ["autologin", "screen", selected?.n],
     queryFn: () => getAutologinScreen((selected as NonNullable<typeof selected>).n),
-    enabled: selected?.auto.window === true,
+    enabled: !isCursor && selected?.auto.window === true,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
     retry: false,
@@ -238,6 +247,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
 
   const submitImport = (event: FormEvent) => {
     event.preventDefault();
+    if (provider === CURSOR_PROVIDER_KEY) return;
     setImportResult(null);
     importMutation.mutate({
       text,
@@ -279,15 +289,54 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     ? accounts
     : accounts.filter((account) => accountCategory(account) === filter);
   const busy = actionMutation.isPending;
+  const heading = embedded ? null : (
+    <div>
+      <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
+      <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
+    </div>
+  );
+  const serviceSelector = (
+    <div className="space-y-1 text-xs">
+      <span>{t("autologin.import.provider")}</span>
+      <Select value={provider} disabled={importMutation.isPending || cursorBusy} onValueChange={(value) => {
+        if (value !== "openai" && value !== "grok" && value !== CURSOR_PROVIDER_KEY) return;
+        if (isCursor || value === CURSOR_PROVIDER_KEY) {
+          setText("");
+          setSmsLinks("");
+          setPhone("");
+          setSms("");
+          setImportResult(null);
+        }
+        setService(value);
+      }}>
+        <SelectTrigger className="w-full" aria-label={t("autologin.import.provider")}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="openai">{t("autologin.import.providerOpenai")}</SelectItem>
+          <SelectItem value="grok">{t("autologin.import.providerGrok")}</SelectItem>
+          {canConnectCursor && <SelectItem value={CURSOR_PROVIDER_KEY}>{t("providerAccounts.providers.cursor")}</SelectItem>}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  if (isCursor) {
+    return (
+      <div className="mx-auto max-w-xl space-y-6">
+        {heading}
+        <section className="space-y-4 rounded-xl border border-border/60 bg-card p-4 sm:p-5">
+          {serviceSelector}
+          <h2 className="text-sm font-semibold">{t("providerAccounts.onboardDialog.cursor.method")}</h2>
+          <CursorOnboardForm onBusyChange={setCursorBusy} />
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      {embedded ? null : (
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{t("autologin.title")}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{t("autologin.description")}</p>
-        </div>
-      )}
+      {heading}
 
       {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage> : null}
 
@@ -332,18 +381,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
           <h2 className="text-sm font-semibold">{t("autologin.import.title")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">{t("autologin.import.description")}</p>
           <form className="mt-4 space-y-4" onSubmit={submitImport}>
-            <div className="space-y-1 text-xs">
-              <span>{t("autologin.import.provider")}</span>
-              <Select value={provider} onValueChange={(value) => setProvider(value as AutologinProvider)} disabled={importMutation.isPending}>
-                <SelectTrigger className="w-full" aria-label={t("autologin.import.provider")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="openai">{t("autologin.import.providerOpenai")}</SelectItem>
-                  <SelectItem value="grok">{t("autologin.import.providerGrok")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            {serviceSelector}
             <textarea
               className="min-h-36 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               value={text}

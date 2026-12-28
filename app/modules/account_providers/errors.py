@@ -44,6 +44,11 @@ class InvalidAccountIdentityError(AccountProviderError):
         super().__init__(f"provider {provider_key!r} account snapshot requires a non-empty account key")
 
 
+class CursorIdentityConflictError(AccountProviderError):
+    def __init__(self) -> None:
+        super().__init__("Cursor account ownership conflicts with an existing or reserved identity")
+
+
 class ProviderStateTransitionError(AccountProviderError):
     """Raised when a lifecycle or activation move is outside the declared transition graph."""
 

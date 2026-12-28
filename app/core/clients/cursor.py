@@ -1,4 +1,4 @@
-"""Cursor API-key exchange, IDE token refresh, and billing-period usage client."""
+"""Cursor personal identity, API-key exchange, IDE token refresh and billing-period usage."""
 
 from __future__ import annotations
 
@@ -84,6 +84,12 @@ class CursorClientError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class CursorUser:
+    user_id: int
+    email: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class CursorExchangeResult:
     access_token: str = field(repr=False)
 
@@ -136,6 +142,40 @@ class CursorUsageSnapshot:
     display_threshold: int | None = None
     auto_model_selected_display_message: str | None = field(default=None, repr=False)
     named_model_selected_display_message: str | None = field(default=None, repr=False)
+
+
+async def fetch_user(
+    *,
+    api_key: str,
+    session: aiohttp.ClientSession | None = None,
+    route: ResolvedUpstreamRoute | None = None,
+    codex_client: CodexClient | None = None,
+    allow_direct_egress: bool = False,
+) -> CursorUser:
+    data, status = await _request_json(
+        "https://api.cursor.com/v1/me",
+        operation="Cursor user verification",
+        headers={"Accept": "application/json", "Authorization": f"Bearer {api_key}"},
+        payload=None,
+        oauth=False,
+        session=session,
+        route=route,
+        codex_client=codex_client,
+        allow_direct_egress=allow_direct_egress,
+    )
+    user_id = data.get("userId")
+    if type(user_id) is not int or not 0 < user_id <= _CURSOR_MAX_SAFE_INT:
+        raise CursorClientError("cursor_user_identity_required", "Cursor requires a personal user API key", status)
+    email = data.get("userEmail")
+    if not (
+        isinstance(email, str)
+        and len(email) <= 320
+        and email.isprintable()
+        and api_key not in email
+        and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)
+    ):
+        email = None
+    return CursorUser(user_id, email)
 
 
 async def exchange_user_api_key(
@@ -327,6 +367,14 @@ async def _strip_authorization(
     return await handler(request)
 
 
+class _RequestBody(TypedDict, total=False):
+    json: dict[str, str]
+
+
+def _request_body(payload: dict[str, str] | None) -> _RequestBody:
+    return {"json": payload} if payload is not None else {}
+
+
 class _RefreshRequestOptions(TypedDict, total=False):
     skip_auto_headers: set[str]
     middlewares: tuple[aiohttp.ClientMiddlewareType, ...]
@@ -343,7 +391,6 @@ async def _post_json(
     codex_client: CodexClient | None,
     allow_direct_egress: bool,
 ) -> tuple[JsonObject, int]:
-    require_route_or_direct_egress_opt_in(route=route, allow_direct_egress=allow_direct_egress, operation=operation)
     url = f"{(base_url or CURSOR_BASE_URL).rstrip('/')}{path}"
     oauth = path == CURSOR_OAUTH_TOKEN_PATH
     headers = _connect_json_headers(None if oauth else credential)
@@ -352,6 +399,32 @@ async def _post_json(
         if oauth
         else {}
     )
+    return await _request_json(
+        url,
+        operation=operation,
+        headers=headers,
+        payload=payload,
+        oauth=oauth,
+        session=session,
+        route=route,
+        codex_client=codex_client,
+        allow_direct_egress=allow_direct_egress,
+    )
+
+
+async def _request_json(
+    url: str,
+    *,
+    operation: str,
+    headers: dict[str, str],
+    payload: dict[str, str] | None,
+    oauth: bool,
+    session: aiohttp.ClientSession | None,
+    route: ResolvedUpstreamRoute | None,
+    codex_client: CodexClient | None,
+    allow_direct_egress: bool,
+) -> tuple[JsonObject, int]:
+    require_route_or_direct_egress_opt_in(route=route, allow_direct_egress=allow_direct_egress, operation=operation)
     timeout = aiohttp.ClientTimeout(total=_CURSOR_TIMEOUT_SECONDS)
     refresh_options: _RefreshRequestOptions = (
         {"skip_auto_headers": {aiohttp.hdrs.AUTHORIZATION}, "middlewares": (_strip_authorization,)} if oauth else {}
@@ -366,22 +439,22 @@ async def _post_json(
                         without_default_authorization(active_session) if oauth else nullcontext(active_session)
                     ) as request_session,
                 ):
-                    async with request_session.post(
+                    request = request_session.get if payload is None else request_session.post
+                    async with request(
                         url,
-                        json=payload,
                         headers=headers,
                         timeout=timeout,
                         allow_redirects=False,
                         raise_for_status=False,
+                        **_request_body(payload),
                         **refresh_options,
                     ) as response:
                         status = response.status
                         data = await _read_json(response)
             else:
-                # Codex permits pre-dispatch fallback by default; Cursor attempts a single POST.
                 if route.fallbacks:
                     route = replace(route, fallbacks=())
-                async with _routed_post(
+                async with _routed_request(
                     codex_client, route, url, payload, headers, timeout, refresh_options
                 ) as response:
                     status = response.status
@@ -411,11 +484,11 @@ async def _post_json(
 
 
 @asynccontextmanager
-async def _routed_post(
+async def _routed_request(
     client: CodexClient | None,
     route: ResolvedUpstreamRoute,
     url: str,
-    payload: dict[str, str],
+    payload: dict[str, str] | None,
     headers: dict[str, str],
     timeout: aiohttp.ClientTimeout,
     refresh_options: _RefreshRequestOptions,
@@ -423,10 +496,10 @@ async def _routed_post(
     active_client = client if client is not None else CodexClient(create_codex_session())
     try:
         response = await active_client.request(
-            "POST",
+            "GET" if payload is None else "POST",
             url,
             route=route,
-            json=payload,
+            **_request_body(payload),
             headers=headers,
             timeout=timeout,
             buffer_response=False,

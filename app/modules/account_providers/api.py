@@ -57,6 +57,7 @@ from app.modules.account_providers.cursor import CursorAccountOnboardingService
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import (
     AccountProviderError,
+    CursorIdentityConflictError,
     InvalidAccountIdentityError,
     ProviderStateTransitionError,
     UnknownProviderError,
@@ -139,6 +140,8 @@ def _dashboard_error(exc: AccountProviderError) -> AppError:
         return DashboardNotFoundError(f"Unknown account provider: {exc.provider_key}", code="unknown_provider")
     if isinstance(exc, ProviderStateTransitionError):
         return DashboardConflictError(str(exc), code="provider_state_transition_invalid")
+    if isinstance(exc, CursorIdentityConflictError):
+        return DashboardConflictError(str(exc), code="cursor_identity_conflict")
     if isinstance(exc, DuplicateProviderAccountIdentityError):
         return DashboardConflictError(str(exc), code="duplicate_provider_identity")
     if isinstance(exc, IncompleteProviderAccountCredentialsError):
@@ -228,6 +231,10 @@ async def onboard_provider_account(
     context: ProviderAccountsContext = Depends(get_provider_accounts_context),
 ) -> ProviderAccountOnboardResponse:
     try:
+        if payload.provider == ProviderKey.CURSOR.value:
+            await CursorAccountOnboardingService(context.repository).guard_manual_import(
+                payload.account_key, payload.identity_subject
+            )
         result = await context.service.onboard_account(
             ProviderAccountImport(
                 provider_key=payload.provider,
@@ -254,7 +261,7 @@ async def onboard_cursor_account(
     context: ProviderAccountsContext = Depends(get_provider_accounts_context),
 ) -> CursorAccountOnboardResponse:
     try:
-        result = await CursorAccountOnboardingService(context.service).onboard_account(
+        result = await CursorAccountOnboardingService(context.repository).onboard_account(
             api_key=payload.api_key, account_key=payload.account_key
         )
     except CursorClientError as exc:

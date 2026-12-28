@@ -55,6 +55,61 @@ def _session(response: FakeResponse) -> Mock:
     return Mock(spec=aiohttp.ClientSession, post=Mock(return_value=response))
 
 
+async def test_personal_owner_is_read_from_cursor_public_api() -> None:
+    response = _json_response({"userId": 42, "userEmail": "owner@example.org", "apiKeyName": "private"})
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(ValueError, match="requires allow_direct_egress=True"):
+        await cursor.fetch_user(api_key="personal-key", session=session)
+    session.get.assert_not_called()
+    user = await cursor.fetch_user(api_key="personal-key", session=session, allow_direct_egress=True)
+    assert user == cursor.CursorUser(42, "owner@example.org")
+    assert "private" not in repr(user) and "@example.org" not in repr(user)
+    session.get.assert_called_once()
+    assert session.get.call_args.args == ("https://api.cursor.com/v1/me",)
+    options = session.get.call_args.kwargs
+    assert options["allow_redirects"] is False and "json" not in options
+    assert options["headers"] == {"Accept": "application/json", "Authorization": "Bearer personal-key"}
+    assert response.released
+
+
+@pytest.mark.parametrize("value", [None, "42", False, True, 0, -1, 0.1, 9_007_199_254_740_992])
+async def test_personal_owner_requires_strict_numeric_user_id(value: object) -> None:
+    body = {"userEmail": "owner@example.org", "apiKeyName": "private"}
+    response = _json_response(body if value is None else {**body, "userId": value})
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.fetch_user(api_key="personal-key", session=session, allow_direct_egress=True)
+    assert exc.value.code == "cursor_user_identity_required"
+    assert "private" not in str(exc.value) and "personal-key" not in str(exc.value)
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429, 503])
+async def test_cursor_identity_refusals_do_not_echo_or_replay(status: int, caplog: pytest.LogCaptureFixture) -> None:
+    response = _json_response({"message": "personal-key", "code": "personal-key"}, status)
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.fetch_user(api_key="personal-key", session=session, allow_direct_egress=True)
+    assert exc.value.status_code == status
+    assert "personal-key" not in str(exc.value) + caplog.text
+    session.get.assert_called_once()
+    assert not session.get.call_args.kwargs["allow_redirects"]
+    assert response.released
+
+
+@pytest.mark.parametrize("email", [None, "bad", "x\n@example.org", "personal-key@example.org", "x" * 321 + "@a.b"])
+async def test_cursor_owner_uses_routed_client_and_filters_untrusted_display_email(email: str | None) -> None:
+    route = ResolvedUpstreamRoute("proxy", "pool", ResolvedProxyEndpoint("first", "http", "proxy.test", 8080))
+    response = _json_response({"userId": 81, "userEmail": email})
+    client = Mock(spec=CodexClient, request=AsyncMock(return_value=response))
+    result = await cursor.fetch_user(api_key="personal-key", route=route, codex_client=client)
+    assert result == cursor.CursorUser(81, None)
+    request = client.request.await_args
+    assert request.args == ("GET", "https://api.cursor.com/v1/me")
+    assert request.kwargs["route"] == route and "json" not in request.kwargs
+    assert request.kwargs["allow_redirects"] is False
+    assert response.released
+
+
 async def test_exchange_uses_shared_session_and_connect_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     response = _json_response({"accessToken": "access"})
     session = _session(response)

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Select, delete, or_, select, update
+from sqlalchemy import Select, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import TokenEncryptor
@@ -206,6 +206,20 @@ class ProviderAccountRepository:
         for row in rows:
             self._declared_state(row)
         return rows
+
+    async def lock_cursor_accounts_for_import(self) -> Sequence[ProviderAccount]:
+        """Serialize owner and alias checks, including identities with no row yet."""
+        if self._session.get_bind().dialect.name == "sqlite":
+            await self._session.execute(text("UPDATE provider_accounts SET state = state WHERE 1 = 0"))
+        else:
+            await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext('metis:cursor:import'))"))
+        stmt = (
+            select(ProviderAccount)
+            .where(ProviderAccount.provider_key == ProviderKey.CURSOR.value)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self._session.scalars(stmt)).all()
 
     async def list_for_model(
         self, provider_key: ProviderKey | str, upstream_model: str, *, now: datetime | None = None

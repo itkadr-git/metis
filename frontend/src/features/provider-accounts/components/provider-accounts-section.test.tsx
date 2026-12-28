@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import i18n from "@/i18n";
 import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import {
@@ -85,7 +86,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  if (i18n.language !== "en") await act(async () => { await i18n.changeLanguage("en"); });
   onlineManager.setOnline(true);
   server.resetHandlers();
 });
@@ -98,6 +100,32 @@ async function openCursorForm(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("ProviderAccountsSection", () => {
+  it("offers personal-key import in Russian and explains safe Cursor failures", async () => {
+    await i18n.changeLanguage("ru");
+    const user = userEvent.setup();
+    const codes = ["cursor_user_identity_required", "cursor_identity_conflict"];
+    server.use(...storedAccountsState().handlers, http.post("/api/provider-accounts/cursor/onboard", () =>
+      HttpResponse.json({ error: { code: codes.shift(), message: "private upstream text" } }, { status: 409 }),
+    ));
+    renderSection();
+    await user.click(screen.getByRole("button", { name: "Добавить аккаунт провайдера" }));
+    await user.click(screen.getByRole("combobox", { name: "Провайдер" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("По личному ключу");
+    expect(dialog.querySelectorAll("input")).toHaveLength(1);
+    expect(within(dialog).getByRole("link")).toHaveAttribute("href", "https://cursor.com/docs/sdk/typescript#authentication");
+    const key = screen.getByLabelText("Личный API-ключ Cursor");
+    await user.type(key, "test-key");
+    const submit = screen.getByRole("button", { name: "Добавить аккаунт" });
+    await user.click(submit);
+    await screen.findByText(/личный ID/);
+    expect(key).toHaveValue("test-key");
+    await user.click(submit);
+    await screen.findByText(/старая или конфликтующая запись/);
+    expect(dialog).not.toHaveTextContent("private upstream text");
+  });
+
   it("offers Grok and Cursor in the add dialog", async () => {
     const store = storedAccountsState();
     server.use(...store.handlers);
@@ -129,7 +157,7 @@ describe("ProviderAccountsSection", () => {
       http.post("/api/provider-accounts/cursor/onboard", async ({ request }) => {
         requests.push(await request.json());
         return HttpResponse.json({
-          account: createProviderAccount({ provider: "cursor", accountKey: "work" }),
+          account: createProviderAccount({ provider: "cursor", accountKey: "cursor-user-23", email: "owner@example.org" }),
           created: true,
           previousState: null,
           usage: {
@@ -149,16 +177,18 @@ describe("ProviderAccountsSection", () => {
     const { queryClient: client } = renderSection();
     const key = await openCursorForm(user);
     expect(key).toHaveAttribute("type", "password");
-    expect(screen.getByRole("dialog").querySelectorAll("input")).toHaveLength(2);
-    await user.type(screen.getByLabelText("Account key"), "work");
-    await user.type(key, "test-cursor-secret");
+    expect(screen.getByRole("dialog").querySelectorAll("input")).toHaveLength(1);
+    await user.type(key, "  test-cursor-secret  ");
     await user.click(screen.getByRole("button", { name: "Add account" }));
     await screen.findByText("Usage tracking disabled");
     expect(client.getMutationCache().getAll().length).toBe(0);
-    expect(requests).toEqual([{ accountKey: "work", apiKey: "test-cursor-secret" }]);
+    expect(requests).toEqual([{ apiKey: "test-cursor-secret" }]);
     expect(generic).not.toHaveBeenCalled();
     expect(store.listRequests.length).toBeGreaterThan(1);
     const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("owner@example.org");
+    expect(dialog).not.toHaveTextContent("cursor-user-23");
+    expect(dialog).toHaveTextContent(/model access/i);
     expect(dialog).toHaveTextContent("$1.25");
     expect(dialog).toHaveTextContent("$3.75");
     expect(dialog).toHaveTextContent("25%");
@@ -192,7 +222,6 @@ describe("ProviderAccountsSection", () => {
     );
     renderSection();
     const key = await openCursorForm(user);
-    await user.type(screen.getByLabelText("Account key"), "work");
     await user.type(key, "test-cursor-secret");
     const submit = screen.getByRole("button", { name: "Add account" });
     await user.click(submit);
@@ -202,7 +231,7 @@ describe("ProviderAccountsSection", () => {
     expect(document.body).not.toHaveTextContent("test-cursor-secret");
     await user.click(submit);
     await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
-    expect(retry).toHaveBeenLastCalledWith({ accountKey: "work", apiKey: "test-cursor-secret" });
+    expect(retry).toHaveBeenLastCalledWith({ apiKey: "test-cursor-secret" });
     await waitFor(() => expect(submit).toBeEnabled());
     await user.keyboard("{Escape}");
     expect(await openCursorForm(user)).toHaveValue("");
@@ -221,7 +250,6 @@ describe("ProviderAccountsSection", () => {
     );
     const { queryClient } = renderSection();
     const key = await openCursorForm(user);
-    await user.type(screen.getByLabelText("Account key"), "work");
     await user.type(key, "test-cursor-secret");
     onlineManager.setOnline(false);
     await user.click(screen.getByRole("button", { name: "Add account" }));

@@ -88,16 +88,6 @@ export function useProviderAccountMutations() {
     },
   });
 
-  const cursorOnboardMutation = useMutation({
-    mutationFn: onboardCursorAccount,
-    networkMode: "always",
-    gcTime: 0,
-    retry: false,
-    onSuccess: () => {
-      void invalidateProviderAccounts(queryClient);
-    },
-  });
-
   const deleteMutation = useMutation({
     mutationFn: ({ provider, accountKey }: { provider: string; accountKey: string }) =>
       deleteProviderAccount(provider, accountKey),
@@ -137,6 +127,21 @@ export function useProviderAccountMutations() {
     },
   });
 
+  return { onboardMutation, deleteMutation, stateMutation };
+}
+
+export function useCursorOnboard() {
+  const queryClient = useQueryClient();
+  const cursorOnboardMutation = useMutation({
+    mutationFn: onboardCursorAccount,
+    networkMode: "always",
+    gcTime: 0,
+    retry: false,
+    onSuccess: () => {
+      void invalidateProviderAccounts(queryClient);
+    },
+  });
+
   async function onboardCursor(payload: CursorAccountOnboardRequest) {
     const result = await cursorOnboardMutation.mutateAsync(payload);
     cursorOnboardMutation.reset();
@@ -149,5 +154,5 @@ export function useProviderAccountMutations() {
     return result;
   }
 
-  return { onboardMutation, cursorOnboardMutation, onboardCursor, deleteMutation, stateMutation };
+  return { cursorOnboardMutation, onboardCursor };
 }

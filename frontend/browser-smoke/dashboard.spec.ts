@@ -456,6 +456,58 @@ test("Russian navigation reaches every section on the running gateway", async ({
   expect(errors).toEqual([]);
 });
 
+test("Russian Cursor connection is reachable from both accounts and automatic sign-in", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await page.route("**/api/provider-accounts", (route) => route.fulfill({ json: { accounts: [] } }));
+  const cursorPath = "/api/provider-accounts/cursor/onboard";
+  await page.route(`**${cursorPath}`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ apiKey: "synthetic-key" });
+    await route.fulfill({
+      status: 409,
+      json: { error: { code: "cursor_identity_conflict", message: "untrusted provider response" } },
+    });
+  });
+  for (const width of [390, 1440]) {
+    await resizeViewportAndSettle(page, { width, height: 844 });
+    for (const consoleMode of [true, false]) {
+      await page.goto("/accounts?lang=ru", { waitUntil: "domcontentloaded" });
+      if (consoleMode) {
+        await page.getByRole("button", { name: "Добавить учётную запись", exact: true }).click();
+        await page.getByRole("button", { name: /Автоматический вход.*Cursor/ }).click();
+      } else {
+        await page.getByRole("button", { name: "Добавить аккаунт провайдера" }).click();
+      }
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("combobox", { name: consoleMode ? "Сервис для входа" : "Провайдер", exact: true }).click();
+      await page.getByRole("option", { name: "Cursor", exact: true }).click();
+      const input = dialog.getByLabel("Личный API-ключ Cursor");
+      await expect(input).toHaveAttribute("type", "password");
+      await expect(input).toHaveValue("");
+      await expect(dialog.getByLabel("Ключ аккаунта")).toHaveCount(0);
+      await expect(dialog.getByLabel("Партия учёток")).toHaveCount(0);
+      await expect(dialog.getByText("Провайдер SMS")).toHaveCount(0);
+      await expect(dialog.getByText(/Окно браузера неактивно/)).toHaveCount(0);
+      await expect(dialog.locator('input[type="password"]')).toHaveCount(1);
+      await input.fill("synthetic-key");
+      await dialog.getByRole("button", { name: "Добавить аккаунт", exact: true }).click();
+      await expect(dialog.getByRole("alert")).toContainText("конфликтующая запись Cursor");
+      await expect(dialog).not.toContainText("untrusted provider response");
+      await expect(dialog).not.toContainText("synthetic-key");
+      const scroller = consoleMode ? dialog.getByTestId("autologin-dialog-scroll") : dialog;
+      expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
+  }
+  expect(posts.filter((path) => path.includes("/provider-accounts/") || path.startsWith("/api/autologin/")))
+    .toEqual(Array(4).fill(cursorPath));
+});
+
 test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {
   await installMobileContainmentFixtures(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
