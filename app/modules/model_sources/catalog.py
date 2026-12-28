@@ -31,18 +31,33 @@ GROK_UPSTREAM_MODEL_METADATA_KEY: Final[str] = "upstream_model"
 _SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
 
 
-def source_models_to_upstream_models(sources: list[ModelSource]) -> list[UpstreamModel]:
+def source_models_to_upstream_models(
+    sources: list[ModelSource], *, confirmed_cursor: set[str] | None = None
+) -> list[UpstreamModel]:
+    """The operator picker includes configured mappings. Client discovery passes a live Cursor inventory."""
     models: list[UpstreamModel] = []
+    selected_cursor: set[str] = set()
     for source in sources:
         if not source.is_enabled:
             continue
         if source.kind not in (MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION):
             continue
         for source_model in source.models:
-            if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION and (
-                not source.supports_responses or not source_model.supports_streaming
-            ):
-                continue
+            if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
+                if not (
+                    source.supports_responses
+                    and source_model.supports_streaming
+                    and source_model.is_enabled
+                    and source_model.model.startswith(CURSOR_MODEL_ID_PREFIX)
+                ):
+                    continue
+                if confirmed_cursor is not None:
+                    # Respect the same first matching source as Responses, including an unconfirmed mapping.
+                    if source_model.model in selected_cursor:
+                        continue
+                    selected_cursor.add(source_model.model)
+                    if grok_mapping_id(source_model) not in confirmed_cursor:
+                        continue
             if source.kind == MODEL_SOURCE_KIND_OPENAI_COMPATIBLE and source_model.model.startswith(
                 CURSOR_MODEL_ID_PREFIX
             ):

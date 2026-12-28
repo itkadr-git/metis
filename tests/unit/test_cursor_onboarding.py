@@ -72,6 +72,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     monkeypatch.setattr(cursor, "fetch_user", AsyncMock(return_value=cursor.CursorUser(42, "owner@example.org")))
     monkeypatch.setattr(cursor, "exchange_user_api_key", exchange)
     monkeypatch.setattr(cursor, "fetch_current_period_usage", proof)
+    monkeypatch.setattr(cursor, "list_cursor_models", AsyncMock(return_value=("code-small",)))
     return exchange, proof
 
 

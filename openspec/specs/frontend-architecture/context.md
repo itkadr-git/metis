@@ -167,6 +167,10 @@ The key editor uses [conditional assignments](../api-keys/spec.md) when changing
 
 The edit form uses one scrolling body for both columns. On compact screens the columns stack; independent height limits would add up to more than the viewport. The header and action bar stay outside the scroll region, including when a policy conflict replaces the editable fields.
 
+## Cursor setup feedback
+
+See [the dashboard contract](spec.md) and [account setup](../account-providers/spec.md). After browser approval or personal-key entry, the result and the stored row use the same setup facts. For example, a paused owner can have a successful inventory timestamp and no available models. The assignment step belongs to the key editor; discovery does not issue a test request. Refreshing affected queries keeps the forms and account list aligned after a reconnect or state change. The account row and request details identify the same opaque reference by provider. Copying that reference into request search locates the owner's traffic without displaying their email in history.
+
 ## Pool recovery actions
 
 The pool attention card derives ChatGPT readiness, pending, stopped and missing-credential counts from the same planner snapshots used by automatic reauthentication. A Grok account counts when its lifecycle or latest catalog attempt requires reauthentication, including a locally active row whose saved grant was rejected. Counts contain no identities or provider error bodies. The accounts link opens the normal account list; the automatic sign-in link opens the existing Accounts dialog with `?autologin=1`. Every shipped locale carries the new labels and actions.

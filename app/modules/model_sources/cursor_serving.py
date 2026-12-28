@@ -65,7 +65,7 @@ CURSOR_SOURCE_UPSTREAM_TRANSPORT: Final[str] = "cursor_agent_v1_h2"
 CURSOR_SOURCE_ROUTE_OPERATION: Final[str] = "cursor_agent_v1_source"
 CURSOR_NO_ACTIVE_ACCOUNT_CODE: Final[str] = "cursor_no_active_account"
 CURSOR_NO_ACTIVE_ACCOUNT_MESSAGE: Final[str] = (
-    "No active Cursor provider account is available to serve this request; add or reauthorize a Cursor account"
+    "No eligible Cursor account has confirmed this model. Check account status, inventory and client access."
 )
 _CURSOR_UPSTREAM_STATUS: Final = 200
 
@@ -330,7 +330,12 @@ async def open_cursor_source_stream(
     prepared = prepare_cursor_run(payload, upstream_model=upstream_model, conversation_id="0" * 36)
     serving_pool = pool if pool is not None else _cursor_serving_pool()
     active_ownership = ownership if ownership is not None else _ownership
-    selection = ServingSelection(exclusive=True, required_owner=required_owner)
+    selection = ServingSelection(
+        upstream_model=upstream_model,
+        exclusive=True,
+        required_owner=required_owner,
+        allowed_account_keys=frozenset(assigned_account_ids) if assigned_account_ids is not None else None,
+    )
     try:
         lease = await serving_pool.acquire(CURSOR_PROVIDER, selection=selection)
     except ServingAccountsBusy:

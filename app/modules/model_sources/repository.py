@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from sqlalchemy import ColumnElement, Select, and_, delete, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, selectinload, with_expression
 
@@ -73,9 +73,34 @@ class ModelSourcesRepository:
             select(ModelSource)
             .options(selectinload(ModelSource.models))
             .where(ModelSource.is_enabled.is_(True))
-            .order_by(ModelSource.name)
+            .order_by(ModelSource.name, ModelSource.id)
         )
         return list(result.scalars().unique().all())
+
+    async def cursor_configuration(
+        self, *, managed_id: str, lock: bool = False
+    ) -> tuple[list[ModelSource], ProviderModelSourceBinding | None]:
+        if lock and self._session.get_bind().dialect.name == "postgresql":
+            # The first source and binding do not yet have rows to lock. SQLite already holds the import write lock.
+            await self._session.execute(
+                text(
+                    "LOCK TABLE model_sources, model_source_models, provider_model_source_bindings "
+                    "IN SHARE ROW EXCLUSIVE MODE"
+                )
+            )
+        sources = await self._session.scalars(
+            select(ModelSource)
+            .where(or_(ModelSource.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, ModelSource.id == managed_id))
+            .order_by(ModelSource.name, ModelSource.id)
+            .execution_options(populate_existing=True)
+        )
+        binding = await self._session.get(ProviderModelSourceBinding, ProviderKey.CURSOR.value, populate_existing=True)
+        return list(sources), binding
+
+    async def create_bound_source(self, row: ModelSource, provider: ProviderKey) -> None:
+        await self.create(row, commit=False)
+        await self._session.flush()
+        self._session.add(ProviderModelSourceBinding(provider_key=provider.value, source_id=row.id))
 
     async def get_by_id(self, source_id: str) -> ModelSource | None:
         result = await self._session.execute(

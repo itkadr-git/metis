@@ -27,6 +27,9 @@ function storedAccountsState(initial: StoredAccount[] = []) {
       return accounts;
     },
     listRequests,
+    add(account: StoredAccount) {
+      accounts.push(account);
+    },
     handlers: [
       http.get("/api/provider-accounts", ({ request }) => {
         const provider = new URL(request.url).searchParams.get("provider");
@@ -106,6 +109,28 @@ async function openCursorForm(user: ReturnType<typeof userEvent.setup>) {
 
 const browserUrl = `https://cursor.com/loginDeepControl?challenge=${"B".repeat(43)}&uuid=80000000-0000-4000-8000-000000000001&mode=login&redirectTarget=sdk`;
 const browserFlowId = "f".repeat(43);
+const cursorUsage = {
+  billingCycleStartMs: null, billingCycleEndMs: null, enabled: true, spendLimitUsage: null,
+  planUsage: { totalSpend: null, includedSpend: null, bonusSpend: null, remaining: null, limit: null,
+    remainingBonus: null, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: null },
+};
+const cursorModelQueries = [["model-sources", "list"], ["models"], ["api-keys", "list"]];
+const cursorSetup = {
+  status: "configured" as const,
+  sourceId: "src_cursor_subscription",
+  models: ["cursor/fixture-model", "cursor/fixture-fast"],
+  lastSuccessAt: "2026-01-01T00:00:00Z",
+};
+
+function seedModelQueries(client: QueryClient) {
+  for (const key of cursorModelQueries) client.setQueryData(key, []);
+}
+
+async function expectModelQueriesInvalidated(client: QueryClient) {
+  await waitFor(() => {
+    for (const key of cursorModelQueries) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+}
 
 describe("ProviderAccountsSection", () => {
   it("offers browser approval by default in Russian and cancels when switching to the personal key", async () => {
@@ -156,29 +181,36 @@ describe("ProviderAccountsSection", () => {
       http.post("/api/provider-accounts/cursor/auth/poll", async ({ request }) => {
         poll(await request.json(), request.headers.get("Cache-Control"));
         if (poll.mock.calls.length === 1) return HttpResponse.json({ status: "pending" });
+        const account = createProviderAccount({ provider: "cursor", email: "verified@example.org", accountKey: "fixture-id", sourceSetup: cursorSetup });
+        store.add(account);
         return HttpResponse.json({ status: "success", result: {
-          account: createProviderAccount({ provider: "cursor", email: "verified@example.org", accountKey: "fixture-id" }),
+          account,
           created: true, previousState: null,
-          usage: { billingCycleStartMs: null, billingCycleEndMs: null, enabled: true, spendLimitUsage: null,
-            planUsage: { totalSpend: null, includedSpend: null, bonusSpend: null, remaining: null, limit: null,
-              remainingBonus: null, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: null } },
+          usage: cursorUsage,
         } });
       }),
       http.post("/api/provider-accounts/cursor/auth/cancel", () => { cancel(); return HttpResponse.json({ status: "cancelled" }); }),
     );
     const { queryClient } = renderSection();
+    seedModelQueries(queryClient);
     await selectCursor(user);
     await user.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
     await screen.findByRole("link", { name: "Open Cursor" });
     expect(poll).not.toHaveBeenCalled();
     await waitFor(() => expect(poll).toHaveBeenCalledOnce(), { timeout: 3500 });
     expect(screen.getByText(/Waiting for approval/)).toBeVisible();
-    await screen.findByText("verified@example.org", {}, { timeout: 3500 });
+    await within(screen.getByRole("dialog")).findByText(/cursor\/fixture-model/, {}, { timeout: 3500 });
     expect(poll.mock.calls).toEqual([[{ flowId: browserFlowId }, "no-store"], [{ flowId: browserFlowId }, "no-store"]]);
-    expect(screen.getByRole("dialog")).not.toHaveTextContent("fixture-id");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("verified@example.org");
+    expect(dialog).toHaveTextContent("cursor/fixture-fast");
+    expect(dialog).toHaveTextContent(/Assigned model sources, search for src_cursor_subscription/);
+    expect(dialog).not.toHaveTextContent("fixture-id");
+    await expectModelQueriesInvalidated(queryClient);
     expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
     await waitFor(() => expect(store.listRequests.length).toBeGreaterThan(1));
     await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByTestId("provider-account-row")).toHaveTextContent("cursor/fixture-model");
     expect(cancel).not.toHaveBeenCalled();
   }, 12_000);
 
@@ -281,7 +313,7 @@ describe("ProviderAccountsSection", () => {
   it("offers personal-key import in Russian and explains safe Cursor failures", async () => {
     await i18n.changeLanguage("ru");
     const user = userEvent.setup();
-    const codes = ["cursor_user_identity_required", "cursor_identity_conflict"];
+    const codes = ["cursor_user_identity_required", "cursor_identity_conflict", "cursor_catalog_unavailable"];
     server.use(...storedAccountsState().handlers, http.post("/api/provider-accounts/cursor/onboard", () =>
       HttpResponse.json({ error: { code: codes.shift(), message: "private upstream text" } }, { status: 409 }),
     ));
@@ -301,7 +333,122 @@ describe("ProviderAccountsSection", () => {
     expect(key).toHaveValue("test-key");
     await user.click(submit);
     await screen.findByText(/старая или конфликтующая запись/);
+    await user.click(submit);
+    expect(await within(dialog).findByText(/Не удалось получить каталог моделей Cursor/)).toHaveAttribute("role", "alert");
     expect(dialog).not.toHaveTextContent("private upstream text");
+  });
+
+  it.each(["manual", "browser"] as const)("shows the empty setup reason in the %s result and stored row", async (method) => {
+    await i18n.changeLanguage("ru");
+    const user = userEvent.setup();
+    const store = storedAccountsState();
+    const account = createProviderAccount({
+      provider: "cursor", state: "active",
+      sourceSetup: { status: "review_required", sourceId: null, models: [], lastSuccessAt: null },
+    });
+    const result = () => {
+      store.add(account);
+      return { account, created: true, usage: cursorUsage };
+    };
+    server.use(...store.handlers,
+      http.post("/api/provider-accounts/cursor/onboard", () => HttpResponse.json(result())),
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl: browserUrl, intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", () => HttpResponse.json({ status: "success", result: result() })),
+    );
+    renderSection();
+    await user.click(screen.getByTestId("provider-accounts-add"));
+    await user.click(screen.getByRole("combobox", { name: "Провайдер" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    const dialog = within(screen.getByRole("dialog"));
+    if (method === "manual") {
+      await user.click(dialog.getByRole("button", { name: "По личному ключу" }));
+      await user.type(dialog.getByLabelText("Личный API-ключ Cursor"), "fixture-key");
+      await user.click(dialog.getByRole("button", { name: "Добавить аккаунт" }));
+    } else {
+      await user.click(dialog.getByRole("button", { name: "Войти в Cursor" }));
+    }
+    const reason = /нет доступных сопоставлений моделей Cursor/;
+    expect(await dialog.findByText(reason, {}, { timeout: 3500 })).toBeVisible();
+    expect(dialog.queryByText(/Назначенные источники моделей/)).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: i18n.t("common.actions.done") }));
+    expect(await screen.findByTestId("provider-account-row")).toHaveTextContent(reason);
+  });
+
+  it("explains browser catalog failure without discarding the previous setup", async () => {
+    await i18n.changeLanguage("ru");
+    const user = userEvent.setup();
+    const store = storedAccountsState([createProviderAccount({ provider: "cursor", sourceSetup: cursorSetup })]);
+    server.use(...store.handlers,
+      http.post("/api/provider-accounts/cursor/auth/start", () => HttpResponse.json({
+        flowId: browserFlowId, verificationUrl: browserUrl, intervalSeconds: 2, expiresInSeconds: 30,
+      })),
+      http.post("/api/provider-accounts/cursor/auth/poll", () => HttpResponse.json({
+        error: { code: "cursor_catalog_unavailable", message: "private upstream text" },
+      }, { status: 502 })),
+      http.post("/api/provider-accounts/cursor/auth/cancel", () => HttpResponse.json({ status: "cancelled" })),
+    );
+    const { queryClient } = renderSection();
+    seedModelQueries(queryClient);
+    const row = await screen.findByTestId("provider-account-row");
+    await user.click(screen.getByTestId("provider-accounts-add"));
+    await user.click(screen.getByRole("combobox", { name: "Провайдер" }));
+    await user.click(await screen.findByRole("option", { name: "Cursor" }));
+    await user.click(screen.getByRole("button", { name: "Войти в Cursor" }));
+    const alert = await screen.findByRole("alert", {}, { timeout: 3500 });
+    expect(alert).toHaveTextContent(/Не удалось получить каталог моделей Cursor/);
+    expect(alert).not.toHaveTextContent("private upstream text");
+    expect(row).toHaveTextContent("cursor/fixture-model");
+    for (const key of cursorModelQueries) expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it("shows distinct recovery guidance for unconfigured Cursor accounts", async () => {
+    await i18n.changeLanguage("ru");
+    const cases = [
+      ["not_synced", "ещё не синхронизирован"],
+      ["reauth_required", "требуется повторный вход"],
+      ["source_disabled", "Источник моделей Cursor отключён"],
+    ] as const;
+    const store = storedAccountsState(cases.map(([status]) => createProviderAccount({
+      provider: "cursor", accountKey: `fixture-${status}`,
+      sourceSetup: { status, sourceId: null, models: [], lastSuccessAt: null },
+    })));
+    server.use(...store.handlers);
+    renderSection();
+    for (const [status, reason] of cases) {
+      const cell = await screen.findByText(`fixture-${status}`);
+      expect(cell.closest("tr")).toHaveTextContent(reason);
+      expect(cell.closest("tr")).not.toHaveTextContent("Назначенные источники моделей");
+    }
+  });
+
+  it("refreshes Cursor setup and dependent queries after pausing and deleting", async () => {
+    const user = userEvent.setup();
+    const account = createProviderAccount({ provider: "cursor", accountKey: "fixture-id", sourceSetup: cursorSetup });
+    const store = storedAccountsState([account]);
+    server.use(...store.handlers,
+      http.post("/api/provider-accounts/cursor/fixture-id/state", async ({ request }) => {
+        expect(await request.json()).toEqual({ state: "paused" });
+        account.state = "paused";
+        account.sourceSetup = { ...cursorSetup, status: "account_inactive", models: [] };
+        return HttpResponse.json({ account: { ...account, sourceSetup: undefined }, changed: true, previousState: "active" });
+      }),
+    );
+    const { queryClient } = renderSection();
+    seedModelQueries(queryClient);
+    const row = await screen.findByTestId("provider-account-row");
+    expect(row).toHaveTextContent("cursor/fixture-model");
+    await user.click(within(row).getByRole("button", { name: "Pause" }));
+    expect(await within(row).findByText(/The Cursor account is inactive/)).toBeVisible();
+    expect(row).not.toHaveTextContent("cursor/fixture-model");
+    await expectModelQueriesInvalidated(queryClient);
+
+    seedModelQueries(queryClient);
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    await expectModelQueriesInvalidated(queryClient);
   });
 
   it("offers Grok and Cursor in the add dialog", async () => {
@@ -334,8 +481,10 @@ describe("ProviderAccountsSection", () => {
       }),
       http.post("/api/provider-accounts/cursor/onboard", async ({ request }) => {
         requests.push(await request.json());
+        const account = createProviderAccount({ provider: "cursor", accountKey: "cursor-user-23", email: "owner@example.org", sourceSetup: cursorSetup });
+        store.add(account);
         return HttpResponse.json({
-          account: createProviderAccount({ provider: "cursor", accountKey: "cursor-user-23", email: "owner@example.org" }),
+          account,
           created: true,
           previousState: null,
           usage: {
@@ -353,6 +502,7 @@ describe("ProviderAccountsSection", () => {
       ...store.handlers,
     );
     const { queryClient: client } = renderSection();
+    seedModelQueries(client);
     const key = await openCursorForm(user);
     expect(key).toHaveAttribute("type", "password");
     expect(screen.getByRole("dialog").querySelectorAll("input")).toHaveLength(1);
@@ -366,7 +516,10 @@ describe("ProviderAccountsSection", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("owner@example.org");
     expect(dialog).not.toHaveTextContent("cursor-user-23");
-    expect(dialog).toHaveTextContent(/model access/i);
+    expect(dialog).toHaveTextContent("Models confirmed in the catalog:");
+    expect(dialog).toHaveTextContent("cursor/fixture-model, cursor/fixture-fast");
+    expect(dialog).toHaveTextContent(/does not grant client key access or confirm a successful model request/);
+    await expectModelQueriesInvalidated(client);
     expect(dialog).toHaveTextContent("$1.25");
     expect(dialog).toHaveTextContent("$3.75");
     expect(dialog).toHaveTextContent("25%");
@@ -547,10 +700,11 @@ describe("ProviderAccountsSection", () => {
     expect(row.textContent).not.toMatch(/token/i);
   });
 
-  it("copies the full Grok reference and hides its prefix and copy control on permission loss", async () => {
+  it.each(["Grok", "Cursor"])("copies the full %s reference and hides its prefix and copy control on permission loss", async (label) => {
+    const provider = label.toLowerCase();
     const providerAccountRef = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const accounts = [
-      { ...createProviderAccount({ provider: "grok", accountKey: "grok-1" }), providerAccountRef },
+      { ...createProviderAccount({ provider, accountKey: `${provider}-1` }), providerAccountRef },
       { ...createProviderAccount({ provider: "gemini", accountKey: "gemini-1" }), providerAccountRef },
       createProviderAccount({ provider: "grok", accountKey: "legacy-grok" }),
     ];
@@ -560,8 +714,8 @@ describe("ProviderAccountsSection", () => {
     try {
       const { container } = renderSection();
       const prefix = await screen.findByText("a1b2c3d4…");
-      expect(prefix.closest("tr")).toHaveTextContent("grok-1");
-      await user.click(screen.getByRole("button", { name: "Copy Grok account ID" }));
+      expect(prefix.closest("tr")).toHaveTextContent(`${provider}-1`);
+      await user.click(screen.getByRole("button", { name: `Copy ${label} account ID` }));
       expect(await navigator.clipboard.readText()).toBe(providerAccountRef);
 
       for (const permission of ["accounts:write", "conversations:read"]) {
@@ -569,9 +723,9 @@ describe("ProviderAccountsSection", () => {
           permissions: ADMIN_PERMISSIONS.filter((grant) => !grant.startsWith(`${permission}:`)),
         }));
         expect(screen.queryByText("a1b2c3d4…")).not.toBeInTheDocument();
-        expect(screen.queryByRole("button", { name: "Copy Grok account ID" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: `Copy ${label} account ID` })).not.toBeInTheDocument();
         expect(container.innerHTML).not.toContain(providerAccountRef);
-        if (permission === "accounts:write") expect(screen.getByText("grok-1")).toBeInTheDocument();
+        if (permission === "accounts:write") expect(screen.getByText(`${provider}-1`)).toBeInTheDocument();
       }
     } finally {
       vi.unstubAllGlobals();

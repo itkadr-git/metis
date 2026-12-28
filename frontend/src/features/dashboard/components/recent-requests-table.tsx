@@ -237,6 +237,14 @@ function RequestLogTableHead({
   );
 }
 
+function routeProvider(request: RequestLog | null) {
+  switch (request?.modelSourceKind) {
+    case "cursor_subscription": return "Cursor";
+    case "grok_subscription": return "Grok";
+    default: return null;
+  }
+}
+
 const MIN_VISIBLE_GROK_COST_USD = 0.000001;
 const grokCostFormatter = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -350,9 +358,10 @@ export function RecentRequestsTable({
   // User agent, client IP and the archive panel are served only with `conversations:read`.
   const canReadConversations = usePermission("conversations:read");
   const canWriteAccounts = usePermission("accounts:write");
-  const canSeeGrokRoute = canReadConversations && canWriteAccounts;
-  const selectedGrokRef = canSeeGrokRoute ? selectedRequest?.providerAccountRef : null;
-  const selectedRouteReason = canSeeGrokRoute ? selectedRequest?.routeReason : null;
+  const canSeeProviderRoute = canReadConversations && canWriteAccounts;
+  const selectedProvider = routeProvider(selectedRequest);
+  const selectedProviderRef = canSeeProviderRoute && selectedProvider ? selectedRequest?.providerAccountRef : null;
+  const selectedRouteReason = canSeeProviderRoute && selectedProvider ? selectedRequest?.routeReason : null;
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
   const selectedGrokRequest = selectedRequest?.modelSourceKind === "grok_subscription" ? selectedRequest : null;
   const selectedGrokCost = selectedGrokRequest ? formatGrokRequestCost(selectedGrokRequest) : null;
@@ -443,7 +452,8 @@ export function RecentRequestsTable({
           <TableBody>
             {requests.map((request) => {
               const time = formatDateTimeLines(request.requestedAt, dateDisplayFormat);
-              const grokRef = canSeeGrokRoute ? request.providerAccountRef : null;
+              const provider = routeProvider(request);
+              const providerRef = canSeeProviderRoute && provider ? request.providerAccountRef : null;
               const accountLabel = request.accountId ? (accountLabelMap.get(request.accountId) ?? request.accountId) : t("dashboard.requests.unassigned");
               const isEmailLabel = !!(request.accountId && emailLabelIds.has(request.accountId));
               const errorPreview = request.errorMessage || request.errorCode || "-";
@@ -465,12 +475,12 @@ export function RecentRequestsTable({
                     </div>
                   </TableCell> : null}
                   {isColumnVisible("account") ? <TableCell className="truncate align-top text-sm">
-                    {request.accountId || !grokRef ? (
+                    {request.accountId || !providerRef ? (
                       isEmailLabel && blurred ? <span className="privacy-blur">{accountLabel}</span> : accountLabel
                     ) : null}
-                    {grokRef ? (
-                      <div data-testid="request-grok-account-ref" className="font-mono text-xs" title={t("common.grokAccountRef.label")}>
-                        {grokRef.slice(0, 8)}…
+                    {providerRef ? (
+                      <div data-testid="request-provider-account-ref" className="font-mono text-xs" title={t("common.providerAccountRef.label", { provider })}>
+                        {providerRef.slice(0, 8)}…
                       </div>
                     ) : null}
                     {request.modelSourceId ? (
@@ -656,16 +666,16 @@ export function RecentRequestsTable({
                 compactCopy
               />
               <RequestDetailField
-                label={selectedGrokRef ? t("common.grokAccountRef.label") : t("dashboard.requestDetails.accountId")}
-                value={selectedGrokRef ?? selectedRequest?.accountId ?? "—"}
+                label={selectedProviderRef ? t("common.providerAccountRef.label", { provider: selectedProvider }) : t("dashboard.requestDetails.accountId")}
+                value={selectedProviderRef ?? selectedRequest?.accountId ?? "—"}
                 mono
-                copyValue={selectedGrokRef ?? selectedRequest?.accountId ?? undefined}
-                copyLabel={selectedGrokRef ? t("common.grokAccountRef.copy") : t("dashboard.requestDetails.copyAccountId")}
+                copyValue={selectedProviderRef ?? selectedRequest?.accountId ?? undefined}
+                copyLabel={selectedProviderRef ? t("common.providerAccountRef.copy", { provider: selectedProvider }) : t("dashboard.requestDetails.copyAccountId")}
                 compactCopy
               />
               <div className="grid gap-3 sm:grid-cols-3">
                 {selectedRouteReason ? (
-                  <RequestDetailField label={t("dashboard.requestDetails.grokRouteReason")} value={t(`dashboard.requestDetails.grokRoute.${selectedRouteReason}`)} />
+                  <RequestDetailField label={t("dashboard.requestDetails.providerRouteReason", { provider: selectedProvider })} value={t(`dashboard.requestDetails.grokRoute.${selectedRouteReason}`)} />
                 ) : null}
                 {selectedRequest?.usageOrigin ? (
                   <RequestDetailField label={t("dashboard.requestDetails.tokenUsageOrigin")} value={t(`dashboard.requestDetails.usageOrigin.${selectedRequest.usageOrigin}`)} />

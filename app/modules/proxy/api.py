@@ -227,6 +227,8 @@ from app.core.utils.sse import (
 from app.db.models import Account, AccountStatus, ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.dependencies import ProxyContext, get_proxy_context, get_proxy_websocket_context
+from app.modules.account_providers.descriptors import ProviderKey
+from app.modules.account_providers.repository import confirmed_provider_models
 from app.modules.accounts.auth_manager import AuthManager
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.api_keys.repository import ApiKeysRepository
@@ -4406,9 +4408,18 @@ async def _list_enabled_source_catalog_models(
 ) -> list[UpstreamModel]:
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     grok_models: list[UpstreamModel] = []
+    confirmed_cursor: set[str] = set()
     async with get_background_session() as session:
         sources = await ModelSourcesRepository(session).list_enabled_sources()
         if assigned_source_ids:
+            if any(s.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION and s.id in assigned_source_ids for s in sources):
+                confirmed_cursor = await confirmed_provider_models(
+                    session,
+                    ProviderKey.CURSOR,
+                    allowed_account_keys=set(api_key.assigned_account_ids)
+                    if api_key and api_key.account_assignment_scope_enabled
+                    else None,
+                )
             allowed = _exact_source_allowed_models_for_api_key(api_key)
             grok_models = [
                 model
@@ -4427,7 +4438,7 @@ async def _list_enabled_source_catalog_models(
             else assigned_source_ids is None or source.id in assigned_source_ids
         )
     ]
-    return source_models_to_upstream_models(sources) + grok_models
+    return source_models_to_upstream_models(sources, confirmed_cursor=confirmed_cursor) + grok_models
 
 
 def _strip_null_model_metadata_fields(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:

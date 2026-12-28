@@ -11,6 +11,8 @@ from app.modules.account_providers.onboarding import (
     ProviderAccountOnboardingService,
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
+from app.modules.account_providers.schemas import CursorSourceSetup
+from app.modules.model_sources.cursor_catalog import save_cursor_catalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +84,7 @@ class CursorUsageFacts:
 class CursorOnboardingResult:
     account: OnboardedProviderAccount
     usage: CursorUsageFacts
+    setup: CursorSourceSetup
 
 
 _SUBJECT_PREFIX = "cursor:user:"
@@ -134,17 +137,26 @@ class CursorAccountOnboardingService:
         exchange = await cursor.exchange_user_api_key(api_key=api_key, allow_direct_egress=True)
         snapshot = await cursor.fetch_current_period_usage(access_token=exchange.access_token, allow_direct_egress=True)
         usage = CursorUsageFacts.from_snapshot(snapshot)
+        try:
+            models = await cursor.list_cursor_models(api_key=api_key, allow_direct_egress=True)
+        except cursor.CursorClientError:
+            models = ()
+        if not models or any(exchange.access_token.lower() in model.lower() for model in models):
+            raise cursor.CursorClientError("cursor_catalog_unavailable", "Cursor model catalog is unavailable")
         subject = f"{_SUBJECT_PREFIX}{owner.user_id}"
-        key = await self._resolve_key(owner.user_id, subject, account_key)
-        if before_write is not None:
-            before_write()
-        account = await self._onboarding.onboard_account(
-            ProviderAccountImport(
-                provider_key=ProviderKey.CURSOR,
-                account_key=key,
-                access_token=exchange.access_token,
-                email=owner.email,
-                identity_subject=subject,
+        async with self._repository.import_transaction() as session:
+            key = await self._resolve_key(owner.user_id, subject, account_key)
+            if before_write is not None:
+                before_write()
+            account = await self._onboarding.onboard_account(
+                ProviderAccountImport(
+                    provider_key=ProviderKey.CURSOR,
+                    account_key=key,
+                    access_token=exchange.access_token,
+                    email=owner.email,
+                    identity_subject=subject,
+                ),
+                commit=False,
             )
-        )
-        return CursorOnboardingResult(account=account, usage=usage)
+            setup = await save_cursor_catalog(session, account, models)
+        return CursorOnboardingResult(account=account, usage=usage, setup=setup)

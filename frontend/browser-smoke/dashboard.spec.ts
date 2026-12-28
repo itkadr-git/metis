@@ -538,6 +538,56 @@ test("Russian Cursor connection is reachable from both accounts and automatic si
     .toEqual(Array.from({ length: 4 }, () => [`${authPath}/start`, `${authPath}/cancel`, cursorPath]).flat());
 });
 
+test("Russian Cursor approval shows confirmed models and refreshes the account row", async ({ page }) => {
+  await installMobileContainmentFixtures(page);
+  await resizeViewportAndSettle(page, { width: 390, height: 844 });
+  const base = "/api/provider-accounts";
+  const flowId = "a".repeat(43);
+  const verificationUrl = `https://cursor.com/loginDeepControl?challenge=${"B".repeat(43)}&uuid=80000000-0000-4000-8000-000000000001&mode=login&redirectTarget=sdk`;
+  const account = {
+    provider: "cursor", accountKey: "cursor-smoke", displayName: "Cursor smoke", state: "active",
+    sourceSetup: {
+      status: "configured", sourceId: "src_cursor_subscription", models: ["cursor/smoke-model", "cursor/smoke-fast"],
+      lastSuccessAt: "2026-01-01T00:00:00Z",
+    },
+  };
+  let approved = false;
+  await page.route(`**${base}`, (route) => route.fulfill({ json: { accounts: approved ? [account] : [] } }));
+  await page.route(`**${base}/cursor/auth/start`, (route) => route.fulfill({
+    json: { flowId, verificationUrl, intervalSeconds: 2, expiresInSeconds: 180 },
+  }));
+  await page.route(`**${base}/cursor/auth/poll`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ flowId });
+    approved = true;
+    await route.fulfill({ json: { status: "success", result: {
+      account, created: true,
+      usage: {
+        billingCycleStartMs: null, billingCycleEndMs: null, enabled: true, spendLimitUsage: null,
+        planUsage: { totalSpend: null, includedSpend: null, bonusSpend: null, remaining: null, limit: null,
+          remainingBonus: null, autoPercentUsed: null, apiPercentUsed: null, totalPercentUsed: null },
+      },
+    } } });
+  });
+  await page.goto("/accounts?lang=ru", { waitUntil: "domcontentloaded" });
+  const rows = page.getByTestId("provider-account-row");
+  await expect(page.getByText("Аккаунтов провайдеров пока нет", { exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await page.getByTestId("provider-accounts-add").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "Провайдер", exact: true }).click();
+  await page.getByRole("option", { name: "Cursor", exact: true }).click();
+  await dialog.getByRole("button", { name: "Войти в Cursor" }).click();
+  await expect(dialog.getByRole("link", { name: "Открыть Cursor" })).toHaveAttribute("href", verificationUrl);
+  await expect(dialog.getByText("Подтверждённые в каталоге модели:", { exact: true })).toBeVisible();
+  await expect(dialog).toContainText("cursor/smoke-model, cursor/smoke-fast");
+  await expect(dialog.getByText(/Назначенные источники моделей/)).toContainText("src_cursor_subscription");
+  await expect(dialog.getByText(/не подтверждает успешный запрос/)).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "Готово", exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("cursor/smoke-model, cursor/smoke-fast");
+});
+
 test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {
   await installMobileContainmentFixtures(page);
   await page.emulateMedia({ reducedMotion: "reduce" });

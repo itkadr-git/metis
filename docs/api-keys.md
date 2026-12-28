@@ -33,7 +33,9 @@ Keys can also be scoped to specific accounts, so a key draws quota only from the
 
 In **APIs → Actions → Edit**, select the Cursor or managed Grok source under **Assigned model sources**. If the key should keep access to other model sources, include those in the selection. Review the change and save. Selecting **All models** alone does not grant access to either subscription.
 
-For Cursor, check the key's `GET /v1/models` response for the public `cursor/<slug>` ID. Use that ID with HTTP `POST /v1/responses` (JSON or streaming). If the key has a model allowlist, include the exact public ID. Clearing the source selection revokes access to Cursor. See [model source routing](../openspec/specs/model-source-routing/spec.md).
+Connect Cursor from **Accounts → Add account → Automatic login → Cursor**. Approve on Cursor's site or use the manual personal-key option. Metis reads the [owner's base model inventory](../openspec/specs/cursor-auth-usage/spec.md) during connection. A failed catalog read leaves the previous connection intact. Reconnect older accounts without observations or when the plan's models change. A successful reconnect preserves a manual pause. If you already manage the source, check its enabled mappings; Metis only populates its own managed source. See [account setup](../openspec/specs/account-providers/spec.md).
+
+The key editor shows configured models. For Cursor, check the key's `GET /v1/models` response for the public `cursor/<slug>` ID. This list requires a current active account that reported the mapped model. Discovery alone does not establish a successful inference or its cost. Use that ID with HTTP `POST /v1/responses` (JSON or streaming). If the key has a model allowlist, include the exact public ID. Clearing the source selection revokes access to Cursor. See [model source routing](../openspec/specs/model-source-routing/spec.md).
 
 ## Credit limits
 

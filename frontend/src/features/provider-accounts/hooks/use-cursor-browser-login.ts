@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { cancelCursorLogin, cursorApprovalLink, pollCursorLogin, startCursorLogin } from "@/features/provider-accounts/cursor-browser-api";
-import { invalidateProviderAccounts } from "@/features/provider-accounts/hooks/use-provider-accounts";
+import { invalidateCursorSetupQueries } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import type { CursorAccountOnboardResponse } from "@/features/provider-accounts/schemas";
 import { ApiError } from "@/lib/api-client";
 
@@ -81,7 +81,7 @@ export function useCursorBrowserLogin(onSuccess: (result: CursorAccountOnboardRe
           } else {
             finish(false);
             setState({ status: "idle" });
-            void invalidateProviderAccounts(client);
+            invalidateCursorSetupQueries(client);
             onSuccess(response.result);
           }
         } catch (error) {

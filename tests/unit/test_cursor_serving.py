@@ -241,6 +241,7 @@ async def test_text_completion_uses_cursor_lease_and_settles_success(monkeypatch
     assert _first_object(_first_object(result.payload["output"])["content"])["text"] == "answer"
     assert result.usage is not None and result.usage.output_tokens == 4
     assert pool.selection is not None and pool.selection.exclusive
+    assert pool.selection.upstream_model == "upstream" and pool.selection.allowed_account_keys == {"account"}
     assert pool.successes == 1
     assert routes[0]["allow_direct_egress"]
 
@@ -290,7 +291,7 @@ async def test_invalid_payload_is_rejected_before_account_acquire(monkeypatch: p
 
 
 async def test_unavailable_and_changed_accounts_have_fixed_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ModelSourceForwardingError, match="No active Cursor") as error:
+    with pytest.raises(ModelSourceForwardingError, match="No eligible Cursor") as error:
         await _open(monkeypatch, _Pool(available=False), _Stream())
     assert error.value.status_code == 503
     assert _error_code(error.value) == "cursor_no_active_account"

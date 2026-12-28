@@ -194,3 +194,7 @@ boundaries. Each response has its own bindings; no deltas are accumulated.
 ## Cursor source access
 
 In the key editor, select the Cursor source explicitly. Keep any existing sources the key should still use. Restrict models using the public `cursor/<slug>` IDs if required. Clearing the selection revokes access to Cursor. Both HTTP Responses routes check the assignment, and the WebSocket path asks the client to retry over HTTP before processing file or conversation references.
+
+The [routing contract](spec.md) distinguishes configuration from discovery. For example, the key editor can offer a configured `cursor/fast` alias for `alpha` even when its only owner is paused. The client sees that alias once an eligible grant reports `alpha`. A reconnect replaces only that owner's observation. The pool verifies the model and grant again after resolving the route. No operator mapping or client policy is removed when a model disappears from the inventory.
+
+A fresh installation gets the managed source with the first verified inventory. A deleted source leaves a binding with no target; reconnecting does not recreate it. Existing manual configurations remain under operator control. Resolve ambiguous configurations and review disabled aliases in the source editor.

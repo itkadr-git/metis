@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from contextlib import AsyncExitStack
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, text
 
+from app.core.clients import cursor
 from app.core.clock import REAL_SCHEDULER
 from app.db.models import ModelSource, ModelSourceModel, RequestLog
 from app.db.session import SessionLocal
@@ -44,6 +46,18 @@ async def _create_cursor_source(client, overrides: dict | None = None) -> str:
     )
     assert response.status_code == 200, response.text
     return response.json()["id"]
+
+
+async def _confirm_cursor_mapping(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cursor, "fetch_user", AsyncMock(return_value=cursor.CursorUser(42)))
+    monkeypatch.setattr(
+        cursor, "exchange_user_api_key", AsyncMock(return_value=cursor.CursorExchangeResult("test-grant"))
+    )
+    usage = cursor.CursorUsageSnapshot(plan_usage=cursor.CursorPlanUsage())
+    monkeypatch.setattr(cursor, "fetch_current_period_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(cursor, "list_cursor_models", AsyncMock(return_value=("cursor-agent-v1",)))
+    response = await client.post("/api/provider-accounts/cursor/onboard", json={"apiKey": "test-personal"})
+    assert response.status_code == 200 and response.json()["account"]["sourceSetup"]["models"] == ["cursor/code"]
 
 
 def _install_synthetic_cursor(
@@ -93,6 +107,7 @@ async def test_cursor_json_and_stream_responses_use_source_and_log_transport(
 ) -> None:
     await _enable_api_key_auth(async_client)
     source_id = await _create_cursor_source(async_client)
+    await _confirm_cursor_mapping(async_client, monkeypatch)
     key = await _create_assigned_key(async_client, source_id)
     calls = _install_synthetic_cursor(monkeypatch)
     headers = {"Authorization": f"Bearer {key}"}

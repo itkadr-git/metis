@@ -1,7 +1,7 @@
 """Operator-facing dashboard HTTP surface for the provider account store.
 
 Expose account and activation lists, import, deletion and lifecycle
-transitions. Responses include identity, lifecycle, timestamps and Grok
+transitions. Responses include identity, lifecycle, timestamps and subscription
 setup facts. Credential material is never serialized. Validation failures
 use the generic dashboard envelope without echoing field values.
 
@@ -103,6 +103,7 @@ from app.modules.api_keys.service import ApiKeyInvalidError, ApiKeysService
 from app.modules.dashboard_auth.service import DASHBOARD_SESSION_COOKIE
 from app.modules.model_sources import grok_serving
 from app.modules.model_sources.catalog import grok_source_upstream_model_id
+from app.modules.model_sources.cursor_catalog import cursor_source_setups
 from app.modules.model_sources.forwarding import (
     ERROR_MODEL_SOURCE_RESPONSE_FAILED,
     ERROR_MODEL_SOURCE_RESPONSE_INVALID,
@@ -197,13 +198,16 @@ async def list_provider_accounts(
         rows = await context.repository.list(provider)
     except AccountProviderError as exc:
         raise _dashboard_error(exc) from exc
-    setups = await grok_source_setups(context.session, rows)
+    grok_setups = await grok_source_setups(context.session, rows)
+    cursor_setups = await cursor_source_setups(context.session, rows)
     accounts = [_view(context.repository, row) for row in rows]
     for account, row in zip(accounts, rows, strict=True):
         if account.provider == ProviderKey.GROK.value:
-            account.source_setup = setups.get(account.account_key)
-            if principal.has(Permission.ACCOUNTS_WRITE):
-                account.provider_account_ref = row.request_log_ref
+            account.source_setup = grok_setups.get(account.account_key)
+        elif account.provider == ProviderKey.CURSOR.value:
+            account.source_setup = cursor_setups.get(account.account_key)
+        if account.source_setup is not None and principal.has(Permission.ACCOUNTS_WRITE):
+            account.provider_account_ref = row.request_log_ref
     return ProviderAccountsResponse(accounts=accounts)
 
 
@@ -378,6 +382,7 @@ async def _import_cursor_account(
             "Cursor account could not be stored", code="cursor_onboarding_unavailable"
         ) from None
     stored = await _finish_onboarding(context, request, principal, result.account, "cursor_provider_account_onboarded")
+    stored.account.source_setup = result.setup
     return CursorAccountOnboardResponse(
         account=stored.account,
         created=stored.created,

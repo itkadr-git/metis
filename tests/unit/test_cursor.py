@@ -110,6 +110,188 @@ async def test_cursor_owner_uses_routed_client_and_filters_untrusted_display_ema
     assert response.released
 
 
+async def test_cursor_catalog_returns_only_eligible_base_ids_and_uses_personal_get() -> None:
+    secret = "personal-key"
+    max_variant = {"params": [], "displayName": secret, "isMaxMode": True}
+    standard_variant = {"params": [{"id": "reasoning", "value": "high"}], "displayName": "variant-only"}
+    response = _json_response(
+        {
+            "items": [
+                {
+                    "id": "Model.v2_fast-1",
+                    "displayName": secret,
+                    "description": secret,
+                    "aliases": [secret, "alias-only"],
+                    "variants": [{**standard_variant, "isDefault": True}, max_variant],
+                },
+                {"id": "max-only", "variants": [max_variant]},
+                {"id": "default-max", "variants": [standard_variant, {**max_variant, "isDefault": True}]},
+                {"id": "no-declared-default", "variants": [max_variant, standard_variant]},
+                {"id": "a", "variants": []},
+                {"id": "z" * 248},
+            ]
+        }
+    )
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    result = await cursor.list_cursor_models(api_key=secret, session=session, allow_direct_egress=True)
+
+    assert result == ("Model.v2_fast-1", "no-declared-default", "a", "z" * 248)
+    session.get.assert_called_once()
+    session.post.assert_not_called()
+    assert session.get.call_args.args == ("https://api.cursor.com/v1/models",)
+    options = session.get.call_args.kwargs
+    assert options["allow_redirects"] is False and options["raise_for_status"] is False
+    assert "json" not in options and options["timeout"].total == 30
+    assert options["headers"] == {"Accept": "application/json", "Authorization": f"Bearer {secret}"}
+    assert response.released
+
+
+async def test_cursor_catalog_requires_egress_opt_in() -> None:
+    session = Mock(spec=aiohttp.ClientSession)
+    with pytest.raises(cursor.CursorClientError, match="requires allow_direct_egress=True") as exc:
+        await cursor.list_cursor_models(api_key="personal-key", session=session)
+    assert exc.value.code == "egress_not_allowed"
+    session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [200, 307])
+async def test_cursor_catalog_routed_get_disables_redirect_and_fallback(status: int) -> None:
+    primary = ResolvedProxyEndpoint("first", "http", "first.test", 8080)
+    fallback = ResolvedProxyEndpoint("second", "http", "second.test", 8080)
+    route = ResolvedUpstreamRoute("proxy", "pool", primary, (fallback,))
+    response = _json_response({"items": [{"id": "base"}]}, status)
+    client = Mock(spec=CodexClient, request=AsyncMock(return_value=response))
+    session = Mock(spec=aiohttp.ClientSession)
+    if status == 200:
+        assert await cursor.list_cursor_models(
+            api_key="personal-key", route=route, codex_client=client, session=session
+        ) == ("base",)
+    else:
+        with pytest.raises(cursor.CursorClientError) as exc:
+            await cursor.list_cursor_models(api_key="personal-key", route=route, codex_client=client, session=session)
+        assert exc.value.code == "http_307"
+    client.request.assert_awaited_once()
+    request = client.request.await_args
+    assert request.args == ("GET", "https://api.cursor.com/v1/models")
+    assert request.kwargs["route"] == ResolvedUpstreamRoute("proxy", "pool", primary)
+    assert request.kwargs["allow_redirects"] is False and request.kwargs["buffer_response"] is False
+    assert request.kwargs["headers"]["Authorization"] == "Bearer personal-key"
+    assert "json" not in request.kwargs
+    session.get.assert_not_called()
+    assert response.released
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429, 503])
+async def test_cursor_catalog_http_errors_hide_provider_text(status: int, caplog: pytest.LogCaptureFixture) -> None:
+    secret, provider_message = "personal-key", "private provider text"
+    response = _json_response({"code": secret, "message": provider_message}, status)
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.list_cursor_models(api_key=secret, session=session, allow_direct_egress=True)
+    assert exc.value.code == f"http_{status}" and exc.value.status_code == status
+    output = caplog.text + repr(exc.value) + "".join(traceback.format_exception(exc.value))
+    assert secret not in output and provider_message not in output
+    session.get.assert_called_once()
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+    assert response.released
+
+
+async def test_cursor_catalog_transport_error_hides_provider_text(caplog: pytest.LogCaptureFixture) -> None:
+    secret = "personal-key"
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(side_effect=aiohttp.ClientConnectionError(secret)))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.list_cursor_models(api_key=secret, session=session, allow_direct_egress=True)
+    assert exc.value.code == "transport_error" and exc.value.status_code is None
+    assert secret not in caplog.text + "".join(traceback.format_exception(exc.value))
+    session.get.assert_called_once()
+
+
+@pytest.mark.parametrize("body", [b"not JSON", b"[]", b"{}", b'{"items":{}}', b'{"items":[]}'])
+async def test_cursor_catalog_rejects_malformed_envelopes(body: bytes) -> None:
+    response = FakeResponse(200, body)
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True)
+    assert exc.value.code == "invalid_response"
+    assert response.released
+
+
+@pytest.mark.parametrize(
+    "bad_item",
+    [
+        None,
+        {},
+        {"id": True},
+        {"id": ""},
+        {"id": " base "},
+        {"id": "cursor/base"},
+        {"id": "a/other"},
+        {"id": ".a"},
+        {"id": "a-"},
+        {"id": "а"},
+        {"id": "a" * 249},
+        {"id": "good", "variants": None},
+        {"id": "good", "variants": [None]},
+        {"id": "good", "variants": [{"isMaxMode": "false"}]},
+        {"id": "good", "variants": [{"isDefault": 1}]},
+        {"id": "existing", "variants": [{"isMaxMode": True}]},
+        {"id": "echo-PERSONAL-KEY"},
+    ],
+)
+async def test_cursor_catalog_rejects_bad_entries_without_partial_inventory(
+    bad_item: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret = "personal-key"
+    response = _json_response({"items": [{"id": "existing"}, bad_item]})
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError) as exc:
+        await cursor.list_cursor_models(api_key=secret, session=session, allow_direct_egress=True)
+    assert exc.value.code == "invalid_response" and exc.value.status_code == 200
+    output = caplog.text + repr(exc.value) + "".join(traceback.format_exception(exc.value))
+    assert secret not in output.lower() and "existing" not in output
+    assert response.released
+
+
+async def test_cursor_catalog_rejects_all_max_inventory() -> None:
+    response = _json_response({"items": [{"id": "base", "variants": [{"isMaxMode": True}]}]})
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    with pytest.raises(cursor.CursorClientError, match="no eligible IDs") as exc:
+        await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True)
+    assert exc.value.code == "invalid_response"
+    assert response.released
+
+
+@pytest.mark.parametrize("count", [512, 513])
+async def test_cursor_catalog_item_limit(count: int) -> None:
+    ids = tuple(f"model-{i}" for i in range(count))
+    response = _json_response({"items": [{"id": model_id} for model_id in ids]})
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    if count == 512:
+        assert await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True) == ids
+    else:
+        with pytest.raises(cursor.CursorClientError) as exc:
+            await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True)
+        assert exc.value.code == "invalid_response"
+    assert response.released
+
+
+@pytest.mark.parametrize("extra", [b"", b" "])
+async def test_cursor_catalog_byte_limit_is_separate_and_stops_at_overflow(extra: bytes) -> None:
+    limit = 256 * 1024
+    body = b'{"items":[{"id":"base"}]}'.ljust(limit) + extra
+    response = FakeResponse(200, body)
+    session = Mock(spec=aiohttp.ClientSession, get=Mock(return_value=response))
+    if extra:
+        with pytest.raises(cursor.CursorClientError, match="size limit") as exc:
+            await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True)
+        assert exc.value.code == "invalid_response"
+    else:
+        result = await cursor.list_cursor_models(api_key="personal-key", session=session, allow_direct_egress=True)
+        assert result == ("base",)
+    assert response.bytes_read == limit + len(extra)
+    assert response.released
+
+
 async def test_exchange_uses_shared_session_and_connect_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     response = _json_response({"accessToken": "access"})
     session = _session(response)

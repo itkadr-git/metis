@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { CursorSourceSetupSummary } from "@/features/provider-accounts/components/cursor-source-setup-summary";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useCursorBrowserLogin } from "@/features/provider-accounts/hooks/use-cursor-browser-login";
@@ -21,7 +22,7 @@ function CursorSummary({ result }: { result: CursorAccountOnboardResponse }) {
         ? "providerAccounts.onboardDialog.cursor.successCreated"
         : "providerAccounts.onboardDialog.cursor.successReimported")}</p>
       {result.account.email && <p className="break-words">{result.account.email}</p>}
-      <p>{t("providerAccounts.onboardDialog.cursor.modelAccess")}</p>
+      <CursorSourceSetupSummary setup={result.account.sourceSetup} />
       <h3 className="font-medium">{t("providerAccounts.onboardDialog.cursor.usageTitle")}</h3>
       <dl className="grid grid-cols-2 gap-2">
         <dt>{t("providerAccounts.onboardDialog.cursor.usage.cycle")}</dt>
@@ -53,6 +54,7 @@ const browserErrors: Record<string, string> = {
 };
 
 function cursorErrorKey(code: string | null, browser = false) {
+  if (code === "cursor_catalog_unavailable") return "providerAccounts.cursorSetup.catalogUnavailable";
   if (code === "cursor_user_identity_required") return "providerAccounts.onboardDialog.cursor.identityRequired";
   if (code === "cursor_identity_conflict") return "providerAccounts.onboardDialog.cursor.identityConflict";
   return browser

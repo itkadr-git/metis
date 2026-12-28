@@ -7,13 +7,13 @@ only as `TokenEncryptor` ciphertext, lifecycle state stored as declared
 read. Serving can restrict its candidates to current grants with matching
 model observations; the caller owns selection and cooldowns.
 
-The rest of this module stays a pure domain layer; only this file knows about
-the ORM and the database.
+Model inventory writes share this transaction through catalog_repository.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -82,12 +82,16 @@ def _confirmed_model_accounts(provider_key: str, now: datetime) -> Select[Provid
     )
 
 
-async def confirmed_provider_models(session: AsyncSession, provider_key: ProviderKey) -> set[str]:
+async def confirmed_provider_models(
+    session: AsyncSession, provider_key: ProviderKey, *, allowed_account_keys: set[str] | None = None
+) -> set[str]:
     stmt = (
         _confirmed_model_accounts(provider_key.value, utcnow())
         .with_only_columns(ProviderAccountModelCapability.upstream_model, maintain_column_froms=True)
         .distinct()
     )
+    if allowed_account_keys is not None:
+        stmt = stmt.where(ProviderAccount.account_key.in_(allowed_account_keys))
     return set(await session.scalars(stmt))
 
 
@@ -112,6 +116,15 @@ class ProviderAccountRepository:
         self._encryptor = encryptor
         self._registry = registry
 
+    @asynccontextmanager
+    async def import_transaction(self) -> AsyncGenerator[AsyncSession]:
+        try:
+            yield self._session
+            await self._session.commit()
+        except BaseException:
+            await self._session.rollback()
+            raise
+
     async def upsert(
         self,
         snapshot: ProviderAccountSnapshot,
@@ -125,6 +138,7 @@ class ProviderAccountRepository:
         last_refresh: datetime | None = None,
         access_expires_at: datetime | None = None,
         provider_project_id: str | None = None,
+        commit: bool = True,
     ) -> ProviderAccount:
         """Insert or fully replace the store row for `snapshot`'s identity.
 
@@ -166,7 +180,7 @@ class ProviderAccountRepository:
             )
             self._session.add(row)
         else:
-            if descriptor.key is ProviderKey.GROK and row.request_log_ref is None:
+            if descriptor.key in (ProviderKey.GROK, ProviderKey.CURSOR) and row.request_log_ref is None:
                 row.request_log_ref = uuid4().hex
             row.email = email
             row.display_name = display_name
@@ -181,7 +195,8 @@ class ProviderAccountRepository:
         await self._session.flush()
         await self._session.refresh(row)
         self._session.expunge(row)
-        await self._session.commit()
+        if commit:
+            await self._session.commit()
         return row
 
     async def get(self, provider_key: ProviderKey | str, account_key: str) -> ProviderAccount | None:

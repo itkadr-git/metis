@@ -8,7 +8,7 @@ import {
   startGrokDeviceAuth,
 } from "@/features/provider-accounts/api";
 import {
-  invalidateGrokModelQueries,
+  invalidateProviderModelQueries,
   invalidateProviderAccounts,
 } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import type {
@@ -185,7 +185,7 @@ export function useGrokDeviceAuth({ onSuccess }: UseGrokDeviceAuthOptions = {}) 
           toast.warning(t(`providerAccounts.grokSetup.status.${status}`));
         }
       }
-      if (outcome.sourceSetup) invalidateGrokModelQueries(queryClient);
+      if (outcome.sourceSetup) invalidateProviderModelQueries(queryClient);
       void invalidateProviderAccounts(queryClient);
       onSuccessRef.current?.(setupAccountKey);
       return;

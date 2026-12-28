@@ -1,7 +1,7 @@
 """Dashboard API schemas for the provider account store surface.
 
-Request and response models carry identity, metadata, lifecycle state and
-timestamps only. Credential values appear on the onboard request alone and
+Account views carry identity, metadata, lifecycle, timestamps and subscription
+setup facts. Credential values appear on the onboard request alone and
 are forwarded verbatim to the onboarding service; no response schema has a
 token field, so no plaintext token -- and no stored ciphertext -- can ever
 be rendered by this surface. Validation failures answer the generic
@@ -103,6 +103,15 @@ class GrokBillingObservation(DashboardModel):
     observed_at: datetime
 
 
+class CursorSourceSetup(DashboardModel):
+    status: Literal[
+        "configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required"
+    ]
+    source_id: str | None = None
+    models: list[str] = Field(default_factory=list)
+    last_success_at: datetime | None = None
+
+
 class GrokSourceSetup(DashboardModel):
     status: GrokSetupStatus
     source_id: str | None = None
@@ -152,7 +161,9 @@ class ProviderAccountView(DashboardModel):
     last_refresh: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    source_setup: GrokSourceSetup | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_setup: GrokSourceSetup | CursorSourceSetup | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     provider_account_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 

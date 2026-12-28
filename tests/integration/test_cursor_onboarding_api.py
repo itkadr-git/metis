@@ -19,6 +19,7 @@ from app.core.exceptions import DashboardPermissionError
 from app.db.models import AuditLog, ProviderAccount
 from app.db.session import SessionLocal
 from app.modules.account_providers.onboarding import ProviderAccountOnboardingService
+from app.modules.model_sources.repository import ModelSourcesRepository
 
 pytestmark = pytest.mark.integration
 URL = "/api/provider-accounts/cursor/onboard"
@@ -34,6 +35,7 @@ PAYLOAD = {"accountKey": KEY, "apiKey": API_KEY}
 def personal_key(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     owner = AsyncMock(return_value=cursor.CursorUser(42, "owner@example.org"))
     monkeypatch.setattr(cursor, "fetch_user", owner)
+    monkeypatch.setattr(cursor, "list_cursor_models", AsyncMock(return_value=("code-small",)))
     return owner
 
 
@@ -89,6 +91,44 @@ async def test_verified_owner_preserves_alias_and_pause(
     listing = await async_client.get("/api/provider-accounts?provider=cursor")
     (account,) = listing.json()["accounts"]
     assert (account["state"], account["accountKey"], account["email"]) == ("paused", "work", "new@example.org")
+
+
+@pytest.mark.parametrize("failure", ["error", "empty", "reflected", "storage"])
+async def test_catalog_failure_preserves_working_connection(
+    async_client: AsyncClient,
+    upstream: tuple[AsyncMock, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    first = await async_client.post(URL, json=PAYLOAD)
+    assert first.status_code == 200
+    before = (await async_client.get("/api/provider-accounts")).json()
+    before_sources = (await async_client.get("/api/model-sources/")).json()
+    catalog = AsyncMock(return_value=("different-model",))
+    if failure == "error":
+        catalog.side_effect = cursor.CursorClientError("invalid_response", TEXT)
+    elif failure == "empty":
+        catalog.return_value = ()
+    elif failure == "reflected":
+        catalog.return_value = (f"model-{ROTATED}",)
+    monkeypatch.setattr(cursor, "list_cursor_models", catalog)
+    with monkeypatch.context() as changes:
+        if failure == "storage":
+            changes.setattr(
+                ModelSourcesRepository, "cursor_configuration", AsyncMock(side_effect=SQLAlchemyError(TEXT))
+            )
+        result = await async_client.post(URL, json=PAYLOAD)
+    assert result.status_code == (503 if failure == "storage" else 502)
+    code = "cursor_onboarding_unavailable" if failure == "storage" else "cursor_catalog_unavailable"
+    assert result.json()["error"]["code"] == code
+    assert (await async_client.get("/api/provider-accounts")).json() == before
+    assert (await async_client.get("/api/model-sources/")).json() == before_sources
+    async with SessionLocal() as session:
+        (row,) = (await session.scalars(select(ProviderAccount))).all()
+        assert TokenEncryptor().decrypt(row.access_token_encrypted) == TOKEN
+    assert len(await _audits()) == 1
+    _assert_safe(result.text + caplog.text)
 
 
 @pytest.mark.parametrize(("next_user", "alias"), [(43, "work"), (42, "other")])

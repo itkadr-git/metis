@@ -13,7 +13,11 @@ from app.modules.proxy import api as proxy_api
 from app.modules.proxy.service import ProxyService
 from tests.integration.model_source_helpers import _create_model_source, _enable_api_key_auth
 from tests.integration.test_api_key_source_policy import _key, _policy
-from tests.integration.test_cursor_subscription_responses import _create_cursor_source, _install_synthetic_cursor
+from tests.integration.test_cursor_subscription_responses import (
+    _confirm_cursor_mapping,
+    _create_cursor_source,
+    _install_synthetic_cursor,
+)
 from tests.integration.test_http_responses_bridge import (
     _install_proxy_settings,
     _make_app_settings,
@@ -58,6 +62,7 @@ async def test_cursor_source_scope_grant_restriction_and_revocation(async_client
     settings.http_downstream_transport_policy = "always_http" if transport == "http" else "always_websocket"
     _install_proxy_settings(monkeypatch, app_settings=_make_app_settings(enabled=True), dashboard_settings=settings)
     source_id = await _create_cursor_source(async_client)
+    await _confirm_cursor_mapping(async_client, monkeypatch)
     key = await _key(async_client, [], allowedModels=[_MODEL], weeklyTokenLimit=10000)
     headers = {"Authorization": f"Bearer {key['key']}"}
     key_path = f"/api/api-keys/{key['id']}"

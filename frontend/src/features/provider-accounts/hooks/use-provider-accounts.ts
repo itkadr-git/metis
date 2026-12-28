@@ -11,10 +11,11 @@ import {
   previewGrokCatalog,
   setProviderAccountState,
 } from "@/features/provider-accounts/api";
-import type {
-  CursorAccountOnboardRequest,
-  ProviderAccountOnboardRequest,
-  ProviderAccountState,
+import {
+  CURSOR_PROVIDER_KEY,
+  type CursorAccountOnboardRequest,
+  type ProviderAccountOnboardRequest,
+  type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
 
 export function invalidateProviderAccounts(queryClient: ReturnType<typeof useQueryClient>) {
@@ -23,10 +24,15 @@ export function invalidateProviderAccounts(queryClient: ReturnType<typeof useQue
 
 const PROVIDER_ACCOUNT_LIST_KEY = ["provider-accounts", "list"] as const;
 
-export function invalidateGrokModelQueries(queryClient: ReturnType<typeof useQueryClient>) {
+export function invalidateProviderModelQueries(queryClient: ReturnType<typeof useQueryClient>) {
   void queryClient.invalidateQueries({ queryKey: ["model-sources", "list"] });
   void queryClient.invalidateQueries({ queryKey: ["api-keys", "list"] });
   void queryClient.invalidateQueries({ queryKey: ["models"] });
+}
+
+export function invalidateCursorSetupQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  invalidateProviderModelQueries(queryClient);
+  void invalidateProviderAccounts(queryClient);
 }
 
 export function useGrokCatalogPreview(accountKey: string, sourceId?: string) {
@@ -53,7 +59,7 @@ export function useGrokCatalogApply() {
       else toast.warning(t("providerAccounts.grokSetup.status.review_required"));
     },
     onSettled: () => {
-      invalidateGrokModelQueries(queryClient);
+      invalidateProviderModelQueries(queryClient);
       return invalidateProviderAccounts(queryClient);
     },
   });
@@ -91,13 +97,14 @@ export function useProviderAccountMutations() {
   const deleteMutation = useMutation({
     mutationFn: ({ provider, accountKey }: { provider: string; accountKey: string }) =>
       deleteProviderAccount(provider, accountKey),
-    onSuccess: (data) => {
+    onSuccess: (data, { provider }) => {
       toast.success(
         data.removed
           ? t("providerAccounts.toasts.deleted")
           : t("providerAccounts.toasts.deleteAbsent"),
       );
-      void invalidateProviderAccounts(queryClient);
+      if (provider === CURSOR_PROVIDER_KEY) invalidateCursorSetupQueries(queryClient);
+      else void invalidateProviderAccounts(queryClient);
     },
     onError: (error: Error) => {
       toast.error(error.message || t("providerAccounts.toasts.deleteFailed"));
@@ -114,13 +121,14 @@ export function useProviderAccountMutations() {
       accountKey: string;
       state: ProviderAccountState;
     }) => setProviderAccountState(provider, accountKey, state),
-    onSuccess: (data) => {
+    onSuccess: (data, { provider }) => {
       toast.success(
         data.changed
           ? t("providerAccounts.toasts.stateChanged")
           : t("providerAccounts.toasts.stateUnchanged"),
       );
-      void invalidateProviderAccounts(queryClient);
+      if (provider === CURSOR_PROVIDER_KEY) invalidateCursorSetupQueries(queryClient);
+      else void invalidateProviderAccounts(queryClient);
     },
     onError: (error: Error) => {
       toast.error(error.message || t("providerAccounts.toasts.stateFailed"));
@@ -137,9 +145,7 @@ export function useCursorOnboard() {
     networkMode: "always",
     gcTime: 0,
     retry: false,
-    onSuccess: () => {
-      void invalidateProviderAccounts(queryClient);
-    },
+    onSuccess: () => invalidateCursorSetupQueries(queryClient),
   });
 
   async function onboardCursor(payload: CursorAccountOnboardRequest) {

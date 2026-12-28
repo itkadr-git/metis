@@ -124,6 +124,7 @@ class ServingSelection:
     exclusive: bool = False
     preference: ServingPreference | None = field(default=None, repr=False)
     required_owner: ServingOwner | None = field(default=None, repr=False)
+    allowed_account_keys: frozenset[str] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +276,7 @@ class ProviderServingPool:
                 owner is None
                 or owner.matches(provider_value, row.account_key, row.last_refresh, row.access_token_encrypted)
             )
+            and (selection.allowed_account_keys is None or row.account_key in selection.allowed_account_keys)
             and repo.to_snapshot(row).state is ProviderAccountState.ACTIVE
             and self._cooldown_until.get((provider_value, row.account_key), _NEVER_COOLED) <= now
             and (expires_after is None or row.access_expires_at is None or row.access_expires_at > expires_after)

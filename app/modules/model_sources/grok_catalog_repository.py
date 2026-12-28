@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Select, delete, insert, literal, or_, select, text, update
+from sqlalchemy import Select, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +19,8 @@ from app.db.models import (
     ProviderAccountBillingSnapshot,
     ProviderModelSourceBinding,
 )
-from app.db.models import ProviderAccountModelCapability as Capability
 from app.db.models import ProviderAccountModelSync as Sync
+from app.modules.account_providers.catalog_repository import model_observations, replace_capabilities
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.states import ProviderAccountState
 from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
@@ -126,40 +125,11 @@ class GrokCatalogRepository:
             await self._session.execute(pending.values(status="superseded"))
             return False
         if models:
-            await self._session.execute(
-                delete(Capability).where(
-                    Capability.provider_key == _PROVIDER,
-                    Capability.account_key == attempt.account_key,
-                )
-            )
-            await self._session.execute(
-                insert(Capability),
-                [
-                    {"provider_key": _PROVIDER, "account_key": attempt.account_key, "upstream_model": model}
-                    for model in models
-                ],
-            )
+            await replace_capabilities(self._session, ProviderKey.GROK, attempt.account_key, models)
         return True
 
     async def observations(self, account_keys: Sequence[str]) -> tuple[dict[str, Sync], dict[str, set[str]]]:
-        attempts = await self._session.scalars(
-            select(Sync)
-            .where(
-                Sync.provider_key == _PROVIDER,
-                Sync.account_key.in_(account_keys),
-            )
-            .execution_options(populate_existing=True)
-        )
-        rows = await self._session.execute(
-            select(Capability.account_key, Capability.upstream_model).where(
-                Capability.provider_key == _PROVIDER,
-                Capability.account_key.in_(account_keys),
-            )
-        )
-        models: dict[str, set[str]] = defaultdict(set)
-        for account_key, model in rows:
-            models[account_key].add(model)
-        return {row.account_key: row for row in attempts}, models
+        return await model_observations(self._session, ProviderKey.GROK, account_keys)
 
     async def billing_observations(self, account_keys: Sequence[str]) -> dict[str, ProviderAccountBillingSnapshot]:
         rows = await self._session.scalars(

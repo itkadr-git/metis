@@ -59,6 +59,12 @@ export const GrokSourceSetupSchema = z.object({
 });
 export type GrokSourceSetup = z.infer<typeof GrokSourceSetupSchema>;
 
+const CursorSourceSetupSchema = GrokSourceSetupSchema.omit({ billing: true }).extend({
+  status: z.enum([
+    "configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required",
+  ]),
+});
+
 const GrokSourceIdSchema = z.string().min(1).max(255).regex(/\S/);
 const GrokRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -131,8 +137,16 @@ export const ProviderAccountSchema = z.object({
 });
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
 
+const CursorProviderAccountSchema = ProviderAccountSchema.extend({
+  provider: z.literal(CURSOR_PROVIDER_KEY),
+  sourceSetup: CursorSourceSetupSchema.nullish(),
+});
+
 export const ProviderAccountsResponseSchema = z.object({
-  accounts: z.array(ProviderAccountSchema),
+  accounts: z.array(z.union([
+    CursorProviderAccountSchema,
+    ProviderAccountSchema.extend({ provider: z.string().refine((provider) => provider !== CURSOR_PROVIDER_KEY) }),
+  ])),
 });
 
 export const ProviderAccountOnboardRequestSchema = z.object({
@@ -186,6 +200,7 @@ const CursorUsageSchema = z.object({
 });
 
 export const CursorAccountOnboardResponseSchema = ProviderAccountOnboardResponseSchema.extend({
+  account: CursorProviderAccountSchema,
   usage: CursorUsageSchema,
 });
 export type CursorAccountOnboardResponse = z.infer<typeof CursorAccountOnboardResponseSchema>;

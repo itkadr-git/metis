@@ -172,6 +172,19 @@ describe("RecentRequestsTable", () => {
     expect(screen.getByText("— cached")).toBeInTheDocument();
   });
 
+  it("labels Cursor account references consistently and hides them after losing access", () => {
+    renderGrokRequest({ model: "cursor/code", modelSourceKind: "cursor_subscription", routeReason: "rotation" });
+    expect(screen.getByText("a1b2c3d4…")).toHaveAttribute("title", "Cursor account ID");
+    const dialog = within(openRequestDetails());
+    expect(dialog.getByText("Cursor account ID")).toBeVisible();
+    expect(dialog.getByText("Cursor account selection reason")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Copy Cursor account ID" })).toBeVisible();
+    expect(dialog.queryByText(/Grok/)).not.toBeInTheDocument();
+    act(() => useAuthStore.setState({ permissions: [] }));
+    expect(dialog.queryByText(GROK_REF)).not.toBeInTheDocument();
+    expect(screen.queryByText("a1b2c3d4…")).not.toBeInTheDocument();
+  });
+
   it("shows the Grok reference prefix and copies the full reference from details", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("isSecureContext", true);

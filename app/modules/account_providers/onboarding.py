@@ -34,9 +34,8 @@ repository arguments that the repository encrypts. Nothing in this module
 logs, and no result, snapshot, or error carries a credential value;
 persistence stays ciphertext-only inside the repository.
 
-No routes, no request serving, no dashboard surface: exposing onboarding
-over HTTP/UI is a later integration change that also wires the context
-provider.
+The default operation commits one import. A caller composing an atomic
+import with other writes owns the transaction when passing commit=False.
 """
 
 from __future__ import annotations
@@ -203,7 +202,7 @@ class ProviderAccountOnboardingService:
         self._repository = repository
         self._registry = registry
 
-    async def onboard_account(self, request: ProviderAccountImport) -> OnboardedProviderAccount:
+    async def onboard_account(self, request: ProviderAccountImport, *, commit: bool = True) -> OnboardedProviderAccount:
         """Validate and persist one provider account import, idempotently.
 
         Resolves the provider through the registry, refuses a duplicate
@@ -235,6 +234,7 @@ class ProviderAccountOnboardingService:
             identity_subject=request.identity_subject,
             access_expires_at=request.access_expires_at,
             provider_project_id=request.provider_project_id,
+            commit=commit,
         )
         return OnboardedProviderAccount(
             snapshot=self._repository.to_snapshot(row),

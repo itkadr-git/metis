@@ -38,6 +38,7 @@ class Approval:
         self.started = 0
         self.exchange = AsyncMock(return_value=cursor.CursorExchangeResult(TOKEN))
         self.verify = AsyncMock(return_value=cursor.CursorUser(42, "owner@example.org"))
+        self.catalog = AsyncMock(return_value=("browser-code",))
         self.proof = AsyncMock(
             return_value=cursor.CursorUsageSnapshot(plan_usage=cursor.CursorPlanUsage(remaining=400))
         )
@@ -59,6 +60,7 @@ def approval(monkeypatch: pytest.MonkeyPatch) -> Approval:
     monkeypatch.setattr(cursor, "fetch_user", attempt.verify)
     monkeypatch.setattr(cursor, "exchange_user_api_key", attempt.exchange)
     monkeypatch.setattr(cursor, "fetch_current_period_usage", attempt.proof)
+    monkeypatch.setattr(cursor, "list_cursor_models", attempt.catalog)
     return attempt
 
 
@@ -109,6 +111,8 @@ async def test_personal_approval_imports_once(
     approval.verify.assert_awaited_once_with(api_key=KEY, allow_direct_egress=True)
     approval.exchange.assert_awaited_once_with(api_key=KEY, allow_direct_egress=True)
     approval.proof.assert_awaited_once_with(access_token=TOKEN, allow_direct_egress=True)
+    approval.catalog.assert_awaited_once_with(api_key=KEY, allow_direct_egress=True)
+    assert body["account"]["sourceSetup"]["models"] == ["cursor/browser-code"]
     replay = await async_client.post(f"{BASE}/poll", json=flow)
     assert replay.status_code == 404
     assert await drain_audit_log_tasks(5.0)
@@ -205,9 +209,10 @@ async def test_shutdown_reaps_waiting_helper(
     await _no_writes()
 
 
+@pytest.mark.parametrize("stage", ["proof", "catalog"])
 @pytest.mark.parametrize("stop", ["cancel", "expiry"])
 async def test_late_proof_cannot_write_after_stop(
-    stop: str, async_client: AsyncClient, app_instance: FastAPI, approval: Approval
+    stage: str, stop: str, async_client: AsyncClient, app_instance: FastAPI, approval: Approval
 ) -> None:
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -219,7 +224,16 @@ async def test_late_proof_cannot_write_after_stop(
 
     if stop == "expiry":
         app_instance.state.cursor_approvals = CursorApprovals(lifetime=0.35)
-    approval.proof.side_effect = held_proof
+
+    async def held_catalog(**_: object) -> tuple[str, ...]:
+        entered.set()
+        await release.wait()
+        return ("browser-code",)
+
+    if stage == "proof":
+        approval.proof.side_effect = held_proof
+    else:
+        approval.catalog.side_effect = held_catalog
     flow = await _start(async_client)
     approval.approve.set()
     await approval.finished.wait()

@@ -2894,7 +2894,7 @@ class HttpBridgeRetryCircuit(Base):
 
 
 def _new_request_log_ref(context: DefaultExecutionContext) -> str | None:
-    if context.get_current_parameters().get("provider_key") == ProviderKey.GROK.value:
+    if context.get_current_parameters().get("provider_key") in (ProviderKey.GROK.value, ProviderKey.CURSOR.value):
         return uuid.uuid4().hex
     return None
 

@@ -1,4 +1,4 @@
-"""Cursor personal identity, API-key exchange, IDE token refresh and billing-period usage."""
+"""Cursor personal identity, model discovery, API-key exchange, IDE token refresh and usage."""
 
 from __future__ import annotations
 
@@ -38,6 +38,12 @@ CURSOR_USAGE_PATH: Final = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
 CURSOR_PUBLIC_CLIENT_ID: Final = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
 CURSOR_CONNECT_PROTOCOL_VERSION: Final = "1"
 CURSOR_RESPONSE_MAX_BYTES: Final = 64 * 1024
+_CURSOR_CATALOG_MAX_BYTES: Final = 256 * 1024
+_CURSOR_CATALOG_MAX_ITEMS: Final = 512
+# Match the public model source grammar; this client returns the unprefixed upstream ID.
+_CURSOR_MODEL_ID_PREFIX: Final = "cursor/"
+_CURSOR_MODEL_SLUG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_CURSOR_MODEL_SLUG_MAX_LENGTH: Final = 255 - len(_CURSOR_MODEL_ID_PREFIX)
 _CURSOR_READ_CHUNK_BYTES: Final = 4096
 _CURSOR_TIMEOUT_SECONDS: Final = 30.0
 _CURSOR_MAX_SAFE_INT: Final = 9_007_199_254_740_991
@@ -176,6 +182,77 @@ async def fetch_user(
     ):
         email = None
     return CursorUser(user_id, email)
+
+
+async def list_cursor_models(
+    *,
+    api_key: str,
+    session: aiohttp.ClientSession | None = None,
+    route: ResolvedUpstreamRoute | None = None,
+    codex_client: CodexClient | None = None,
+    allow_direct_egress: bool = False,
+) -> tuple[str, ...]:
+    """Return canonical upstream base IDs in catalog order."""
+    try:
+        data, status = await _request_json(
+            "https://api.cursor.com/v1/models",
+            operation="Cursor model discovery",
+            headers={"Accept": "application/json", "Authorization": f"Bearer {api_key}"},
+            payload=None,
+            oauth=False,
+            session=session,
+            route=route,
+            codex_client=codex_client,
+            allow_direct_egress=allow_direct_egress,
+            response_max_bytes=_CURSOR_CATALOG_MAX_BYTES,
+        )
+    except ValueError:
+        raise CursorClientError(
+            "egress_not_allowed", "Direct Cursor model discovery requires allow_direct_egress=True"
+        ) from None
+
+    items = data.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= _CURSOR_CATALOG_MAX_ITEMS:
+        raise _invalid_response("Cursor model discovery returned an invalid inventory", status)
+    models: list[str] = []
+    seen: set[str] = set()
+    credential = api_key.lower()
+    for item in items:
+        if not isinstance(item, dict):
+            raise _invalid_response("Cursor model discovery returned an invalid item", status)
+        model_id = item.get("id")
+        if (
+            not isinstance(model_id, str)
+            or len(model_id) > _CURSOR_MODEL_SLUG_MAX_LENGTH
+            or not _CURSOR_MODEL_SLUG.fullmatch(model_id)
+            or credential in f"{_CURSOR_MODEL_ID_PREFIX}{model_id}".lower()
+        ):
+            raise _invalid_response("Cursor model discovery returned an invalid model ID", status)
+        if model_id in seen:
+            raise _invalid_response("Cursor model discovery returned a duplicate model ID", status)
+        seen.add(model_id)
+        if not _catalog_requires_max(item.get("variants", []), status):
+            models.append(model_id)
+    if not models:
+        raise _invalid_response("Cursor model discovery returned no eligible IDs", status)
+    return tuple(models)
+
+
+def _catalog_requires_max(variants: JsonValue, status: int) -> bool:
+    if not isinstance(variants, list):
+        raise _invalid_response("Cursor model discovery returned invalid variants", status)
+    has_standard = not variants
+    has_max_default = False
+    for variant in variants:
+        if not isinstance(variant, dict):
+            raise _invalid_response("Cursor model discovery returned invalid variants", status)
+        is_max = variant.get("isMaxMode", False)
+        is_default = variant.get("isDefault", False)
+        if not isinstance(is_max, bool) or not isinstance(is_default, bool):
+            raise _invalid_response("Cursor model discovery returned invalid variant flags", status)
+        has_standard |= not is_max
+        has_max_default |= is_max and is_default
+    return not has_standard or has_max_default
 
 
 async def exchange_user_api_key(
@@ -336,9 +413,9 @@ def _reject_json_constant(_: str) -> Never:
     raise _NonJSONConstant
 
 
-async def _read_json(response: _StreamingResponse) -> JsonObject | None:
+async def _read_json(response: _StreamingResponse, *, max_bytes: int) -> JsonObject | None:
     body = bytearray()
-    while remaining := CURSOR_RESPONSE_MAX_BYTES - len(body):
+    while remaining := max_bytes - len(body):
         chunk = await response.content.read(min(remaining, _CURSOR_READ_CHUNK_BYTES))
         if not chunk:
             break
@@ -423,6 +500,7 @@ async def _request_json(
     route: ResolvedUpstreamRoute | None,
     codex_client: CodexClient | None,
     allow_direct_egress: bool,
+    response_max_bytes: int = CURSOR_RESPONSE_MAX_BYTES,
 ) -> tuple[JsonObject, int]:
     require_route_or_direct_egress_opt_in(route=route, allow_direct_egress=allow_direct_egress, operation=operation)
     timeout = aiohttp.ClientTimeout(total=_CURSOR_TIMEOUT_SECONDS)
@@ -450,7 +528,7 @@ async def _request_json(
                         **refresh_options,
                     ) as response:
                         status = response.status
-                        data = await _read_json(response)
+                        data = await _read_json(response, max_bytes=response_max_bytes)
             else:
                 if route.fallbacks:
                     route = replace(route, fallbacks=())
@@ -458,7 +536,7 @@ async def _request_json(
                     codex_client, route, url, payload, headers, timeout, refresh_options
                 ) as response:
                     status = response.status
-                    data = await _read_json(response)
+                    data = await _read_json(response, max_bytes=response_max_bytes)
     except (
         aiohttp.ClientError,
         CodexTransportError,

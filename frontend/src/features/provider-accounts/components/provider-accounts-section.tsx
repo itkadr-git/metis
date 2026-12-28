@@ -32,6 +32,7 @@ import {
   useProviderAccounts,
 } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import {
+  CURSOR_PROVIDER_KEY,
   PROVIDER_ACCOUNT_PROVIDERS,
   GROK_PROVIDER_KEY,
   type ProviderAccount,
@@ -40,6 +41,7 @@ import {
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatDateTimeInline } from "@/utils/formatters";
 
+import { CursorSourceSetupSummary } from "./cursor-source-setup-summary";
 import { GrokAccessDialog } from "./grok-access-dialog";
 import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
 import { GrokSourceSetupControls } from "./grok-source-setup-controls";
@@ -87,6 +89,8 @@ function ProviderAccountRow({
   const { t } = useTranslation();
   const stateLabel = t(`providerAccounts.states.${account.state}`, { defaultValue: account.state });
   const isGrok = account.provider === GROK_PROVIDER_KEY;
+  const isCursor = account.provider === CURSOR_PROVIDER_KEY;
+  const provider = providerLabel(account.provider, t);
   const lifecycleAction = Object.hasOwn(LIFECYCLE_ACTIONS, account.state)
     ? LIFECYCLE_ACTIONS[account.state as ProviderAccountState]
     : undefined;
@@ -94,13 +98,13 @@ function ProviderAccountRow({
   return (
     <TableRow data-testid="provider-account-row">
       <TableCell className="whitespace-nowrap font-medium">
-        {providerLabel(account.provider, t)}
-        {canWrite && isGrok && account.providerAccountRef ? (
+        {provider}
+        {canWrite && (isGrok || isCursor) && account.providerAccountRef ? (
           <div className="mt-1 flex items-center gap-1">
-            <span data-testid="provider-account-ref" className="font-mono text-xs" title={t("common.grokAccountRef.label")}>
+            <span data-testid="provider-account-ref" className="font-mono text-xs" title={t("common.providerAccountRef.label", { provider })}>
               {account.providerAccountRef.slice(0, 8)}…
             </span>
-            <CopyButton value={account.providerAccountRef} label={t("common.grokAccountRef.copy")} iconOnly />
+            <CopyButton value={account.providerAccountRef} label={t("common.providerAccountRef.copy", { provider })} iconOnly />
           </div>
         ) : null}
       </TableCell>
@@ -126,6 +130,11 @@ function ProviderAccountRow({
             onReviewAccess={onReviewGrokAccess}
           />
         ) : null}
+        {isCursor && (
+          <div className="mt-1 w-56 text-xs">
+            <CursorSourceSetupSummary setup={account.sourceSetup} />
+          </div>
+        )}
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
         {formatDateTimeInline(account.lastRefresh)}
@@ -137,7 +146,7 @@ function ProviderAccountRow({
         {formatDateTimeInline(account.updatedAt)}
       </TableCell>
       <TableCell className="text-right">
-        {isGrok ? (
+        {isGrok || (isCursor && account.sourceSetup) ? (
           <div className="flex items-center justify-end gap-1">
             {lifecycleAction ? (
               <Button

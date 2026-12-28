@@ -2196,6 +2196,25 @@ and route compatibility.
 - **AND** an operator clears the source selection
 - **THEN** the dashboard sends `assignedSourceIds=[]`
 
+### Requirement: Cursor account setup distinguishes discovery from permission
+
+The dashboard SHALL show the confirmed public models or a specific next action in the Cursor login result and provider account list. It SHALL distinguish discovery from client assignment and successful inference. Browser and manual enrollment and relevant lifecycle changes SHALL refresh affected account, source, model and API-key views.
+
+#### Scenario: An operator connects Cursor
+
+- **WHEN** browser approval or personal-key onboarding returns a configured account
+- **THEN** the operator sees the public model names and how to assign the source to a client key without having to reload
+
+#### Scenario: Catalog or configuration requires attention
+
+- **WHEN** discovery fails or the stored account has no usable model setup
+- **THEN** the operator sees localized guidance for the cause, without an inference success claim or provider diagnostics
+
+#### Scenario: An operator compares a Cursor request and its account
+
+- **WHEN** an operator with conversation read and account write permissions compares the account row and request history
+- **THEN** the same copyable opaque reference is identified as Cursor on both surfaces and is hidden when either permission is lost
+
 ### Requirement: API-key forms explain opt-in sources
 
 The API-key create and edit forms SHALL explain that Cursor and managed Grok require explicit source selection. A blank selection SHALL NOT be described as granting universal access. The model allowlist SHALL remain independent of source selection.
