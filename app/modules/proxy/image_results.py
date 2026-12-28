@@ -18,25 +18,32 @@ _FORMATS: Final = ("PNG", "JPEG", "WEBP")
 _PNG_END: Final = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 
 
+def verified_raster(data: bytes, *, max_pixels: int) -> tuple[str, int]:
+    with Image.open(BytesIO(data), formats=_FORMATS) as image:
+        pixels = image.width * image.height
+        if pixels > max_pixels:
+            raise Image.DecompressionBombError("Raster exceeds the pixel budget")
+        if not image.format or getattr(image, "is_animated", False):
+            raise ValueError("Expected a still raster")
+        if image.format != "PNG":
+            image.load()
+            return image.format.lower(), pixels
+        if not data.endswith(_PNG_END):
+            raise ValueError("Expected a complete PNG")
+        image.verify()
+    # PNG verify() checks chunk CRCs, not the compressed pixel data, and consumes the stream.
+    with Image.open(BytesIO(data), formats=["PNG"]) as png:
+        png.load()
+    return "png", pixels
+
+
 def _raster_format(encoded: str, max_encoded_bytes: int = MAX_SSE_EVENT_BYTES) -> str | None:
     if not encoded or len(encoded) > max_encoded_bytes:
         return None
     try:
         data = base64.b64decode(encoded, validate=True)
-        with Image.open(BytesIO(data), formats=_FORMATS) as image:
-            if image.width * image.height > _MAX_FRAME_PIXELS or getattr(image, "is_animated", False):
-                return None
-            if image.format == "PNG":
-                if not data.endswith(_PNG_END):
-                    return None
-                image.verify()
-            else:
-                image.load()
-                return image.format.lower() if image.format else None
-        # PNG verify() checks chunk CRCs, not the compressed pixel data, and consumes the stream.
-        with Image.open(BytesIO(data), formats=["PNG"]) as png:
-            png.load()
-        return "png"
+        fmt, _ = verified_raster(data, max_pixels=_MAX_FRAME_PIXELS)
+        return fmt
     except (
         OSError,
         ValueError,

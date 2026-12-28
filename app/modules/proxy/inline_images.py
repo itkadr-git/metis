@@ -107,7 +107,7 @@ class _PngBuffer(BytesIO):
         return super().write(data)
 
 
-def _first_frame(url: str, start: int, remaining: int) -> tuple[str, int, int]:
+def gif_first_frame(url: str, start: int, remaining: int) -> tuple[str, int, int]:
     try:
         data = base64.b64decode(url[start:], validate=True)
         if len(data) > INLINE_IMAGE_MAX_BYTES:
@@ -172,7 +172,7 @@ def _normalize_input(value: JsonValue) -> JsonValue:
         if input_left < 0:
             raise _too_large()
         if url not in replacements:
-            png, size, pixels = _first_frame(url, start, pixels_left)
+            png, size, pixels = gif_first_frame(url, start, pixels_left)
             replacements[url] = png, size
             pixels_left -= pixels
         output_left -= replacements[url][1]

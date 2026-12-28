@@ -19,7 +19,7 @@ from app.core.utils.time import to_utc_naive, utcnow
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_texts
+from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_parts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 from app.modules.model_sources.selection import allowed_source_ids_for_api_key
 
@@ -324,7 +324,13 @@ class GeminiToolHistory:
         if issuer is not self._issuer or not parents.issubset(self._entries):
             raise _invalid()
 
-    def prepare(self, scope: GeminiToolScope, request: ResponsesRequest) -> GeminiToolTurn:
+    def prepare(
+        self,
+        scope: GeminiToolScope,
+        request: ResponsesRequest,
+        *,
+        verified_images: Mapping[str, tuple[str, str]] | None = None,
+    ) -> GeminiToolTurn:
         owner = scope.owner
         labels = (
             scope.api_key_id,
@@ -366,8 +372,8 @@ class GeminiToolHistory:
             if role in ("user", "assistant") and not leads_call:
                 if role == "assistant" and following is None:
                     raise _invalid(f"input[{index}]")
-                parts: list[JsonValue] = [{"text": text} for text in message_texts(item, index)]
-                message: dict[str, JsonValue] = {"role": "model" if role == "assistant" else "user", "parts": parts}
+                parts = message_parts(item, index, verified_images)
+                message: dict[str, JsonValue] = {"role": "model" if role == "assistant" else "user", "parts": [*parts]}
                 chunk = (message,)
                 index += 1
             else:

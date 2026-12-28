@@ -1,4 +1,4 @@
-"""Text and function options for a normalized Gemini generateContent request."""
+"""Message and function options for a normalized Gemini generateContent request."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _GENERATION_FIELDS = frozenset({"max_output_tokens", "temperature", "top_p", "st
 
 def _unsupported(param: str) -> ClientPayloadError:
     return ClientPayloadError(
-        "This field cannot be represented in a Gemini text request.",
+        "This field cannot be represented in a Gemini request.",
         param=param,
         code="gemini_request_unsupported",
     )
@@ -135,7 +135,9 @@ def _generation(request: ResponsesRequest) -> dict[str, JsonValue]:
     return config
 
 
-def message_texts(item: Mapping[str, JsonValue], index: int) -> list[str]:
+def message_parts(
+    item: Mapping[str, JsonValue], index: int, verified_images: Mapping[str, tuple[str, str]] | None = None
+) -> list[dict[str, JsonValue]]:
     param = f"input[{index}]"
     if (
         item.get("type", "message") != "message"
@@ -144,25 +146,35 @@ def message_texts(item: Mapping[str, JsonValue], index: int) -> list[str]:
     ):
         raise _unsupported(param)
     content = item.get("content")
+    expected = "output_text" if item.get("role") == "assistant" else "input_text"
     if isinstance(content, str):
-        texts = [content]
-    elif isinstance(content, list):
-        texts = []
-        expected = "output_text" if item.get("role") == "assistant" else "input_text"
-        for part in content:
-            if (
-                not is_json_mapping(part)
-                or set(part) != {"type", "text"}
-                or part["type"] not in (expected, "text")
-                or not isinstance(text := part["text"], str)
-            ):
+        content = [{"type": expected, "text": content}]
+    if not isinstance(content, list):
+        raise _unsupported(f"{param}.content")
+    parts: list[dict[str, JsonValue]] = []
+    nonempty = False
+    for part in content:
+        if not is_json_mapping(part):
+            raise _unsupported(f"{param}.content")
+        if part.get("type") == "input_image" and item.get("role") == "user" and verified_images is not None:
+            url = part.get("image_url")
+            if not isinstance(url, str) or url not in verified_images:
                 raise _unsupported(f"{param}.content")
-            texts.append(text)
-    else:
+            mime, data = verified_images[url]
+            parts.append({"inlineData": {"mimeType": mime, "data": data}})
+            nonempty = True
+        elif (
+            set(part) == {"type", "text"}
+            and part["type"] in (expected, "text")
+            and isinstance(text := part["text"], str)
+        ):
+            parts.append({"text": text})
+            nonempty = nonempty or bool(text.strip())
+        else:
+            raise _unsupported(f"{param}.content")
+    if not nonempty:
         raise _unsupported(f"{param}.content")
-    if not any(t.strip() for t in texts):
-        raise _unsupported(f"{param}.content")
-    return texts
+    return parts
 
 
 def gemini_request_options(
@@ -171,7 +183,11 @@ def gemini_request_options(
     instructions = [request.instructions] if request.instructions else []
     index = 0
     while index < len(items) and is_json_mapping(item := items[index]) and item.get("role") == "developer":
-        instructions.extend(message_texts(item, index))
+        for part in message_parts(item, index):
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise _unsupported(f"input[{index}].content")
+            instructions.append(text)
         index += 1
     if any(request._codex_lb_hoisted_instruction_positions):
         raise _unsupported("instructions")

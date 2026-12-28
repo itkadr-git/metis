@@ -161,6 +161,10 @@ For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cac
 
 The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
 
+## Gemini image input
+
+The internal [Gemini image adapter](spec.md#requirement-gemini-input-images-are-verified-and-scoped) checks the selected source and its vision mapping on both sides of decoding. It accepts inline user images at default detail, keeps PNG, JPEG and WebP bytes and converts GIF frame zero to PNG with the shared bounded decoder. It sends `inlineData` blobs in the original message order. Input media participates in the signed prefix, so a change to an earlier image requires a fresh tool exchange. A later image can be appended normally. Vision is an input capability, independent of image generation and editing.
+
 ## Gemini request translation
 
 The internal [request adapter](spec.md#requirement-gemini-requests-preserve-normalized-text-and-signed-history) consumes normalized Responses input. It joins effective instructions and leading developer text, preserves user/model text parts and validates full tool history. Model selection, account, project and delivery mode belong to transport. The body is a detached JSON snapshot, bounded together with instructions and declarations.
@@ -175,7 +179,7 @@ The internal [response projector](spec.md#requirement-gemini-response-projection
 
 The internal [signed function adapter](spec.md#requirement-gemini-function-steps-preserve-native-parts-and-result-ownership) follows Google's [thought signatures](https://aistudio.google.com/docs/thought-signatures.md?generate-content=true). The first call of each step carries its own signature. Group parallel responses by the issued call IDs and restore native part order, even when two calls use the same name. Provider IDs are optional. A client submits the issued output items in order with one string result per call. The original signed parts stay on the worker.
 
-The caller supplies a current authenticated scope and an explicit conversation. It validates the full transcript before transport and publishes a staged step only after success, with the current grant and access. Worker loss or expiry requires starting a fresh conversation. The signed subset accepts text history and completed tool steps; unsupported parts fail locally. See [release scope](../subscription-release-scope/spec.md) for available connectors.
+The caller supplies a current authenticated scope and an explicit conversation. It validates the full transcript before transport and publishes a staged step only after success, with the current grant and access. Worker loss or expiry requires starting a fresh conversation. The signed subset accepts text history, verified user images and completed tool steps; unsupported parts fail locally. See [release scope](../subscription-release-scope/spec.md) for available connectors.
 
 ## Grok function parameter regex compatibility
 
