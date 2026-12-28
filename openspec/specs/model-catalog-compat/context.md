@@ -81,3 +81,7 @@ models, expose the resolved context budget in `limit.context`.
 Raw operator JSON stays on the server. Model
 catalog cache headers distinguish clients by authorization and require
 revalidation independently of the prompt cache.
+
+## Cursor transport discovery
+
+The operator picker is separate from the key-scoped OpenAI-compatible catalog. A key explicitly assigned to a Cursor source can discover its permitted public models under `/v1/models`. Select Responses for these models. The dedicated Codex catalog continues to exclude them.

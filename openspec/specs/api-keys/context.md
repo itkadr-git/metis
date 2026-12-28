@@ -52,6 +52,6 @@ For example, repeated compact requests that each encounter two failed cleanup wr
 
 ## Reviewing source assignments
 
-`assignedSourceIds` replaces the entire set. Omitting it keeps the current source policy. An empty array removes the restriction, unlike a scoped key whose last assigned source was deleted. A managed Grok source still needs an explicit assignment.
+`assignedSourceIds` replaces the entire set. Omitting it keeps the current source policy. An empty array removes the restriction, unlike a scoped key whose last assigned source was deleted. Cursor and managed Grok sources still need an explicit assignment. A model allowlist by itself never enables them.
 
 For [conditional updates](spec.md), send the reviewed `sourceAssignmentScopeEnabled`, `assignedSourceIds`, `allowedModels`, `enforcedModel` and `isActive` under `expectedSourcePolicy`. ID and model order are immaterial. For example, to add B to a key restricted to A, submit `[A, B]` with the original policy. If a concurrent operator switched A to C, refresh the comparison on `409 source_policy_changed`; do not replay the stale request. No secret key material is required.

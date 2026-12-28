@@ -29,6 +29,12 @@ Keys can also be scoped to specific accounts, so a key draws quota only from the
 
 ![API keys with assigned accounts](screenshots/apis-assigned-accounts.jpg)
 
+## Assigning subscription sources
+
+In **APIs → Actions → Edit**, select the Cursor or managed Grok source under **Assigned model sources**. If the key should keep access to other model sources, include those in the selection. Review the change and save. Selecting **All models** alone does not grant access to either subscription.
+
+For Cursor, check the key's `GET /v1/models` response for the public `cursor/<slug>` ID. Use that ID with HTTP `POST /v1/responses` (JSON or streaming). If the key has a model allowlist, include the exact public ID. Clearing the source selection revokes access to Cursor. See [model source routing](../openspec/specs/model-source-routing/spec.md).
+
 ## Credit limits
 
 A `credits` rule is a local per-key budget based on the [published Codex text-token rates](https://learn.chatgpt.com/docs/pricing#token-rates). It does not debit purchased credits or reproduce the exact remaining allowance of a ChatGPT subscription. The dated supported-model rate card lives in `app/core/usage/credit_pricing.py`; unknown models are not assigned a guessed USD conversion rate.

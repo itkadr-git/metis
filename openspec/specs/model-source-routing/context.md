@@ -190,3 +190,7 @@ item. After an ambiguous fragment, the affected functions wait for complete
 arguments so later fragments cannot get appended to a broken prefix.
 Only an identified, completed function can fill in missing item
 boundaries. Each response has its own bindings; no deltas are accumulated.
+
+## Cursor source access
+
+In the key editor, select the Cursor source explicitly. Keep any existing sources the key should still use. Restrict models using the public `cursor/<slug>` IDs if required. Clearing the selection revokes access to Cursor. Both HTTP Responses routes check the assignment, and the WebSocket path asks the client to retry over HTTP before processing file or conversation references.

@@ -2196,6 +2196,25 @@ and route compatibility.
 - **AND** an operator clears the source selection
 - **THEN** the dashboard sends `assignedSourceIds=[]`
 
+### Requirement: API-key forms explain opt-in sources
+
+The API-key create and edit forms SHALL explain that Cursor and managed Grok require explicit source selection. A blank selection SHALL NOT be described as granting universal access. The model allowlist SHALL remain independent of source selection.
+
+#### Scenario: An operator adds Cursor to an existing key
+
+- **WHEN** an operator selects a Cursor source and saves without changing the model allowlist
+- **THEN** the form submits the selected source ID with the existing source policy check, preserves other selections and leaves the allowlist untouched
+
+#### Scenario: An operator reviews a key without selected sources
+
+- **WHEN** the operator opens either form with no sources selected
+- **THEN** the visible guidance explains the explicit assignment requirement for Cursor and managed Grok even when all models are allowed
+
+#### Scenario: Review the policy with a long localized transport label
+
+- **WHEN** an operator opens the Russian create or edit form on a 320-pixel-wide screen
+- **THEN** the transport choice fits the form without horizontal scrolling and the primary action remains reachable
+
 ### Requirement: Accounts page exposes a reset-credits redeem action
 
 The Accounts page per-account action bar SHALL render a `Reset (N)` button next to the existing Export button with matching button styling whenever the account reports `available_reset_credits > 0`, where `N` is the available reset-credit count for that account. The button SHALL be hidden when `available_reset_credits` is `0`. Activating the button SHALL open a confirmation dialog that describes redeeming the soonest-expiring banked reset credit for that account and, when credit details are available, shows the soonest credit's expiry in local time using `YYYY-MM-DD HH:MM:SS`. Confirming SHALL submit a redeem request for that account and refresh account data on success. The compact remaining-time label pinned to the reset action SHALL be controlled by the dashboard setting `show_reset_credit_expiry_badge`, defaulting to enabled.

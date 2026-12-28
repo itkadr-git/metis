@@ -319,6 +319,7 @@ from app.modules.model_sources.repository import ModelSourcesRepository, SourceE
 from app.modules.model_sources.selection import (
     allowed_source_ids_for_api_key,
     cursor_owned_model_candidates,
+    cursor_source_allowed,
     effective_model_for_api_key,
     find_cursor_subscription_claim,
     find_grok_subscription_claim,
@@ -4417,8 +4418,15 @@ async def _list_enabled_source_catalog_models(
         detach_session_objects(session)
     if require_responses:
         sources = [source for source in sources if source.supports_responses]
-    if assigned_source_ids is not None:
-        sources = [source for source in sources if source.id in assigned_source_ids]
+    sources = [
+        source
+        for source in sources
+        if (
+            cursor_source_allowed(source.id, assigned_source_ids)
+            if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
+            else assigned_source_ids is None or source.id in assigned_source_ids
+        )
+    ]
     return source_models_to_upstream_models(sources) + grok_models
 
 
@@ -4488,7 +4496,7 @@ def _to_model_list_item(
                     "supports_tool_use": model.supports_parallel_tool_calls,
                     "modalities": {"input": list(model.input_modalities), "output": ["text"]},
                 }
-                if model.source_kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
+                if model.source_kind in (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION)
                 else {"api_types": ["chat_completions"]}
             ),
             "capabilities": _v1_model_capabilities(model, context_window=context_window),
@@ -5673,7 +5681,7 @@ async def _cursor_owned_model_source_denial(
         claim = await find_cursor_subscription_claim(candidate)
         if claim is None:
             continue
-        if assigned_source_ids is not None and claim.id not in assigned_source_ids:
+        if not cursor_source_allowed(claim.id, assigned_source_ids):
             error = openai_error(
                 "model_source_not_assigned",
                 f"This API key is not assigned to the model source serving '{candidate}'.",

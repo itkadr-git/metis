@@ -117,6 +117,7 @@ from app.modules.api_keys.service import (
 )
 from app.modules.model_sources.selection import (
     ResponsesModelSourceOwnership,
+    cursor_owned_model_candidates,
     effective_model_for_api_key,
     grok_owned_model_candidates,
     resolve_responses_model_source_ownership,
@@ -3570,6 +3571,15 @@ class _WebSocketMixin:
                 ),
             )
         validate_model_access(refreshed_api_key, responses_payload.model)
+        if cursor_owned_model_candidates(responses_payload.model, raw_model=raw_source_model):
+            raise ProxyResponseError(
+                503,
+                openai_error(
+                    "model_source_requires_http_transport",
+                    "Cursor models require the HTTP Responses transport. Retry the request over HTTPS.",
+                    error_type="server_error",
+                ),
+            )
         if not grok_candidates:
             responses_payload = await normalize_inline_gifs(responses_payload)
         normalized_payload = responses_payload.to_payload()

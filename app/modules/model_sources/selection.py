@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from enum import Enum
 
-from app.core.openai.model_registry import get_model_registry
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, get_model_registry
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.api_keys.service import ApiKeyData
@@ -41,6 +41,10 @@ def allowed_source_ids_for_api_key(api_key: ApiKeyData | None) -> set[str] | Non
     if api_key is None or not api_key.source_assignment_scope_enabled:
         return None
     return set(api_key.assigned_source_ids)
+
+
+def cursor_source_allowed(source_id: str, assigned_ids: set[str] | None) -> bool:
+    return assigned_ids is not None and source_id in assigned_ids
 
 
 def grok_owned_model_candidates(model: str | None, *, raw_model: str | None = None) -> list[str]:
@@ -132,10 +136,8 @@ async def select_responses_model_source(
                 continue
             if candidate.startswith(GROK_MODEL_ID_PREFIX) and not grok_source_allowed(source, assigned_source_ids):
                 continue
-            if (
-                candidate.startswith(CURSOR_MODEL_ID_PREFIX)
-                and assigned_source_ids is not None
-                and source.id not in assigned_source_ids
+            if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION and not cursor_source_allowed(
+                source.id, assigned_source_ids
             ):
                 continue
             break

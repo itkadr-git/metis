@@ -185,7 +185,7 @@ describe("Grok model source setup", () => {
     }
     await user.selectOptions(picker, "ok");
     await user.click(screen.getByRole("button", { name: "Review assignment" }));
-    expect(await screen.findByText("This limits previously unrestricted access to the selected sources only.")).toBeInTheDocument();
+    expect(await screen.findByText("Only the selected sources will be available.")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(write).not.toHaveBeenCalled();
   });

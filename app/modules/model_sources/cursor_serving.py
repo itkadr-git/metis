@@ -57,6 +57,7 @@ from app.modules.model_sources.forwarding import (
     source_stream_idle_seconds,
 )
 from app.modules.model_sources.grok_serving import DeferFailureHealth, _LeaseHealthSettler
+from app.modules.model_sources.selection import cursor_source_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -318,7 +319,7 @@ async def open_cursor_source_stream(
     clock: Clock = REAL_CLOCK,
 ) -> CursorSourceResponsesStream:
     if (
-        (assigned_source_ids is not None and source_id not in assigned_source_ids)
+        not cursor_source_allowed(source_id, assigned_source_ids)
         or (allowed_models is not None and public_model not in allowed_models)
         or (enforced_model is not None and enforced_model != public_model)
         or (assigned_account_ids is not None and not assigned_account_ids)

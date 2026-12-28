@@ -635,6 +635,96 @@ test("mobile top-level navigation opens the destination heading at the top", asy
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 });
 
+async function expectKeyFormToFit(scroll: Locator) {
+  const layout = await scroll.evaluate((container) => {
+    const right = container.getBoundingClientRect().right;
+    return {
+      overflow: container.scrollWidth - container.clientWidth,
+      controls: Array.from(container.querySelectorAll("button, label, input, [data-slot=badge], p, span"))
+        .filter((child) => child.getBoundingClientRect().right > right + 1)
+        .map((child) => [child.tagName, child.id, child.getAttribute("data-slot"), child.clientWidth]),
+    };
+  });
+  expect(layout.overflow, JSON.stringify(layout.controls)).toBeLessThanOrEqual(1);
+  const transport = scroll.locator('[id$="-api-key-transport-policy"] [data-slot="select-value"]');
+  await expect(transport).toHaveText("Следовать глобальной настройке");
+  expect(await transport.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+}
+
+test("Russian API key editor saves and reloads a Cursor source and model", async ({ page, request }) => {
+  const model = "cursor/editor-test";
+  const source = await request.post("/api/model-sources/", {
+    data: {
+      name: "Cursor QA",
+      kind: "cursor_subscription",
+      baseUrl: "https://api2.cursor.sh",
+      models: [{ model, rawMetadataJson: JSON.stringify({ upstream_model: "editor-test" }) }],
+    },
+  });
+  expect(source.ok()).toBe(true);
+  const sourceId: string = (await source.json()).id;
+  let keyId: string | undefined;
+  try {
+    const created = await request.post("/api/api-keys/", { data: { name: "Cursor QA key" } });
+    expect(created.ok()).toBe(true);
+    keyId = (await created.json()).id;
+    if (!keyId) throw new Error("Missing test key ID");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const openEditor = async () => {
+      await page.goto(`/apis?lang=ru&selected=${keyId}`, { waitUntil: "networkidle" });
+      const consent = page.getByRole("dialog", { name: "Анонимная телеметрия" });
+      if (await consent.isVisible()) {
+        await consent.getByRole("button", { name: "Отключить телеметрию" }).click();
+        await expect(consent).toBeHidden();
+      }
+      await page.getByRole("button", { name: "Действия", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Изменить", exact: true }).click();
+      return page.getByRole("dialog", { name: "Изменить API-ключ" });
+    };
+    const dialog = await openEditor();
+    await expect(dialog.getByText(/Сейчас: .*Cursor.*Grok/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Нет назначенных источников" }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Cursor QA/ }).click();
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByText(/^Добавятся: Cursor QA/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Все модели", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: model, exact: true }).click();
+    await page.keyboard.press("Escape");
+    const save = dialog.getByRole("button", { name: "Сохранить", exact: true });
+    await expect(save).toBeInViewport({ ratio: 1 });
+    const saved = page.waitForResponse((response) => response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === `/api/api-keys/${keyId}`);
+    await save.click();
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    const policy = await response.json();
+    expect(policy.assignedSourceIds).toEqual([sourceId]);
+    expect(policy.allowedModels).toEqual([model]);
+    await expect(dialog).toBeHidden();
+    for (const width of [320, 1440]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
+      const reopened = await openEditor();
+      await expect(reopened.getByText(/^Сейчас: Только Cursor QA/)).toBeVisible();
+      await expect(reopened.getByText(model, { exact: true })).toBeVisible();
+      await expect(reopened.getByRole("button", { name: "Сохранить", exact: true })).toBeInViewport({ ratio: 1 });
+      await expectKeyFormToFit(reopened.getByTestId("api-key-edit-scroll-region"));
+      await page.keyboard.press("Escape");
+      await expect(reopened).toBeHidden();
+      await page.getByRole("button", { name: "Создать API-ключ", exact: true }).click();
+      const create = page.getByRole("dialog", { name: "Создать API-ключ" });
+      await expect(create.getByText(/Для доступа к Cursor.*Grok/)).toBeVisible();
+      await expectKeyFormToFit(create.getByTestId("api-key-create-scroll-region"));
+      await expect(create.getByRole("button", { name: "Создать", exact: true })).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      await expect(create).toBeHidden();
+    }
+  } finally {
+    if (keyId) expect((await request.delete(`/api/api-keys/${keyId}`)).ok()).toBe(true);
+    expect((await request.delete(`/api/model-sources/${sourceId}`)).ok()).toBe(true);
+  }
+});
+
 test("the API key editor keeps source review and Save reachable on compact screens", async ({ page }) => {
   const key = createApiKey({ sourceAssignmentScopeEnabled: true, assignedSourceIds: ["src_vllm"] });
   const sources = [createModelSource(), createModelSource({ id: "src_grok_subscription", name: "Grok" })];

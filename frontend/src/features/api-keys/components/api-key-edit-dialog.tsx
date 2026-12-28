@@ -308,6 +308,7 @@ function ApiKeyEditForm({ apiKey: initialKey, suggestedSourceId, busy, onSubmit,
 
             <div className="space-y-1">
               <div className="text-sm font-medium">{t("apiKeys.form.allowedModels")}</div>
+              <p className="text-xs text-muted-foreground">{t("apiKeys.form.allowedModelsHint")}</p>
               <ModelMultiSelect value={draft.selectedModels} onChange={(selectedModels) => updateDraft({ selectedModels })} />
             </div>
 
@@ -480,7 +481,10 @@ function ApiKeyEditForm({ apiKey: initialKey, suggestedSourceId, busy, onSubmit,
                   })
                 }
               >
-                <SelectTrigger id="edit-api-key-transport-policy">
+                <SelectTrigger
+                  id="edit-api-key-transport-policy"
+                  className="min-h-9 w-full text-left whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none"
+                >
                   <SelectValue placeholder={t("apiKeys.transport.followGlobal")} />
                 </SelectTrigger>
                 <SelectContent>

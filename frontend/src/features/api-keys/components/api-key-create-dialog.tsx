@@ -157,8 +157,8 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-4"
           data-testid="api-key-create-scroll-region"
         >
-          <div className="grid gap-x-6 sm:grid-cols-2">
-            <div className="space-y-3 pl-1 pr-2">
+          <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+            <div className="min-w-0 space-y-3 pl-1 pr-2">
               <h4 className="sticky top-0 bg-background pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("apiKeys.form.general")}</h4>
 
             <FormField
@@ -177,6 +177,7 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
 
             <div className="space-y-1">
               <p className="text-sm font-medium">{t("apiKeys.form.allowedModels")}</p>
+              <p className="text-xs text-muted-foreground">{t("apiKeys.form.allowedModelsHint")}</p>
               <ModelMultiSelect value={draft.selectedModels} onChange={(selectedModels) => updateDraft({ selectedModels })} />
             </div>
 
@@ -216,6 +217,7 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
 
             <div className="space-y-1">
               <p className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</p>
+              <p className="text-xs text-muted-foreground">{t("apiKeys.form.assignedModelSourcesHint")}</p>
               <ModelSourceMultiSelect
                 value={draft.selectedSourceIds}
                 onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
@@ -315,7 +317,10 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
                   })
                 }
               >
-                <SelectTrigger id="create-api-key-transport-policy">
+                <SelectTrigger
+                  id="create-api-key-transport-policy"
+                  className="min-h-9 w-full text-left whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none"
+                >
                   <SelectValue placeholder={t("apiKeys.transport.followGlobal")} />
                 </SelectTrigger>
                 <SelectContent>

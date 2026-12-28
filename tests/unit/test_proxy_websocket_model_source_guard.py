@@ -1169,10 +1169,14 @@ class _AliasSourceCatalog:
                 # set, mirroring the real repository's enablement filter.
                 if only_disabled:
                     if candidate in catalog.disabled_source_models:
-                        return SimpleNamespace(id="src_disabled", name="disabled-source", is_enabled=False)
+                        return SimpleNamespace(
+                            id="src_disabled", name="disabled-source", kind="openai_compatible", is_enabled=False
+                        )
                     return None
                 if candidate in catalog.source_models:
-                    return SimpleNamespace(id="src_alias", name="alias-source", is_enabled=True)
+                    return SimpleNamespace(
+                        id="src_alias", name="alias-source", kind="openai_compatible", is_enabled=True
+                    )
                 return None
 
         @asynccontextmanager

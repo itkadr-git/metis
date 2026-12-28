@@ -163,7 +163,7 @@ Sequential imports reuse the existing single-file request and refresh hook. A ba
 
 ## Source assignment review
 
-The key editor uses [conditional assignments](../api-keys/spec.md) when changing sources. Selecting the first source on an unrestricted key narrows access to the selected set. Removing the last one and explicitly accepting the change lifts the restriction for sources that allow implicit access. A managed Grok source requires explicit assignment. When the saved policy has changed since the draft was opened, review the latest assignments before deciding again.
+The key editor uses [conditional assignments](../api-keys/spec.md) when changing sources. Selecting the first source on an unrestricted key narrows access to the selected set. Removing the last one and explicitly accepting the change lifts the restriction for sources that allow implicit access. Cursor and managed Grok require explicit assignment, even with all models allowed. When the saved policy has changed since the draft was opened, review the latest assignments before deciding again.
 
 The edit form uses one scrolling body for both columns. On compact screens the columns stack; independent height limits would add up to more than the viewport. The header and action bar stay outside the scroll region, including when a policy conflict replaces the editable fields.
 

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { ApisPage } from "@/features/apis/components/apis-page";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
-import { ADMIN_PERMISSIONS, createApiKey, createModelSource } from "@/test/mocks/factories";
+import { ADMIN_PERMISSIONS, createApiKey, createApiKeyCreateResponse, createModelSource } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -34,6 +34,7 @@ describe("API key source policy on APIs page", () => {
       http.get("/api/api-keys/", () => HttpResponse.json([initial])),
       http.get("/api/model-sources/", () => HttpResponse.json({ sources: [
         createModelSource(), createModelSource({ id: "src_grok", name: "Grok" }),
+        createModelSource({ id: "src_cursor", name: "Cursor", kind: "cursor_subscription", models: [] }),
       ] })),
     );
   });
@@ -108,14 +109,52 @@ describe("API key source policy on APIs page", () => {
     } });
   });
 
-  it("warns when changing unrestricted access to a selected set", async () => {
-    const unrestricted = createApiKey();
-    server.use(http.get("/api/api-keys/", () => HttpResponse.json([unrestricted])));
-    const { user, dialog } = await openEditor();
-    await user.click(await within(dialog).findByRole("button", { name: "All model sources" }));
-    await user.click(screen.getByRole("menuitemcheckbox", { name: /Grok/ }));
+  it("assigns Cursor explicitly when creating a key with all models", async () => {
+    const user = userEvent.setup();
+    const writes: unknown[] = [];
+    server.use(http.post("/api/api-keys/", async ({ request }) => {
+      writes.push(await request.json());
+      return HttpResponse.json(createApiKeyCreateResponse({ sourceAssignmentScopeEnabled: true, assignedSourceIds: ["src_cursor"] }));
+    }));
+    renderWithProviders(<ApisPage />);
+    await user.click(await screen.findByRole("button", { name: "Create API Key" }));
+    const form = within(await screen.findByRole("dialog", { name: "Create API key" }));
+    await user.type(form.getByLabelText("Name"), "Cursor key");
+    expect(form.getByText('"All models" does not assign sources.')).toBeInTheDocument();
+    expect(form.getByText("For Cursor or managed Grok, select the corresponding source.")).toBeInTheDocument();
+    await user.click(await form.findByRole("button", { name: "No sources assigned" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Cursor/ }));
     await user.keyboard("{Escape}");
-    expect(within(dialog).getByText("This limits previously unrestricted access to the selected sources only.")).toBeInTheDocument();
+    await user.click(form.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({ name: "Cursor key", assignedSourceIds: ["src_cursor"] });
+    expect(writes[0]).not.toHaveProperty("allowedModels");
+  });
+
+  it("warns about narrowing the source list and saves Cursor with a conditional PATCH", async () => {
+    const unrestricted = createApiKey({ allowedModels: null });
+    const writes: unknown[] = [];
+    server.use(
+      http.get("/api/api-keys/", () => HttpResponse.json([unrestricted])),
+      http.patch("/api/api-keys/:id", async ({ request }) => {
+        writes.push(await request.json());
+        return HttpResponse.json({ ...unrestricted, sourceAssignmentScopeEnabled: true, assignedSourceIds: ["src_cursor"] });
+      }),
+    );
+    const { user, dialog } = await openEditor();
+    expect(await within(dialog).findByText('"All models" does not assign sources.')).toBeInTheDocument();
+    expect(within(dialog).getByText("Current source scope: No assignments. Cursor and managed Grok are unavailable.")).toBeInTheDocument();
+    await user.click(await within(dialog).findByRole("button", { name: "No sources assigned" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Cursor/ }));
+    await user.keyboard("{Escape}");
+    expect(within(dialog).getByText("Proposed source scope: Restricted: Cursor (src_cursor)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Only the selected sources will be available.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({ assignedSourceIds: ["src_cursor"], expectedSourcePolicy: {
+      sourceAssignmentScopeEnabled: false, assignedSourceIds: [], allowedModels: null,
+      enforcedModel: unrestricted.enforcedModel, isActive: unrestricted.isActive,
+    } });
   });
 
 
