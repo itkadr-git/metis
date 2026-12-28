@@ -161,6 +161,12 @@ For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cac
 
 The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
 
+## Signed Gemini tool turns
+
+The internal [signed function adapter](spec.md#requirement-gemini-function-steps-preserve-native-parts-and-result-ownership) follows Google's [thought signatures](https://aistudio.google.com/docs/thought-signatures.md?generate-content=true). The first call of each step carries its own signature. Group parallel responses by the issued call IDs and restore native part order, even when two calls use the same name. Provider IDs are optional. A client submits the issued output items in order with one string result per call. The original signed parts stay on the worker.
+
+The caller supplies a current authenticated scope and an explicit conversation. It validates the full transcript before transport and publishes a staged step only after success, with the current grant and access. Worker loss or expiry requires starting a fresh conversation. The signed subset accepts user text and completed tool steps; unsupported parts fail locally. See [release scope](../subscription-release-scope/spec.md) for available connectors.
+
 ## Grok function parameter regex compatibility
 
 The Grok CLI chat proxy can reject an entire request before sampling when a function parameter regex uses Unicode property escapes. The [wire compatibility requirement](spec.md#grok-function-parameter-schemas-omit-unsupported-unicode-patterns) replaces the affected function schema at the final Grok HTTP boundary, after tool selection and diagnostic comparisons. This applies to declarations in top-level `tools`, `additional_tools` and `tool_search_output`.
