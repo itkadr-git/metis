@@ -88,6 +88,7 @@ class _PreferenceBinding:
 class _PreferenceUpdate:
     preference: ServingPreference
     previous: _PreferenceBinding | None
+    provider_project_id: str | None = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -98,22 +99,42 @@ class ServingOwner:
     account_key: str
     last_refresh: datetime
     generation: bytes
+    provider_project_id: str | None = field(default=None, repr=False)
 
     @classmethod
-    def from_grant(cls, provider: str, account: str, refreshed: datetime, encrypted_access: bytes) -> ServingOwner:
-        return cls(provider, account, refreshed, sha256(encrypted_access).digest())
+    def from_grant(
+        cls,
+        provider: str,
+        account: str,
+        refreshed: datetime,
+        encrypted_access: bytes,
+        provider_project_id: str | None = None,
+    ) -> ServingOwner:
+        return cls(provider, account, refreshed, sha256(encrypted_access).digest(), provider_project_id)
 
     @classmethod
     def from_lease(cls, lease: ServingLease) -> ServingOwner:
         return cls.from_grant(
-            lease.provider_key, lease.account_key, lease.expected_last_refresh, lease.expected_access_token_encrypted
+            lease.provider_key,
+            lease.account_key,
+            lease.expected_last_refresh,
+            lease.expected_access_token_encrypted,
+            lease.provider_project_id,
         )
 
-    def matches(self, provider: str, account: str, refreshed: datetime, encrypted_access: bytes) -> bool:
+    def matches(
+        self,
+        provider: str,
+        account: str,
+        refreshed: datetime,
+        encrypted_access: bytes,
+        provider_project_id: str | None = None,
+    ) -> bool:
         return (
             self.provider_key == provider
             and self.account_key == account
             and self.last_refresh == refreshed
+            and self.provider_project_id == provider_project_id
             and self.generation == sha256(encrypted_access).digest()
         )
 
@@ -125,6 +146,7 @@ class ServingSelection:
     preference: ServingPreference | None = field(default=None, repr=False)
     required_owner: ServingOwner | None = field(default=None, repr=False)
     allowed_account_keys: frozenset[str] | None = field(default=None, repr=False)
+    provider_project_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,9 +162,8 @@ class ServingLease:
     The credential and compare-and-set guard fields are excluded from the
     dataclass repr on purpose: `str(lease)` and `repr(lease)` -- and therefore
     any log line or f-string -- render identity only. The guard fields carry
-    the stored bytes and last-refresh this lease was acquired against;
-    `report_auth_rejected` uses them so a stale lease can never overwrite a
-    fresher reimport or an operator pause.
+    the credential generation and project this lease was acquired against.
+    A stale lease cannot overwrite a reimport, project change or operator pause.
     """
 
     provider_key: str
@@ -206,26 +227,26 @@ class ProviderServingPool:
         self._cooldown_until: dict[tuple[str, str], float] = {}
         self._failure_streaks: dict[tuple[str, str], int] = {}
         self._claims: dict[tuple[str, str], object] = {}
-        self._preferences: OrderedDict[tuple[str, bytes], _PreferenceBinding] = OrderedDict()
+        self._preferences: OrderedDict[tuple[str, str | None, bytes], _PreferenceBinding] = OrderedDict()
 
     def _preference_for(self, provider: str, selection: ServingSelection, now: float) -> _PreferenceUpdate | None:
         preference = selection.preference
         if not selection.exclusive or preference is None or not preference.key or preference.max_age_seconds <= 0:
             return None
-        key = (provider, preference.key)
+        key = (provider, selection.provider_project_id, preference.key)
         previous = self._preferences.get(key)
         if previous is not None and now - previous.last_success >= min(
             previous.max_age_seconds, preference.max_age_seconds
         ):
             del self._preferences[key]
             previous = None
-        return _PreferenceUpdate(preference, previous)
+        return _PreferenceUpdate(preference, previous, selection.provider_project_id)
 
     def _remember_success(self, lease: ServingLease) -> None:
         update = lease._preference_update
         if update is None:
             return
-        key = (lease.provider_key, update.preference.key)
+        key = (lease.provider_key, update.provider_project_id, update.preference.key)
         # A concurrent turn may have established a newer binding during this attempt.
         if self._preferences.get(key) is not update.previous:
             return
@@ -255,6 +276,8 @@ class ProviderServingPool:
         claim if the session's asynchronous cleanup is interrupted.
         """
         provider_value = self._provider_value(provider)
+        if selection.provider_project_id is not None and not selection.provider_project_id.strip():
+            return None
         async with self._session_factory() as session:
             repo = ProviderAccountRepository(session, self._encryptor, registry=self._registry)
             candidates = (
@@ -274,8 +297,15 @@ class ProviderServingPool:
             for row in candidates
             if (
                 owner is None
-                or owner.matches(provider_value, row.account_key, row.last_refresh, row.access_token_encrypted)
+                or owner.matches(
+                    provider_value,
+                    row.account_key,
+                    row.last_refresh,
+                    row.access_token_encrypted,
+                    row.provider_project_id,
+                )
             )
+            and (selection.provider_project_id is None or selection.provider_project_id == row.provider_project_id)
             and (selection.allowed_account_keys is None or row.account_key in selection.allowed_account_keys)
             and repo.to_snapshot(row).state is ProviderAccountState.ACTIVE
             and self._cooldown_until.get((provider_value, row.account_key), _NEVER_COOLED) <= now
@@ -353,6 +383,7 @@ class ProviderServingPool:
                 lease.account_key,
                 expected_access_token_encrypted=lease.expected_access_token_encrypted,
                 expected_last_refresh=lease.expected_last_refresh,
+                expected_provider_project_id=lease.provider_project_id,
                 upstream_model=lease._confirmed_model,
                 now=to_utc_naive(self._clock.now()),
             )
@@ -390,6 +421,7 @@ class ProviderServingPool:
                 lease.account_key,
                 expected_access_token_encrypted=lease.expected_access_token_encrypted,
                 expected_last_refresh=lease.expected_last_refresh,
+                expected_provider_project_id=lease.provider_project_id,
                 access_token=access_token,
                 refresh_token=refresh_token,
                 access_expires_at=expires_at,
@@ -465,7 +497,7 @@ class ProviderServingPool:
 
         The write is the repository's conditional transition: it applies only
         when the stored row is still ACTIVE and still carries the credential
-        ciphertext and last-refresh captured at acquire time, so a fresher
+        ciphertext, project and last-refresh captured at acquire time, so a fresher
         reimport or an operator pause wins and the stale report is dropped.
         Returns whether the transition applied; `False` is not an error and
         never penalizes the account on this replica.
@@ -481,6 +513,7 @@ class ProviderServingPool:
                     lease.account_key,
                     expected_access_token_encrypted=lease.expected_access_token_encrypted,
                     expected_last_refresh=lease.expected_last_refresh,
+                    expected_provider_project_id=lease.provider_project_id,
                 )
             if applied:
                 self._cooldown_until.pop(lease.identity, None)

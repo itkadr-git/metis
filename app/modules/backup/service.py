@@ -32,8 +32,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
-from app.db.models import Account, DashboardSettings, ProviderAccount, ProviderActivation, ProxyPool
+from app.db.models import (
+    Account,
+    DashboardSettings,
+    ProviderAccount,
+    ProviderAccountModelSync,
+    ProviderActivation,
+    ProxyPool,
+)
 from app.db.session import SessionLocal
+from app.modules.account_providers.catalog_repository import invalidate_project_inventory
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.backup.codec import (
     _ACCOUNT_BACKUP_COLUMNS,
@@ -246,8 +254,18 @@ class BackupService:
 
     async def _snapshot_provider_accounts(self) -> dict[tuple[str, str], dict[str, Any]]:
         async with self._session_factory() as session:
-            rows = (await session.scalars(select(ProviderAccount))).all()
-        return {(row.provider_key, row.account_key): _snapshot_provider_account(row) for row in rows}
+            rows = (
+                await session.execute(
+                    select(ProviderAccount, ProviderAccountModelSync).outerjoin(ProviderAccountModelSync)
+                )
+            ).all()
+        snapshots = {}
+        for row, sync in rows:
+            snapshot = _snapshot_provider_account(row)
+            if sync is not None:
+                snapshot["_sync"] = (sync.attempt_id, sync.status, sync.grant_refreshed_at, sync.last_success_at)
+            snapshots[(row.provider_key, row.account_key)] = snapshot
+        return snapshots
 
     async def _snapshot_provider_activations(self) -> dict[tuple[str, str, str], dict[str, Any]]:
         async with self._session_factory() as session:
@@ -285,11 +303,15 @@ class BackupService:
         """Restore one composite identity without decrypting or re-encrypting credentials."""
         identity = (cast("str", item["provider_key"]), cast("str", item["account_key"]))
         async with self._session_factory() as session:
-            existing = await session.get(ProviderAccount, identity)
+            existing = await session.get(ProviderAccount, identity, with_for_update=True)
             if existing is None:
                 session.add(_build_transient_provider_account(item))
             else:
+                project_changed = existing.provider_project_id != item.get("provider_project_id")
                 _apply_provider_account_values(existing, item)
+                if project_changed:
+                    await session.flush()
+                    await invalidate_project_inventory(session, *identity)
             await session.commit()
         return identity, existing is None
 
@@ -404,7 +426,18 @@ class BackupService:
                     if identity in provider_created_set:
                         await session.delete(row)
                     elif identity in provider_pre_images:
-                        _apply_provider_account_snapshot(row, provider_pre_images[identity])
+                        snapshot = provider_pre_images[identity].copy()
+                        proof = snapshot.pop("_sync", None)
+                        project_changed = row.provider_project_id != snapshot["provider_project_id"]
+                        _apply_provider_account_snapshot(row, snapshot)
+                        if project_changed:
+                            await session.flush()
+                            sync = await session.get(ProviderAccountModelSync, identity, with_for_update=True)
+                            if sync is not None:
+                                if proof and sync.attempt_id == proof[0]:
+                                    _, sync.status, sync.grant_refreshed_at, sync.last_success_at = proof
+                                else:
+                                    await invalidate_project_inventory(session, *identity)
                 activation_rows = (await session.scalars(select(ProviderActivation))).all()
                 for row in activation_rows:
                     identity = (row.provider_key, row.account_key, row.program)
@@ -485,6 +518,8 @@ def _build_transient_provider_activation(item: dict[str, Any]) -> ProviderActiva
 
 
 def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -> None:
+    if "provider_project_id" not in item:
+        row.provider_project_id = None
     for key, value in item.items():
         if key not in _PROVIDER_ACCOUNT_IDENTITY_COLUMNS:
             setattr(row, key, value)

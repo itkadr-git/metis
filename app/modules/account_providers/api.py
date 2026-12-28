@@ -476,7 +476,11 @@ async def probe_grok_account(
             if account.state != ProviderAccountState.ACTIVE.value:
                 raise DashboardConflictError("Grok account is not active", code="account_inactive")
             owner = ServingOwner.from_grant(
-                provider, account.account_key, account.last_refresh, account.access_token_encrypted
+                provider,
+                account.account_key,
+                account.last_refresh,
+                account.access_token_encrypted,
+                account.provider_project_id,
             )
             setup = (await grok_source_setups(session, [account]))[account.account_key]
             if setup.status != "configured" or setup.source_id is None:

@@ -1,5 +1,7 @@
 # Account backup and restore
 
+A version-1 provider record with an omitted project restores an unassigned project. A project change retires the account's [local model confirmation](../account-providers/spec.md#requirement-provider-model-access-is-scoped-to-the-current-project). The rollback snapshot keeps the synchronization markers in memory so verification failure can restore them together with the original project.
+
 ## Interpreting a failed import
 
 The [rollback outcome contract](spec.md#requirement-dashboard-distinguishes-rollback-failure-from-completed-rollback) separates two conflicts. A restore writes account and configuration changes before verifying them. If verification fails, the service uses local pre-restore values to undo those writes. A second failure during that step can leave some of the imported values in the database.

@@ -34,6 +34,16 @@ class CatalogAttempt:
     last_refresh: datetime
     ciphertext: bytes = field(repr=False)
     attempt_id: str = field(default_factory=lambda: uuid4().hex)
+    provider_project_id: str | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_account(cls, account: ProviderAccount) -> CatalogAttempt:
+        return cls(
+            account.account_key,
+            account.last_refresh,
+            account.access_token_encrypted,
+            provider_project_id=account.provider_project_id,
+        )
 
 
 class GrokCatalogRepository:
@@ -49,6 +59,7 @@ class GrokCatalogRepository:
             ProviderAccount.state == ProviderAccountState.ACTIVE.value,
             ProviderAccount.last_refresh == attempt.last_refresh,
             ProviderAccount.access_token_encrypted == attempt.ciphertext,
+            ProviderAccount.provider_project_id == attempt.provider_project_id,
             or_(ProviderAccount.access_expires_at.is_(None), ProviderAccount.access_expires_at > utcnow()),
         )
 

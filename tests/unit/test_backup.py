@@ -24,6 +24,7 @@ from app.db.models import (
     AccountStatus,
     DashboardSettings,
     ProviderAccount,
+    ProviderAccountModelSync,
     ProviderActivation,
     ProxyPool,
 )
@@ -430,6 +431,65 @@ async def test_restore_updates_provider_identity_and_keeps_unlisted_rows(db_setu
     assert snapshot[("grok", "pa-1")]["state"] == "active"
     assert snapshot[("grok", "pa-1")]["access_token_encrypted"] == restored.access_token_encrypted
     assert snapshot[("gemini", "pa-keep")] == keep_before
+
+
+@pytest.mark.parametrize(("project", "fail"), [("old", False), ("new", False), (None, False), ("new", True)])
+async def test_restore_project_catalog_evidence(db_setup, monkeypatch, project: str | None, fail: bool) -> None:
+    del db_setup
+    account = _make_provider_account("gemini", "shared", provider_project_id="old")
+    other = _make_provider_account("grok", "shared")
+    await _insert_provider_accounts(account, other)
+    stamp = account.last_refresh
+    async with SessionLocal() as session:
+        for row in (account, other):
+            session.add(
+                ProviderAccountModelSync(
+                    provider_key=row.provider_key,
+                    account_key=row.account_key,
+                    attempt_id="attempt",
+                    attempted_at=stamp,
+                    status="success",
+                    last_success_at=stamp,
+                    grant_refreshed_at=stamp,
+                )
+            )
+        await session.commit()
+    document = json.loads(_payload_document([], None, [account]))
+    if project is None:
+        del document["provider_accounts"][0]["provider_project_id"]
+    else:
+        document["provider_accounts"][0]["provider_project_id"] = project
+
+    async def check(expected: str | None) -> None:
+        async with SessionLocal() as session:
+            restored = await session.get(ProviderAccount, ("gemini", "shared"))
+            assert restored is not None and restored.provider_project_id == expected
+            assert restored.last_refresh == stamp
+            assert restored.access_token_encrypted == account.access_token_encrypted
+            for provider in ("gemini", "grok"):
+                sync = await session.get(ProviderAccountModelSync, (provider, "shared"))
+                assert sync is not None and sync.attempt_id == "attempt"
+                invalid = provider == "gemini" and expected != "old"
+                assert sync.status == ("superseded" if invalid else "success")
+                assert sync.grant_refreshed_at == (None if invalid else stamp)
+                assert sync.last_success_at == (None if invalid else stamp)
+
+    service = BackupService()
+    raw = json.dumps(document)
+    if fail:
+
+        async def fail_verify(*args: Any) -> None:
+            await check(project)
+            raise RuntimeError("injected verification failure")
+
+        monkeypatch.setattr(service, "_verify_restore", fail_verify)
+        with pytest.raises(BackupRestoreError, match="rolled back") as error:
+            await service.restore_backup(raw)
+        assert str(error.value.__cause__) == "injected verification failure"
+        await check("old")
+    else:
+        await service.restore_backup(raw)
+        await check(project)
 
 
 async def test_restore_accepts_legacy_provider_row_without_credential_metadata(db_setup) -> None:

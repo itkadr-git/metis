@@ -267,7 +267,7 @@ async def preview_grok_subscription_source(
     if blocked := _account_block(account):
         return GrokCatalogPreview(status=blocked)
     repository = GrokCatalogRepository(session)
-    grant = CatalogAttempt(account_key, account.last_refresh, account.access_token_encrypted)
+    grant = CatalogAttempt.from_account(account)
     try:
         sync = await repository.latest_attempt(account_key)
         sources = await repository.sources()
@@ -335,7 +335,7 @@ async def apply_grok_subscription_source(
             return None
         if _account_block(account):
             raise GrokPreviewChanged
-        grant = CatalogAttempt(payload.account_key, account.last_refresh, account.access_token_encrypted)
+        grant = CatalogAttempt.from_account(account)
         await _reviewed_source(repository, grant, payload)
         models = await _discover(session, accounts, account)
         billing = None if isinstance(models, str) else await _discover_billing(session, accounts, account)
@@ -387,7 +387,7 @@ async def ensure_grok_subscription_source(
     if _account_block(account):
         return (await grok_source_setups(session, [account]))[account_key]
     repository = GrokCatalogRepository(session)
-    attempt = CatalogAttempt(account_key, account.last_refresh, account.access_token_encrypted)
+    attempt = CatalogAttempt.from_account(account)
     try:
         if not await repository.begin(attempt):
             await session.rollback()

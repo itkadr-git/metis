@@ -5,13 +5,22 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils.time import utcnow
 from app.db.models import ProviderAccountModelCapability as Capability
 from app.db.models import ProviderAccountModelSync as Sync
 from app.modules.account_providers.descriptors import ProviderKey
+
+
+async def invalidate_project_inventory(session: AsyncSession, provider_key: str, account_key: str) -> None:
+    await session.execute(
+        update(Sync)
+        .where(Sync.provider_key == provider_key, Sync.account_key == account_key)
+        .values(status="superseded", grant_refreshed_at=None, last_success_at=None)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 async def replace_capabilities(

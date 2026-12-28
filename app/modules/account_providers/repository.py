@@ -25,6 +25,7 @@ from app.core.crypto import TokenEncryptor
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import ProviderAccount, ProviderAccountModelCapability, ProviderAccountModelSync
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
+from app.modules.account_providers.catalog_repository import invalidate_project_inventory
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
@@ -83,13 +84,21 @@ def _confirmed_model_accounts(provider_key: str, now: datetime) -> Select[Provid
 
 
 async def confirmed_provider_models(
-    session: AsyncSession, provider_key: ProviderKey, *, allowed_account_keys: set[str] | None = None
+    session: AsyncSession,
+    provider_key: ProviderKey,
+    *,
+    allowed_account_keys: set[str] | None = None,
+    provider_project_id: str | None = None,
 ) -> set[str]:
     stmt = (
         _confirmed_model_accounts(provider_key.value, utcnow())
         .with_only_columns(ProviderAccountModelCapability.upstream_model, maintain_column_froms=True)
         .distinct()
     )
+    if provider_project_id is not None:
+        if not provider_project_id.strip():
+            return set()
+        stmt = stmt.where(ProviderAccount.provider_project_id == provider_project_id)
     if allowed_account_keys is not None:
         stmt = stmt.where(ProviderAccount.account_key.in_(allowed_account_keys))
     return set(await session.scalars(stmt))
@@ -162,7 +171,10 @@ class ProviderAccountRepository:
         encrypted_id = None if id_token is None else self._encryptor.encrypt(id_token)
         refreshed_at = last_refresh if last_refresh is not None else utcnow()
 
-        row = await self._session.get(ProviderAccount, (provider_key, snapshot.account_key))
+        row = await self._session.get(
+            ProviderAccount, (provider_key, snapshot.account_key), populate_existing=True, with_for_update=True
+        )
+        project_changed = row is not None and row.provider_project_id != provider_project_id
         if row is None:
             row = ProviderAccount(
                 provider_key=provider_key,
@@ -193,6 +205,8 @@ class ProviderAccountRepository:
             row.access_expires_at = access_expires_at
             row.provider_project_id = provider_project_id
         await self._session.flush()
+        if project_changed:
+            await invalidate_project_inventory(self._session, provider_key, snapshot.account_key)
         await self._session.refresh(row)
         self._session.expunge(row)
         if commit:
@@ -252,6 +266,7 @@ class ProviderAccountRepository:
         *,
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime,
+        expected_provider_project_id: str | None,
         upstream_model: str | None,
         now: datetime,
     ) -> bool:
@@ -267,6 +282,7 @@ class ProviderAccountRepository:
             ProviderAccount.account_key == account_key,
             ProviderAccount.last_refresh == expected_last_refresh,
             ProviderAccount.access_token_encrypted == expected_access_token_encrypted,
+            ProviderAccount.provider_project_id == expected_provider_project_id,
         )
         lookup = stmt.with_only_columns(ProviderAccount.account_key, maintain_column_froms=True)
         return await self._session.scalar(lookup) is not None
@@ -295,18 +311,9 @@ class ProviderAccountRepository:
         *,
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime | None = None,
+        expected_provider_project_id: str | None = None,
     ) -> bool:
-        """Conditionally move one account ACTIVE -> REAUTH_REQUIRED.
-
-        The declared lifecycle move for an upstream 401/403 verdict applies
-        only when the row still holds the expected credential ciphertext --
-        and, when `expected_last_refresh` is given, the expected last-refresh.
-        A fresher reimport or an operator pause therefore wins: the call then
-        writes nothing, returns `False`, and the row keeps its current state.
-        The guards are the stored bytes and timestamp themselves -- no
-        plaintext is accepted, nothing is re-encrypted, and no error carries
-        credential material.
-        """
+        """Mark an active account for sign-in only on its original grant and project."""
 
         provider_value = self._resolve_provider_key(provider_key)
         stmt = (
@@ -314,6 +321,7 @@ class ProviderAccountRepository:
             .where(ProviderAccount.provider_key == provider_value)
             .where(ProviderAccount.account_key == account_key)
             .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
+            .where(ProviderAccount.provider_project_id == expected_provider_project_id)
             .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
         )
         if expected_last_refresh is not None:
@@ -339,6 +347,7 @@ class ProviderAccountRepository:
         *,
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime,
+        expected_provider_project_id: str | None,
         access_token: str,
         refresh_token: str | None,
         access_expires_at: datetime,
@@ -355,6 +364,7 @@ class ProviderAccountRepository:
             .where(ProviderAccount.provider_key == provider_value)
             .where(ProviderAccount.account_key == account_key)
             .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
+            .where(ProviderAccount.provider_project_id == expected_provider_project_id)
             .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
             .where(ProviderAccount.last_refresh == expected_last_refresh)
             .values(
@@ -381,36 +391,35 @@ class ProviderAccountRepository:
         *,
         expected_access_token_encrypted: bytes,
         provider_project_id: str,
+        expected_provider_project_id: str | None = None,
     ) -> bool:
-        """Conditionally stamp one proven provider project ID on the account.
-
-        The activation integration's metadata write: a single conditional
-        UPDATE that applies only while the row still holds the expected
-        credential ciphertext -- exactly the credential generation the
-        activation probes ran against. A fresher reimport re-encrypts the
-        credentials (Fernet ciphertext is per-write), so any upsert that
-        happened after the probes wins: the call then writes nothing, returns
-        `False`, and the reimported `provider_project_id` and
-        `access_expires_at` stay exactly as stored. Only the project column
-        is written -- lifecycle state, credentials and the access expiry are
-        never touched -- and no plaintext token is accepted, re-encrypted or
-        logged: the guard compares the stored ciphertext bytes themselves.
-        """
-
+        """Change the observed project once, preserving proof on an idempotent retry."""
         provider_value = self._resolve_provider_key(provider_key)
-        result = await self._session.execute(
-            update(ProviderAccount)
-            .where(ProviderAccount.provider_key == provider_value)
-            .where(ProviderAccount.account_key == account_key)
-            .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
-            .values(provider_project_id=provider_project_id)
-            .returning(ProviderAccount.account_key)
-            # "fetch" syncs the session's identity map from RETURNING, so a
-            # caller reusing the session reads the stamped row, not a cached
-            # pre-write copy (the same idiom as the reauth guard above).
-            .execution_options(synchronize_session="fetch")
+        if not provider_project_id.strip():
+            raise AccountProviderError("A provider project must be non-empty")
+        grant = (
+            ProviderAccount.provider_key == provider_value,
+            ProviderAccount.account_key == account_key,
+            ProviderAccount.access_token_encrypted == expected_access_token_encrypted,
         )
-        if result.scalar_one_or_none() is None:
+        if expected_provider_project_id != provider_project_id:
+            changed = await self._session.scalar(
+                update(ProviderAccount)
+                .where(*grant, ProviderAccount.provider_project_id == expected_provider_project_id)
+                .values(provider_project_id=provider_project_id)
+                .returning(ProviderAccount.account_key)
+                .execution_options(synchronize_session="fetch")
+            )
+            if changed is not None:
+                await invalidate_project_inventory(self._session, provider_value, account_key)
+                await self._session.commit()
+                return True
+        matching = await self._session.scalar(
+            select(ProviderAccount.account_key).where(
+                *grant, ProviderAccount.provider_project_id == provider_project_id
+            )
+        )
+        if matching is None:
             await self._session.rollback()
             return False
         await self._session.commit()

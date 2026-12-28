@@ -108,6 +108,7 @@ def configuration_revision(
     generation = [
         grant.account_key,
         grant.last_refresh.isoformat(),
+        grant.provider_project_id,
         sync.attempt_id if sync else None,
         sync.status if sync else None,
         binding is not None,

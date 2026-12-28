@@ -127,6 +127,37 @@ async def test_verified_cursor_catalog_is_grant_scoped(async_client: AsyncClient
         }
 
 
+async def test_project_restore_retires_confirmed_models_until_reconnect(
+    async_client: AsyncClient, catalog: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _enable_api_key_auth(async_client)
+    await _connect(async_client, 11)
+    key = await _key(async_client, [_SOURCE])
+    headers = {"Authorization": f"Bearer {key['key']}"}
+    assert await _listed(async_client, headers) == {"cursor/alpha"}
+    exported = await async_client.get("/api/backup/export")
+    assert exported.status_code == 200
+    document = exported.json()
+    (account,) = document["provider_accounts"]
+    account["provider_project_id"] = "restored-project-fixture"
+    restored = await async_client.post("/api/backup/restore", json=document)
+    assert restored.status_code == 200 and restored.json()["providerAccountsUpdated"] == 1
+    assert not await _listed(async_client, headers)
+    accounts = await _accounts(async_client)
+    assert accounts["cursor-user-11"]["sourceSetup"]["status"] == "not_synced"
+    assert "restored-project-fixture" not in str(accounts)
+    opener = AsyncMock(side_effect=AssertionError("unexpected dispatch after restore"))
+    monkeypatch.setattr(
+        proxy_api, "open_cursor_source_stream", partial(cursor_serving.open_cursor_source_stream, agent_opener=opener)
+    )
+    for path in ("/v1/responses", "/backend-api/codex/responses"):
+        refused = await async_client.post(path, headers=headers, json={"model": "cursor/alpha", "input": "hello"})
+        assert refused.status_code == 503 and refused.json()["error"]["code"] == "cursor_no_active_account"
+    opener.assert_not_awaited()
+    await _connect(async_client, 11, 2)
+    assert await _listed(async_client, headers) == {"cursor/alpha"}
+
+
 async def test_manual_mapping_alone_cannot_enable_discovery(async_client: AsyncClient, catalog: AsyncMock) -> None:
     await _enable_api_key_auth(async_client)
     source_id = await _create_cursor_source(async_client)
