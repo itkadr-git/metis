@@ -340,7 +340,7 @@ async def test_finalize_transport_after_a_completed_body_does_not_double_finish(
 @pytest.mark.asyncio
 async def test_success_with_usage_settles_at_source_usage_and_cost(recorder: _Recorder) -> None:
     owner = _owner(recorder, reservation=_reservation())
-    usage = SourceUsage(input_tokens=100, output_tokens=20, cached_input_tokens=5)
+    usage = SourceUsage(input_tokens=100, output_tokens=20, cached_input_tokens=5, cache_reported=True)
     await owner.finish(status="success", usage=usage)
 
     assert len(recorder.settle_calls) == 1
@@ -349,6 +349,7 @@ async def test_success_with_usage_settles_at_source_usage_and_cost(recorder: _Re
     assert recorder.settle_calls[0]["cost_usd_override"] == 0.0
     row = recorder.rows[0]
     assert row["input_tokens"] == 100 and row["output_tokens"] == 20 and row["cached_input_tokens"] == 5
+    assert row["cache_reported"] is True
     assert row["cost_usd"] == 0.0
 
 

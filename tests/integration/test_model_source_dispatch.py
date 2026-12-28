@@ -289,6 +289,7 @@ async def test_limited_key_streams_live_and_settles_from_source_usage(async_clie
     assert row.archive_request_id is not None and row.archive_request_id != row.request_id
     assert row.session_id == "sess-dispatch-1"
     assert row.input_tokens == 100 and row.output_tokens == 20
+    assert row.cached_input_tokens is None and row.cache_reported is False
     assert row.cost_usd == pytest.approx(0.00042)
     assert row.transport == "http" and row.upstream_transport == "openai_compatible_http"
     assert row.service_tier is None

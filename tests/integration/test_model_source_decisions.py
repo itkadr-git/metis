@@ -172,7 +172,7 @@ async def test_decision_routes_payload_and_settles_usage(
         assert log.source == "model_source"
         assert log.status == "success"
         assert log.input_tokens == 40
-        assert log.cached_input_tokens == 8
+        assert log.cached_input_tokens == 8 and log.cache_reported is True
         assert log.output_tokens == 2
 
 

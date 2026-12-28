@@ -1391,7 +1391,7 @@ async def test_source_routed_chat_completion_settles_api_key_usage(async_client,
                     "prompt_tokens_details": {"cached_tokens": 3},
                 },
             },
-            usage=SourceUsage(input_tokens=11, output_tokens=7, cached_input_tokens=3),
+            usage=SourceUsage(input_tokens=11, output_tokens=7, cached_input_tokens=3, cache_reported=True),
             timings=None,
             upstream_status_code=200,
         )
@@ -1429,6 +1429,7 @@ async def test_source_routed_chat_completion_settles_api_key_usage(async_client,
         assert latest_log.input_tokens == 11
         assert latest_log.output_tokens == 7
         assert latest_log.cached_input_tokens == 3
+        assert latest_log.cache_reported is True
         assert latest_log.status == "success"
 
 

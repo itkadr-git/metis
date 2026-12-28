@@ -155,6 +155,12 @@ the integer fallback belongs to key settlement. See [report aggregation](../repo
 for the handling of older log rows. The comparison uses local digests. The relay
 keeps the submitted order and the conversation's independent cache identity.
 
+## Cache observations from source usage
+
+For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cache-observations), the provider's raw `cached_tokens` belongs to `prompt_tokens_details` in Chat and `input_tokens_details` in Responses. Malformed counts and total-only usage give no observation. A normalized count used during settlement can differ from the journal when the source reports an impossible value. The [report](../reports/spec.md#requirement-weighted-cache-share-and-coverage) weights only observed input.
+
+The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
+
 ## Grok function parameter regex compatibility
 
 The Grok CLI chat proxy can reject an entire request before sampling when a function parameter regex uses Unicode property escapes. The [wire compatibility requirement](spec.md#grok-function-parameter-schemas-omit-unsupported-unicode-patterns) replaces the affected function schema at the final Grok HTTP boundary, after tool selection and diagnostic comparisons. This applies to declarations in top-level `tools`, `additional_tools` and `tool_search_output`.

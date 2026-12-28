@@ -98,6 +98,10 @@ class SourceUsage:
     cache_reported: bool = False
     output_reported: bool = True
 
+    @property
+    def measured_cached_input_tokens(self) -> int | None:
+        return self.cached_input_tokens if self.cache_reported else None
+
 
 @dataclass(frozen=True, slots=True)
 class SourceTimings:
@@ -1335,7 +1339,7 @@ def _timings_from_metrics(metrics: Mapping[str, JsonValue]) -> SourceTimings | N
     )
 
 
-def _nonnegative_token_count(value: JsonValue) -> int | None:
+def source_token_count(value: JsonValue) -> int | None:
     return (
         value
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_REQUEST_LOG_INTEGER
@@ -1343,50 +1347,34 @@ def _nonnegative_token_count(value: JsonValue) -> int | None:
     )
 
 
-def _reasoning_tokens_from_details(usage: Mapping[str, JsonValue], details_field: str) -> int | None:
-    details = usage.get(details_field)
-    return _nonnegative_token_count(details.get("reasoning_tokens")) if is_json_mapping(details) else None
-
-
 def _usage_from_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    prompt_tokens = _nonnegative_token_count(usage.get("prompt_tokens"))
-    completion_tokens = _nonnegative_token_count(usage.get("completion_tokens"))
-    if prompt_tokens is None or completion_tokens is None:
-        # Fail closed: invalid counts must not reduce API-key limit counters
-        # or overflow request-log persistence at settlement.
-        return None
-    cached_tokens = 0
-    details = usage.get("prompt_tokens_details")
-    if is_json_mapping(details):
-        cached_tokens = _nonnegative_token_count(details.get("cached_tokens")) or 0
-    return SourceUsage(
-        input_tokens=prompt_tokens,
-        output_tokens=completion_tokens,
-        cached_input_tokens=max(0, min(cached_tokens, prompt_tokens)),
-        reasoning_tokens=_reasoning_tokens_from_details(usage, "completion_tokens_details"),
-    )
+    return _usage_from_token_fields(usage, "prompt_tokens", "completion_tokens")
 
 
 def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    input_tokens = _nonnegative_token_count(usage.get("input_tokens"))
-    output_tokens = _nonnegative_token_count(usage.get("output_tokens"))
+    return _usage_from_token_fields(usage, "input_tokens", "output_tokens")
+
+
+def _usage_from_token_fields(usage: Mapping[str, JsonValue], input_field: str, output_field: str) -> SourceUsage | None:
+    input_tokens = source_token_count(usage.get(input_field))
+    output_tokens = source_token_count(usage.get(output_field))
     if input_tokens is None or output_tokens is None:
-        # Fail closed: invalid counts must not reduce API-key limit counters
-        # or overflow request-log persistence at settlement.
         return None
-    details = usage.get("input_tokens_details")
-    cached = _nonnegative_token_count(details.get("cached_tokens")) if is_json_mapping(details) else None
+    inputs = usage.get(f"{input_field}_details")
+    outputs = usage.get(f"{output_field}_details")
+    cached = source_token_count(inputs.get("cached_tokens")) if is_json_mapping(inputs) else None
     return SourceUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        # A capped settlement value is not a cache observation.
         cached_input_tokens=min(cached or 0, input_tokens),
-        reasoning_tokens=_reasoning_tokens_from_details(usage, "output_tokens_details"),
+        reasoning_tokens=source_token_count(outputs.get("reasoning_tokens")) if is_json_mapping(outputs) else None,
         cache_reported=cached is not None and cached <= input_tokens,
     )
 
 
 def _usage_from_total_tokens_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    total_tokens = _nonnegative_token_count(usage.get("total_tokens"))
+    total_tokens = source_token_count(usage.get("total_tokens"))
     if total_tokens is None:
         return None
     return SourceUsage(input_tokens=total_tokens, output_tokens=0)

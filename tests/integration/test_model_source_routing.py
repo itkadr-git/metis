@@ -170,6 +170,7 @@ async def test_source_audio_transcription_routes_multipart_and_settles_usage(
         assert log.source == "model_source"
         assert log.input_tokens == 37
         assert log.output_tokens == 0
+        assert log.cached_input_tokens is None and log.cache_reported is False
         assert log.status == "success"
 
 
@@ -4290,6 +4291,7 @@ async def test_source_embeddings_routes_payload_and_settles_usage(async_client, 
         assert log.source == "model_source"
         assert log.input_tokens == 21
         assert log.output_tokens == 0
+        assert log.cached_input_tokens is None and log.cache_reported is False
         assert log.status == "success"
 
 

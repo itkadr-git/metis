@@ -54,6 +54,38 @@ def _fake_encryptor() -> TokenEncryptor:
     return cast(TokenEncryptor, _FakeEncryptor())
 
 
+@pytest.mark.parametrize("shape", ["chat", "responses"])
+@pytest.mark.parametrize(
+    ("cached", "normalized", "reported"),
+    [
+        (0, 0, True),
+        (3, 3, True),
+        (8, 8, True),
+        (9, 8, False),
+        *[(v, 0, False) for v in (None, -1, 2**40, True, "0", 1.5)],
+    ],
+)
+def test_source_usage_separates_cache_measurement_from_settlement(
+    shape: str, cached: JsonValue, normalized: int, reported: bool
+) -> None:
+    prompt, completion = (
+        ("prompt_tokens", "completion_tokens") if shape == "chat" else ("input_tokens", "output_tokens")
+    )
+    usage: dict[str, JsonValue] = {
+        prompt: 8,
+        completion: 5,
+        f"{prompt}_details": {"cached_tokens": cached},
+        f"{completion}_details": {"reasoning_tokens": 2},
+    }
+    parse = _usage_from_chat_payload if shape == "chat" else _usage_from_responses_payload
+    expected = SourceUsage(8, 5, cached_input_tokens=normalized, reasoning_tokens=2, cache_reported=reported)
+    assert parse({"usage": usage}) == expected
+    holder = SourceUsageHolder()
+    parser = SourceStreamUsageParser(holder, response_shape=shape)
+    parser.feed(b"data: " + json.dumps({"usage": usage}).encode() + b"\n\n")
+    assert holder.usage == expected
+
+
 def test_chat_stream_usage_parser_handles_split_sse_frame() -> None:
     holder = SourceUsageHolder()
     parser = SourceStreamUsageParser(holder, response_shape="chat")

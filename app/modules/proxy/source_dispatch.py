@@ -294,7 +294,7 @@ def source_usage_cost_usd(
         model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cached_input_tokens=usage.cached_input_tokens if not subscription_log or usage.cache_reported else None,
+        cached_input_tokens=usage.measured_cached_input_tokens if subscription_log else usage.cached_input_tokens,
         require_complete_rates=subscription_log,
     )
     if subscription_log:
@@ -621,10 +621,9 @@ class SourceDispatch:
         if source_response_id is None and holder is not None and holder.response_id:
             source_response_id = holder.response_id
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
-        cache_reported = None
+        measured_cache = usage.measured_cached_input_tokens if usage is not None else None
         usage_origin = None
         if self.source.kind in SUBSCRIPTION_SOURCE_KINDS:
-            cache_reported = usage is not None and usage.cache_reported
             if self._settled_at_estimate:
                 usage_origin = "estimated"
             elif usage is not None:
@@ -647,10 +646,8 @@ class SourceDispatch:
                     model=self.model,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None and usage.output_reported else None,
-                    cached_input_tokens=usage.cached_input_tokens
-                    if usage is not None and cache_reported is not False
-                    else None,
-                    cache_reported=cache_reported,
+                    cached_input_tokens=measured_cache,
+                    cache_reported=measured_cache is not None,
                     reasoning_tokens=usage.reasoning_tokens if usage is not None else None,
                     cost_usd=source_usage_cost_usd(self.source, self.model, usage, for_log=True),
                     latency_ms=timings.latency_ms if timings is not None else None,

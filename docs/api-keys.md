@@ -47,6 +47,10 @@ Cursor can receive the [initial Run](../openspec/specs/cursor-agent-v1/spec.md#r
 
 The request journal shows a calculation at the model source's rates, separate from the provider's bill and the key's limits. A dash means token or price data was incomplete. A known zero is shown as `$0.00`; a positive amount below one millionth of a dollar is shown as `<$0.000001`. When the cached and regular input rates differ, the calculation needs a measured cache count. Editing the rates only affects future requests. See [Cursor request history](../openspec/specs/model-source-routing/spec.md#requirement-cursor-request-history-preserves-source-price-availability).
 
+## Reading cache coverage
+
+Filter **Reports** by key and model. The cache share divides cached input by input across requests with a valid measurement. For example, a 100-token miss, a 300-token full hit and a 600-token request without a counter give **75% cached, 2 of 3 requests measured**. The last request still counts toward traffic. In the [compatible source journal](../openspec/specs/model-source-routing/spec.md#requirement-compatible-source-logs-preserve-cache-observations), `cacheReported: true` distinguishes a measured zero from missing data. Older source rows with an ambiguous zero or full hit stay outside the measured sample. See [report coverage](../openspec/specs/reports/spec.md#requirement-weighted-cache-share-and-coverage).
+
 ## Credit limits
 
 A `credits` rule is a local per-key budget based on the [published Codex text-token rates](https://learn.chatgpt.com/docs/pricing#token-rates). It does not debit purchased credits or reproduce the exact remaining allowance of a ChatGPT subscription. The dated supported-model rate card lives in `app/core/usage/credit_pricing.py`; unknown models are not assigned a guessed USD conversion rate.
