@@ -17,6 +17,8 @@ Stop unattended loops and show the actual routing impact, recovery state and sep
 
 - Present current email challenges only for uniquely matched reauthentication accounts. Use the existing account-targeted authorization dialog for manual verification on the provider's page and the existing explicit account removal confirmation. Do not remove an account, change routing or start a new login just by viewing a group. Keep unresolved records separate from working accounts.
 
+- Suspend the selected account's live usage-reset query while the sign-in console is open. The detail can refer to an unrelated account and requesting credits can refresh its credentials. Keep the local account list available for target validation.
+
 ## Risks / Trade-offs
 
 Legacy parked entries with only `owner_wait` have lost their original reason. Leave the reason unspecified rather than inventing a challenge. Distinguish a missing metric on older snapshots from a measured zero. Rollback restores the previous dashboard; new parked records retain the existing halt flag understood by older workers.

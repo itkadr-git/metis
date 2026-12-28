@@ -722,9 +722,11 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     })),
   } }));
   const writes: string[] = [];
+  const creditReads: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (request.method() !== "GET" && /^\/api\/(accounts|autologin|oauth)\b/.test(path)) writes.push(path);
+    if (path.endsWith("/usage-reset-credits")) creditReads.push(path);
   });
   await page.route("**/api/oauth/start", async (route) => {
     expect(route.request().postDataJSON()).toEqual({ forceMethod: "browser", accountId: "target" });
@@ -757,6 +759,7 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     await dialog.getByRole("button", { name: "Начать вход" }).click();
     await expect(dialog.getByRole("link", { name: "Открыть страницу входа" })).toHaveAttribute("href", "https://auth.openai.com/authorize?fixture=1");
     expect(writes.splice(0)).toEqual(["/api/oauth/start"]);
+    expect(creditReads).toEqual([]);
   }
 });
 

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { server } from "@/test/mocks/server";
 import { createDefaultAccounts } from "@/test/mocks/factories";
@@ -26,6 +26,40 @@ describe("accounts flow integration", () => {
     expect(await screen.findByRole("dialog", { name: "Automatic sign-in" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/accounts");
     expect(new URLSearchParams(window.location.search).get("autologin")).toBe("1");
+  });
+
+  it.each([
+    ["/accounts?autologin=1&group=email", "No accounts currently need email verification."],
+    ["/accounts?autologin=1", "No accounts in the connector."],
+  ])("defers usage reset credits until the dialog closes on %s", async (url, emptyMessage) => {
+    const user = userEvent.setup({ delay: null });
+    const resetCreditRequests: string[] = [];
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "cdkfast",
+        onlinesimKeySet: false,
+        onlinesimCountry: "27",
+        links: { free: 0, used: 0, in_use: 0 },
+      })),
+      http.get("/api/accounts/:accountId/usage-reset-credits", ({ params }) => {
+        const accountId = String(params.accountId);
+        resetCreditRequests.push(accountId);
+        return HttpResponse.json({ accountId, rateLimitResetCredits: { availableCount: 3 } });
+      }),
+    );
+    window.history.pushState({}, "", url);
+    renderWithProviders(<App />);
+
+    const dialog = await screen.findByRole("dialog", { name: "Automatic sign-in" });
+    await within(dialog).findByText(emptyMessage);
+    await screen.findByText("secondary@example.com");
+    expect(resetCreditRequests).toEqual([]);
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Automatic sign-in" })).not.toBeInTheDocument();
+    expect(await screen.findByText("3 available")).toBeInTheDocument();
+    expect(resetCreditRequests).toEqual(["acc_primary"]);
   });
 
   it("saves subscription metadata and reloads the matching seller link", async () => {

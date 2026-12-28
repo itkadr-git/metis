@@ -12,3 +12,4 @@
 - [x] 2.2 Show routing, live recovery and console categories separately; verify localized panel tests, build and a narrow and wide screen.
 - [x] 2.3 Exercise the email-code group, targeting one account, provider-hosted manual verification, cancelled removal and an ambiguous identity in API and UI tests.
 - [x] 2.4 Synchronize canonical requirements, context and operator guidance. Check lint, types, strict change and canonical validation.
+- [x] 2.5 Verify direct sign-in and email recovery skip background credit lookups and that closing the console restores the selected account's lookup.

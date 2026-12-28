@@ -169,7 +169,7 @@ export function AccountsPage() {
         : null,
     [accounts, resolvedSelectedAccountId],
   );
-  const resetCreditsQuery = useAccountUsageResetCredits(selectedAccount?.accountId ?? null);
+  const resetCreditsQuery = useAccountUsageResetCredits(autologinOpen ? null : resolvedSelectedAccountId);
   const emailRecovery = autologinOpen && searchParams.get("group") === "email";
   const recoveryTarget = emailRecovery
     ? accounts.find((item) => item.accountId === (deleteDialog.data ?? oauthAccountId) && item.status === "reauth_required")
