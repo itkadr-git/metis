@@ -18,8 +18,10 @@ from app.core.exceptions import (
     DashboardServiceUnavailableError,
     DashboardUpstreamError,
 )
+from app.db.models import AccountStatus
 from app.dependencies import AccountsContext, get_accounts_context
 from app.modules.autologin.local.client import LocalAutologinClient
+from app.modules.autologin.relogin import load_metis_account_views
 from app.modules.autologin.schemas import (
     AutologinAccount,
     AutologinAccountsResponse,
@@ -77,7 +79,20 @@ async def list_autologin_accounts(
     _admin_access=Depends(require_dashboard_admin_access),
     client: AutologinClient = Depends(AutologinClient.from_settings),
 ) -> dict[str, Any]:
-    return await _call(client.request("GET", "/accounts"))
+    result = await _call(client.request("GET", "/accounts"))
+    if isinstance(client, LocalAutologinClient):
+        accounts = await load_metis_account_views()
+        client.attach_pool_recovery(result["accounts"], accounts)
+        if result["accounts"] or accounts:
+            result["pool_reauth_count"] = sum(account.status == AccountStatus.REAUTH_REQUIRED for account in accounts)
+    else:
+        # Only the local account registry can establish a pool action target.
+        result.pop("poolReauthCount", None)
+        result.pop("pool_reauth_count", None)
+        for row in result.get("accounts", []):
+            row.pop("emailRecoveryAccountId", None)
+            row.pop("email_recovery_account_id", None)
+    return result
 
 
 @router.post("/import", response_model=AutologinImportResponse)

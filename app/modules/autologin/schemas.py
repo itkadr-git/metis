@@ -26,6 +26,7 @@ class AutologinAccount(DashboardModel):
     n: int
     label: str = ""
     provider: str = "openai"
+    email_recovery_account_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     state: str
     state_ru: str | None = None
     error: str | None = None
@@ -41,6 +42,7 @@ class AutologinAccount(DashboardModel):
 
 class AutologinAccountsResponse(DashboardModel):
     accounts: list[AutologinAccount] = Field(default_factory=list)
+    pool_reauth_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class AutologinImportRequest(DashboardModel):

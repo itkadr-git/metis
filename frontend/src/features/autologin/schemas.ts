@@ -3,6 +3,8 @@ import { z } from "zod";
 export const AutologinAccountSchema = z.object({
   n: z.number().int(),
   label: z.string().default(""),
+  provider: z.string().default("openai"),
+  emailRecoveryAccountId: z.string().min(1).nullish(),
   state: z.string(),
   stateRu: z.string().nullable().optional(),
   error: z.string().nullable().optional(),
@@ -26,6 +28,7 @@ export const AutologinAccountSchema = z.object({
 
 export const AutologinAccountsResponseSchema = z.object({
   accounts: z.array(AutologinAccountSchema).default([]),
+  poolReauthCount: z.number().int().nonnegative().optional(),
 });
 
 export const AutologinImportResponseSchema = z.object({

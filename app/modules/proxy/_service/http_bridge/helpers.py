@@ -153,6 +153,7 @@ from app.modules.proxy._service.support import (
     _WEBSOCKET_FULL_REPLAY_WAIT_POLL_SECONDS,  # noqa: F401
     _call_with_supported_optional_kwargs,
     _disarm_pending_response_create_attempts,
+    _hard_owner_recovery_blocked,
     _http_bridge_operation_owner_epoch,
     _http_bridge_session_supports_service_tier,
     _HTTPBridgeResponseCreateAttempt,
@@ -232,7 +233,7 @@ from app.modules.proxy.ring_membership import (
 from app.modules.proxy.selection_errors import selection_failure_response
 
 if TYPE_CHECKING:
-    from app.modules.proxy.load_balancer import AccountLease
+    from app.modules.proxy.load_balancer import AccountLease, AccountSelection
 
 logger = logging.getLogger("app.modules.proxy.service")
 _TASK_CANCEL_TIMEOUT_SECONDS = 1.0
@@ -5244,13 +5245,19 @@ def _http_bridge_previous_response_owner_unavailable_error() -> ProxyResponseErr
     )
 
 
-def _http_bridge_reconnect_selection_failure(
-    selection: Any,
-    required_preferred_account_id: str | None,
+class _HTTPBridgeOwnerRecoveryBlocked(ProxyResponseError):
+    """Local selection ruled out a capacity wait; the public error alone cannot express this."""
+
+
+def _http_bridge_selection_failure(
+    selection: AccountSelection,
+    required_preferred_account_id: str | None = None,
 ) -> ProxyResponseError:
     if required_preferred_account_id is not None:
         return _http_bridge_previous_response_owner_unavailable_error()
     status_code, error_payload = selection_failure_response(selection)
+    if _hard_owner_recovery_blocked(selection):
+        return _HTTPBridgeOwnerRecoveryBlocked(status_code, error_payload)
     return ProxyResponseError(status_code, error_payload)
 
 

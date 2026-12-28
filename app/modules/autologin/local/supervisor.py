@@ -233,12 +233,7 @@ class LocalAutologinSupervisor:
                 error="BrowserStopped",
             )
         except AttemptParked:
-            self.store.finish_attempt(
-                attempt.n,
-                attempt.attempt_id,
-                status="parked",
-                step="owner_wait",
-            )
+            self.store.finish_attempt(attempt.n, attempt.attempt_id, status="parked")
         except AttemptFailed as exc:
             self.store.finish_attempt(
                 attempt.n,

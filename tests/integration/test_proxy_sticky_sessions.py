@@ -671,13 +671,24 @@ async def test_codex_goal_restart_cas_miss_reloads_concurrently_rebound_raw_owne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "header"),
+    [
+        ("/backend-api/codex/responses", "session_id"),
+        ("/backend-api/codex/responses/", "x-codex-turn-state"),
+        ("/v1/responses", "x-codex-turn-state"),
+    ],
+)
 async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
     async_client,
     monkeypatch,
+    path: str,
+    header: str,
 ):
     from sqlalchemy import select
 
     from app.db.models import StickySession
+    from app.modules.proxy.load_balancer import LoadBalancer
     from app.modules.proxy.sticky_repository import StickySessionsRepository
 
     settings_response = await async_client.put(
@@ -726,10 +737,14 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
             )
         )
 
-    _install_proxy_settings_cache(
-        monkeypatch,
-        sticky_threads_enabled=False,
-    )
+    _install_proxy_settings_cache(monkeypatch, sticky_threads_enabled=False, proxy_request_budget_seconds=3.0)
+    selections = []
+    select_account = LoadBalancer.select_account
+
+    async def observe_selection(self, *args, **kwargs):
+        result = await select_account(self, *args, **kwargs)
+        selections.append(result.error_code)
+        return result
 
     async def fail_stream(*args, **kwargs):
         del args, kwargs
@@ -737,12 +752,13 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
         if False:
             yield ""
 
+    monkeypatch.setattr(LoadBalancer, "select_account", observe_selection)
     monkeypatch.setattr(proxy_module, "core_stream_responses", fail_stream)
     response = await async_client.post(
-        "/backend-api/codex/responses",
+        path,
         headers={
             "Authorization": f"Bearer {created_key.key}",
-            "session_id": raw_session,
+            header: raw_session,
         },
         json={
             "model": "gpt-5.1",
@@ -760,14 +776,22 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
         },
     )
 
-    assert response.status_code == 200
-    events = [
-        json.loads(line.removeprefix("data: "))
-        for line in response.text.splitlines()
-        if line.startswith("data: ") and line != "data: [DONE]"
-    ]
-    failed_event = next(event for event in events if event.get("type") == "response.failed")
-    assert failed_event["response"]["error"]["code"] == "hard_affinity_saturated"
+    assert owner_id not in response.text
+    if header == "x-codex-turn-state":
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "turn_state_owner_unavailable"
+        assert not selections
+    else:
+        assert response.status_code == 200
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        [failed_event] = [event for event in events if event.get("type") == "response.failed"]
+        assert failed_event["response"]["error"]["code"] == "hard_affinity_saturated"
+        assert selections == ["hard_affinity_saturated"]
+        assert all(event.get("status") != "waiting_for_account_capacity" for event in events)
     async with SessionLocal() as session:
         raw_row = await session.scalar(
             select(StickySession).where(

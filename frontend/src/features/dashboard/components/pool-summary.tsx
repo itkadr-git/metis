@@ -1,7 +1,8 @@
-import { Gauge, ShieldAlert, Users } from "lucide-react";
+import { ChevronRight, Gauge, ShieldAlert, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber } from "@/utils/formatters";
@@ -10,9 +11,40 @@ export type PoolSummaryProps = {
   pool: DashboardPoolSummary;
 };
 
+type Metric = readonly [label: string, value: number | string | undefined, depth?: 1 | 2];
+
+function PoolMetrics({ rows, highlight }: { rows: readonly Metric[]; highlight?: string }) {
+  const { t } = useTranslation();
+  return (
+    <dl className="space-y-1.5">
+      {rows.map(([label, value, depth]) => value === undefined ? null : (
+        <div key={label} className={cn("flex items-baseline justify-between gap-3", depth === 1 && "ps-3", depth === 2 && "ps-6")}>
+          <dt className="text-xs text-muted-foreground">
+            {label === "autologinEmailCode" && Number(value) > 0 ? (
+              <Link to="/accounts?autologin=1&group=email" className="font-medium text-primary underline underline-offset-4">
+                {t(`dashboard.pool.${label}`)}
+              </Link>
+            ) : t(`dashboard.pool.${label}`)}
+          </dt>
+          <dd className={cn("text-sm font-semibold tabular-nums", label === "routable" && highlight)}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function PoolSummary({ pool }: PoolSummaryProps) {
   const { t } = useTranslation();
-  const attention = pool.autologinAttentionAccounts > 0 || pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
+  const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
+  const { reauthRoutableAccounts, autologinAttentionReauthRecords, autologinAttentionActiveRecords, autologinAttentionLimitedRecords } = pool;
+  const reauthUnavailable = reauthRoutableAccounts === undefined
+    ? undefined
+    : Math.max(0, pool.reauthRequiredAccounts - reauthRoutableAccounts);
+  const otherRecords = autologinAttentionReauthRecords === undefined
+    || autologinAttentionActiveRecords === undefined || autologinAttentionLimitedRecords === undefined
+    ? undefined
+    : Math.max(0, pool.autologinAttentionAccounts - autologinAttentionReauthRecords
+      - autologinAttentionActiveRecords - autologinAttentionLimitedRecords);
   const groups = [
     {
       title: "accounts", icon: Users, tone: "text-teal-700 dark:text-teal-300",
@@ -20,20 +52,23 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
         ["total", pool.totalAccounts],
         ["active", pool.activeAccounts],
         ["routable", pool.routableAccounts],
+        ["rateLimited", pool.rateLimitedAccounts],
       ],
     },
     {
       title: "attention", icon: ShieldAlert,
       tone: attention ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
       rows: [
-        ["autologinAttention", pool.autologinAttentionAccounts],
-        ["autologinNeedsAction", pool.autologinNeedsActionAccounts],
-        ["autologinErrors", pool.autologinErrorAccounts],
         ["reauth", pool.reauthRequiredAccounts],
-        ["autologinReady", pool.autologinReadyAccounts],
-        ["autologinPending", pool.autologinPendingAccounts],
-        ["autologinStopped", pool.autologinStoppedAccounts],
-        ["missingSignin", pool.missingSigninCredentialsAccounts],
+        ["reauthRoutable", reauthRoutableAccounts, 1],
+        ["reauthUnavailable", reauthUnavailable, 1],
+        ["autologinStopped", pool.autologinStoppedAccounts, 1],
+        ["missingSignin", pool.missingSigninCredentialsAccounts, 1],
+        ["autologinReady", pool.autologinReadyAccounts, 1],
+        ["autologinPending", pool.autologinPendingAccounts, 1],
+        ["autologinRunning", pool.autologinRunningAccounts, 2],
+        ["autologinQueued", pool.autologinQueuedAccounts, 2],
+        ["autologinCooldown", pool.autologinCooldownAccounts, 2],
         ["grokReauth", pool.grokReauthRequiredAccounts],
         ["expired", pool.expiredSubscriptionAccounts],
       ],
@@ -48,10 +83,14 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
     },
   ] as const;
 
+  const hasBlockerCounts = pool.autologinEmailCodeAccounts !== undefined || pool.autologinBlockedAccounts !== undefined;
+  const hasRecordBreakdown = autologinAttentionReauthRecords !== undefined || autologinAttentionActiveRecords !== undefined
+    || autologinAttentionLimitedRecords !== undefined;
+
   return (
     <section aria-label={t("dashboard.pool.title")} className="grid gap-3 md:grid-cols-3">
       {groups.map(({ title, icon: Icon, tone, rows }) => (
-        <div key={title} className={cn(
+        <section key={title} className={cn(
           "min-w-0 rounded-xl border bg-card p-4",
           title === "attention" && attention && "border-amber-500/35 bg-amber-50/60 dark:bg-amber-500/5",
         )}>
@@ -59,29 +98,57 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
             <Icon className={cn("size-4 shrink-0", tone)} aria-hidden="true" />
             <h2 className="text-sm font-semibold">{t(`dashboard.pool.${title}`)}</h2>
           </div>
-          <dl className="space-y-1.5">
-            {rows.map(([label, value]) => (
-              <div key={label} className="flex items-baseline justify-between gap-3">
-                <dt className="text-xs text-muted-foreground">{t(`dashboard.pool.${label}`)}</dt>
-                <dd className={cn(
-                  "text-sm font-semibold tabular-nums",
-                  (label === "routable" || (title === "attention" && value !== 0)) && tone,
-                )}>{value}</dd>
+          <PoolMetrics rows={rows} highlight={tone} />
+          {title === "attention" && (
+            <>
+              {hasBlockerCounts && (
+                <div className="mt-3 border-t pt-3">
+                  <h3 className="mb-1.5 text-xs font-medium">{t("dashboard.pool.reauthBlockers")}</h3>
+                  <PoolMetrics rows={[
+                    ["autologinEmailCode", pool.autologinEmailCodeAccounts],
+                    ["autologinBlocked", pool.autologinBlockedAccounts],
+                  ]} />
+                </div>
+              )}
+              <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-xs">
+                <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts">
+                  {t("dashboard.pool.accountsAction")}
+                </Link>
+                <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts?autologin=1">
+                  {t("dashboard.pool.autologinAction")}
+                </Link>
               </div>
-            ))}
-          </dl>
-          {title === "attention" ? (
-            <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-xs">
-              <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts">
-                {t("dashboard.pool.accountsAction")}
-              </Link>
-              <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts?autologin=1">
-                {t("dashboard.pool.autologinAction")}
-              </Link>
-            </div>
-          ) : null}
-        </div>
+            </>
+          )}
+        </section>
       ))}
+      <Collapsible className="min-w-0 rounded-xl border bg-card md:col-span-3">
+        <CollapsibleTrigger className="group flex w-full items-center gap-2 rounded-xl px-4 py-3 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" aria-hidden="true" />
+          <span className="text-sm font-medium">{t("dashboard.pool.autologinRecords")}</span>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-3 border-t p-4">
+          <p className="text-xs text-muted-foreground">{t("dashboard.pool.autologinRecordsDescription")}</p>
+          <div className="grid gap-4 md:grid-cols-2">
+            <PoolMetrics rows={[
+              ["autologinAttention", pool.autologinAttentionAccounts],
+              ["autologinNeedsAction", pool.autologinNeedsActionAccounts, 1],
+              ["autologinErrors", pool.autologinErrorAccounts, 1],
+            ]} />
+            {hasRecordBreakdown && (
+              <div>
+                <h3 className="mb-1.5 text-xs font-medium">{t("dashboard.pool.autologinRecordsByStatus")}</h3>
+                <PoolMetrics rows={[
+                  ["autologinRecordsReauth", autologinAttentionReauthRecords],
+                  ["autologinRecordsActive", autologinAttentionActiveRecords],
+                  ["autologinRecordsLimited", autologinAttentionLimitedRecords],
+                  ["autologinRecordsOther", otherRecords],
+                ]} />
+              </div>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }

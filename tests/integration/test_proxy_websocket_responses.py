@@ -64,6 +64,7 @@ from app.modules.api_keys.service import (
 from app.modules.model_sources.selection import ResponsesModelSourceOwnership
 from app.modules.proxy import subagent_preference as subagent_preference_module
 from app.modules.proxy._service.websocket import mixin as websocket_mixin_module
+from app.modules.proxy.account_cache import get_account_selection_cache
 from app.modules.proxy.affinity import (
     _codex_backend_identity,
     _codex_session_selection_key,
@@ -73,7 +74,7 @@ from app.modules.proxy.capability_routing import (
     REQUIRED_CAPABILITY_HEADER,
     _capability_lineage_unavailable_error,
 )
-from app.modules.proxy.load_balancer import SECURITY_WORK_AUTHORIZED_ACCOUNTS_EXHAUSTED
+from app.modules.proxy.load_balancer import SECURITY_WORK_AUTHORIZED_ACCOUNTS_EXHAUSTED, AccountSelection, LoadBalancer
 from app.modules.proxy.sticky_repository import StickySessionsRepository
 
 pytestmark = pytest.mark.integration
@@ -4628,6 +4629,111 @@ def test_backend_responses_websocket_goal_restart_retires_reused_socket_and_keep
     replacement_payload = json.loads(replacement_upstream.sent_text[0])
     assert "previous_response_id" not in replacement_payload
     assert replacement_payload["input"] == [first_input, retained_output, continued_input]
+
+
+@pytest.mark.parametrize("owner_assigned", [False, True], ids=["owner-out-of-scope", "assigned-owner-recovers"])
+def test_backend_responses_websocket_legacy_owner_wait_respects_key_assignment(
+    app_instance, monkeypatch, caplog, owner_assigned
+):
+    owner_id = "acct_ws_legacy_scope_owner"
+    other_id = "acct_ws_legacy_scope_other"
+    session_id = "ws-legacy-scope-session"
+    selections: list[tuple[str | None, str | None]] = []
+    waits: list[float] = []
+    connects: list[str] = []
+    upstream = _recovered_upstream("resp_ws_legacy_owner_recovered")
+    select_account = LoadBalancer.select_account
+    sleep_for_recovery = websocket_mixin_module._sleep_for_account_selection_recovery
+
+    async def set_owner_status(status):
+        async with SessionLocal() as session:
+            await session.execute(update(Account).where(Account.id == owner_id).values(status=status))
+            await session.commit()
+        get_account_selection_cache().invalidate()
+
+    async def prepare():
+        await _seed_subagent_ws_accounts(owner_id, other_id)
+        await set_owner_status(AccountStatus.PAUSED)
+        async with SessionLocal() as session:
+            await StickySessionsRepository(session).upsert(session_id, owner_id, kind=StickySessionKind.CODEX_SESSION)
+            return await ApiKeysService(ApiKeysRepository(session)).create_key(
+                ApiKeyCreateData(
+                    name="ws legacy scope",
+                    allowed_models=None,
+                    assigned_account_ids=[owner_id if owner_assigned else other_id],
+                )
+            )
+
+    async def read_binding():
+        async with SessionLocal() as session:
+            return await StickySessionsRepository(session).get_entry(session_id, kind=StickySessionKind.CODEX_SESSION)
+
+    async def observe_selection(self, *args, **kwargs):
+        result = await select_account(self, *args, **kwargs)
+        selections.append((result.error_code, result.account.id if result.account else None))
+        return result
+
+    async def recover_owner(delay):
+        waits.append(delay)
+        assert owner_assigned, "out-of-scope owner must not trigger a recovery sleep"
+        await set_owner_status(AccountStatus.ACTIVE)
+
+    async def observe_recovery(selection, **kwargs):
+        kwargs["scheduler"] = SimpleNamespace(sleep=recover_owner)
+        return await sleep_for_recovery(selection, **kwargs)
+
+    async def open_upstream(self, account, headers, **kwargs):
+        connects.append(account.id)
+        assert owner_assigned and account.id == owner_id
+        return account, upstream
+
+    monkeypatch.setattr(LoadBalancer, "select_account", observe_selection)
+    monkeypatch.setattr(websocket_mixin_module, "_sleep_for_account_selection_recovery", observe_recovery)
+    monkeypatch.setattr(proxy_module.ProxyService, "_try_open_websocket_connect_attempt", open_upstream)
+    settings = proxy_module.get_settings().model_copy(update={"proxy_downstream_websocket_idle_timeout_seconds": 0.5})
+    monkeypatch.setattr(proxy_module, "get_settings", lambda: settings)
+
+    request = _websocket_response_create("Continue the existing task.")
+    if not owner_assigned:
+        request["instructions"] = (
+            '<codex_internal_context source="goal">\nContinue working toward the active thread goal.'
+        )
+
+    with TestClient(app_instance, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.portal is not None
+        key = client.portal.call(prepare)
+        with client.websocket_connect(
+            "ws://localhost/backend-api/codex/responses",
+            headers={"Authorization": f"Bearer {key.key}", "session_id": session_id},
+        ) as websocket:
+            websocket.send_json(request)
+            if owner_assigned:
+                assert websocket.receive_json()["status"] == "waiting_for_account_capacity"
+                assert websocket.receive_json()["type"] == "response.created"
+                assert websocket.receive_json()["type"] == "response.completed"
+            else:
+                assert websocket.receive_json() == {
+                    "type": "error",
+                    "status": 503,
+                    "error": {
+                        "code": "hard_affinity_saturated",
+                        "message": "Hard affinity owner account is unavailable",
+                        "type": "server_error",
+                    },
+                }
+                with pytest.raises(WebSocketDisconnect) as disconnect:
+                    websocket.receive_json()
+                assert disconnect.value.code == 1001
+        binding = client.portal.call(read_binding)
+
+    assert binding is not None and binding.account_id == owner_id and binding.continuity_abandoned_at is None
+    if owner_assigned:
+        assert waits and connects == [owner_id]
+        assert selections == [("hard_affinity_saturated", None), (None, owner_id)]
+    else:
+        assert not waits and not connects
+        assert selections == [("hard_affinity_saturated", None)]
+        assert owner_id not in caplog.text
 
 
 def test_backend_responses_websocket_reconnect_keeps_session_affinity_with_fresh_generated_turn_states(
@@ -12199,20 +12305,12 @@ def test_backend_responses_websocket_rechecks_owner_after_account_selection(app_
         require_preferred_account = not kwargs.get("fallback_on_preferred_account_unavailable", True)
         selections.append((excluded, require_preferred_account))
         if excluded:
-            return SimpleNamespace(
+            return AccountSelection(
                 account=None,
                 error_code="no_accounts",
                 error_message="No active accounts available",
-                lease=None,
-                hard_affinity_owner_excluded=False,
             )
-        return SimpleNamespace(
-            account=account,
-            error_code=None,
-            error_message=None,
-            lease=None,
-            hard_affinity_owner_excluded=False,
-        )
+        return AccountSelection(account=cast(Any, account), error_message=None)
 
     async def reject_connect(self, selected_account, headers, **kwargs):
         del headers, kwargs

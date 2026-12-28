@@ -1,22 +1,24 @@
 // @vitest-environment jsdom
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { PoolSummary } from "@/features/dashboard/components/pool-summary";
+import i18n, { SUPPORTED_LANGUAGES } from "@/i18n";
 import { renderWithProviders } from "@/test/utils";
 
 const pool = {
-  totalAccounts: 9,
-  activeAccounts: 4,
-  routableAccounts: 5,
-  reauthRequiredAccounts: 2,
-  autologinReadyAccounts: 1,
-  autologinPendingAccounts: 0,
-  autologinStoppedAccounts: 0,
-  autologinAttentionAccounts: 66,
-  autologinNeedsActionAccounts: 50,
-  autologinErrorAccounts: 16,
-  missingSigninCredentialsAccounts: 1,
+  totalAccounts: 224,
+  activeAccounts: 184,
+  routableAccounts: 195,
+  reauthRequiredAccounts: 14,
+  autologinReadyAccounts: 0,
+  autologinPendingAccounts: 1,
+  autologinStoppedAccounts: 11,
+  autologinAttentionAccounts: 67,
+  autologinNeedsActionAccounts: 52,
+  autologinErrorAccounts: 15,
+  missingSigninCredentialsAccounts: 2,
   grokReauthRequiredAccounts: 1,
   expiredSubscriptionAccounts: 1,
   capacityCreditsPrimary: 450,
@@ -24,37 +26,121 @@ const pool = {
   capacityCreditsMonthly: 2_268,
 };
 
+const breakdown = {
+  reauthRoutableAccounts: 11,
+  rateLimitedAccounts: 26,
+  autologinRunningAccounts: 0,
+  autologinQueuedAccounts: 0,
+  autologinCooldownAccounts: 1,
+  autologinEmailCodeAccounts: 3,
+  autologinBlockedAccounts: 2,
+  autologinAttentionReauthRecords: 11,
+  autologinAttentionActiveRecords: 44,
+  autologinAttentionLimitedRecords: 7,
+};
+
+function expectCount(label: string, value: string) {
+  expect(screen.getByText(label).closest("dt")?.nextElementSibling?.textContent).toBe(value);
+}
+
+async function openRecords() {
+  const trigger = screen.getByRole("button", { name: "Automatic sign-in records" });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("Automatic sign-in problems")).not.toBeInTheDocument();
+  trigger.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  return trigger;
+}
+
 describe("PoolSummary", () => {
-  it("renders account, attention and per-window capacity values", () => {
-    renderWithProviders(<PoolSummary pool={pool} />);
+  it.each(SUPPORTED_LANGUAGES)("defines every pool label in %s", (locale) => {
+    const keys = Object.keys(i18n.getResourceBundle("en", "translation")).filter((key) => key.startsWith("dashboard.pool."));
+    const labels = i18n.getResourceBundle(locale, "translation");
+    for (const key of keys) {
+      expect(labels[key], key).toEqual(expect.any(String));
+    }
+  });
+
+  it("explains overlap in availability and shows recovery for current accounts", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
 
     expect(screen.getByRole("region", { name: "Pool status" })).toBeInTheDocument();
-    expect(screen.getByText("Total accounts", { exact: false })).toBeInTheDocument();
-    expect(screen.getByText("9")).toBeInTheDocument();
-    expect(screen.getByText("Active")).toBeInTheDocument();
-    expect(screen.getByText("4")).toBeInTheDocument();
-    expect(screen.getByText("Eligible for routing")).toBeInTheDocument();
-    expect(screen.getByText("5")).toBeInTheDocument();
-    expect(screen.getByText("Automatic sign-in problems")).toBeInTheDocument();
-    expect(screen.getByText("66")).toBeInTheDocument();
-    expect(screen.getByText("Action required")).toBeInTheDocument();
-    expect(screen.getByText("50")).toBeInTheDocument();
-    expect(screen.getByText("Automatic sign-in errors")).toBeInTheDocument();
-    expect(screen.getByText("16")).toBeInTheDocument();
-    expect(screen.getByText("Reauthentication required")).toBeInTheDocument();
-    expect(screen.getByText("2")).toBeInTheDocument();
-    expect(screen.getByText("Ready for automatic sign-in")).toBeInTheDocument();
-    expect(screen.getByText("Sign-in credentials missing")).toBeInTheDocument();
-    expect(screen.getByText("Grok reauthentication required")).toBeInTheDocument();
+    expectCount("Total accounts", "224");
+    expectCount("Active", "184");
+    expectCount("Eligible for routing", "195");
+    expectCount("Rate-limited accounts", "26");
+    expectCount("Reauthentication required", "14");
+    expectCount("Still eligible for routing", "11");
+    expectCount("Unavailable until sign-in", "3");
+    expectCount("Automatic sign-in pending", "1");
+    expectCount("Running", "0");
+    expectCount("Queued", "0");
+    expectCount("Waiting to retry", "1");
+    expectCount("Automatic sign-in stopped", "11");
+    expectCount("Sign-in credentials missing", "2");
+    expectCount("Email code needed", "3");
+    expect(screen.getByRole("link", { name: "Email code needed" })).toHaveAttribute("href", "/accounts?autologin=1&group=email");
+    expectCount("Blocked by sign-in provider", "2");
+    expectCount("Grok reauthentication required", "1");
+    expectCount("Subscription expired", "1");
+    expectCount("5h credits", "450");
+    expectCount("7d credits", "15.12K");
+    expectCount("30d credits", "2.27K");
     expect(screen.getByRole("link", { name: "Open accounts" })).toHaveAttribute("href", "/accounts");
     expect(screen.getByRole("link", { name: "Open automatic sign-in" })).toHaveAttribute("href", "/accounts?autologin=1");
-    expect(screen.getByText("Subscription expired")).toBeInTheDocument();
-    expect(screen.getByText("Subscription expired").nextElementSibling).toHaveTextContent("1");
-    expect(screen.getByText("5h credits")).toBeInTheDocument();
-    expect(screen.getByText("450")).toBeInTheDocument();
-    expect(screen.getByText("7d credits")).toBeInTheDocument();
-    expect(screen.getByText("15.12K")).toBeInTheDocument();
-    expect(screen.getByText("30d credits")).toBeInTheDocument();
-    expect(screen.getByText("2.27K")).toBeInTheDocument();
+    expect(screen.queryByText("67")).not.toBeInTheDocument();
+  });
+
+  it("expands a separate console breakdown and computes other records from the total", async () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, activeAccounts: 187, routableAccounts: 198,
+      rateLimitedAccounts: 23, autologinAttentionAccounts: 66, autologinNeedsActionAccounts: 50, autologinErrorAccounts: 16,
+      autologinPendingAccounts: 6, autologinRunningAccounts: 2, autologinQueuedAccounts: 3,
+    }} />);
+
+    expectCount("Running", "2");
+    expectCount("Queued", "3");
+    expectCount("Waiting to retry", "1");
+    expectCount("Active", "187");
+    expectCount("Eligible for routing", "198");
+    const trigger = await openRecords();
+    expectCount("Automatic sign-in problems", "66");
+    expectCount("Action required", "50");
+    expectCount("Automatic sign-in errors", "16");
+    expectCount("On accounts that need to sign in again", "11");
+    expectCount("On active accounts", "44");
+    expectCount("On rate-limited accounts", "7");
+    expectCount("Other records", "4");
+    await userEvent.keyboard(" ");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps old API totals without inventing missing breakdowns", async () => {
+    renderWithProviders(<PoolSummary pool={pool} />);
+
+    expectCount("Reauthentication required", "14");
+    expectCount("Automatic sign-in pending", "1");
+    expectCount("Ready for automatic sign-in", "0");
+    expect(screen.queryByText("Still eligible for routing")).not.toBeInTheDocument();
+    expect(screen.queryByText("Rate-limited accounts")).not.toBeInTheDocument();
+    expect(screen.queryByText("Waiting to retry")).not.toBeInTheDocument();
+    await openRecords();
+    expectCount("Automatic sign-in problems", "67");
+    expect(screen.queryByText("Other records")).not.toBeInTheDocument();
+  });
+
+  it("shows a measured zero and keeps console-only alerts out of current account attention", async () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, reauthRequiredAccounts: 0, rateLimitedAccounts: 0,
+      autologinPendingAccounts: 0, autologinStoppedAccounts: 0, missingSigninCredentialsAccounts: 0,
+      grokReauthRequiredAccounts: 0, expiredSubscriptionAccounts: 0, autologinAttentionActiveRecords: 0,
+    }} />);
+
+    expectCount("Rate-limited accounts", "0");
+    const attention = screen.getByRole("heading", { name: "Needs attention" }).closest("section")!;
+    expect(attention).not.toHaveClass("border-amber-500/35");
+    expect(within(attention).queryByText("67")).not.toBeInTheDocument();
+    await openRecords();
+    expectCount("On active accounts", "0");
+    expect(screen.queryByText("Other records")).not.toBeInTheDocument();
   });
 });

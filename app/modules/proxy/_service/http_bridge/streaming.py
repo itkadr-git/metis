@@ -129,6 +129,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_turn_state_alias_key,
     _http_bridge_turn_state_anchor_for_owner_failure,
     _HTTPBridgeInlineImageAdmission,
+    _HTTPBridgeOwnerRecoveryBlocked,
     _inline_image_too_large_error_envelope,
     _inline_input_image_request_admission,
     _is_missing_durable_bridge_table_error,
@@ -731,6 +732,8 @@ def _http_bridge_error_is_ambiguous_transport(exc: ProxyResponseError) -> bool:
 
 
 def _http_bridge_account_capacity_wait_seconds(exc: ProxyResponseError) -> float | None:
+    if isinstance(exc, _HTTPBridgeOwnerRecoveryBlocked):
+        return None
     code, message = _proxy_error_code_message(exc)
     if code == "capacity_exhausted_active_sessions":
         return None

@@ -5,7 +5,12 @@ from typing import Any
 
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.autologin.local.import_parser import ImportRecord, find_account, parse
-from app.modules.autologin.local.store import LOCAL_PROVIDERS, LocalAutologinConflictError, LocalAutologinStore
+from app.modules.autologin.local.store import (
+    LOCAL_PROVIDERS,
+    LocalAutologinConflictError,
+    LocalAutologinStore,
+    requires_manual_resume,
+)
 
 _WORKING_STATES = frozenset({"active", "rate_limited"})
 _MAX_FAILURES = 3
@@ -131,7 +136,11 @@ class LocalAutologinImporter:
             result["items"].append({"line": record["line"], "n": n, "result": "login_in_progress"})
             return
         state = self._store.load_state(n)
-        blocked = state.get("halt") or state.get("failures", 0) >= _MAX_FAILURES
+        blocked = (
+            requires_manual_resume(state.get("state"), state.get("step"))
+            or state.get("halt")
+            or state.get("failures", 0) >= _MAX_FAILURES
+        )
         if blocked and not changed:
             result["skipped"].append(
                 {
@@ -165,7 +174,7 @@ class LocalAutologinImporter:
         fields = {key: value for key, value in credentials.items() if value != "" or key != "totp_secret"}
         self._store.save_credentials(n, **fields)
         if rearm:
-            self._store.save_state(n, failures=0, halt=False)
+            self._store.rearm_after_import(n)
 
     def _credentials_email(self, n: int) -> str | None:
         return self._store.load_credentials(n).get("email")

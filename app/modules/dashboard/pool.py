@@ -27,13 +27,14 @@ def build_pool_summary(
     by_id = {summary.account_id: summary for summary in summaries}
     today = now.date()
     now_epoch = naive_utc_to_epoch(now)
-    active = routable = reauth = expired = 0
+    active = routable = reauth = reauth_routable = limited = expired = 0
     primary = secondary = monthly = 0.0
 
     for account in accounts:
         status = account.status
         active += status == AccountStatus.ACTIVE
         reauth += status == AccountStatus.REAUTH_REQUIRED
+        limited += status == AccountStatus.RATE_LIMITED
         expired += account.subscription_expires_on is not None and account.subscription_expires_on < today
         if status not in ROUTABLE_STATUSES:
             continue
@@ -46,6 +47,7 @@ def build_pool_summary(
             continue
 
         routable += 1
+        reauth_routable += status == AccountStatus.REAUTH_REQUIRED
         summary = by_id[account.id]
         if summary.plan_type == "free" or summary.window_minutes_monthly is not None:
             monthly += summary.capacity_credits_monthly or 0.0
@@ -60,6 +62,16 @@ def build_pool_summary(
         active_accounts=active,
         routable_accounts=routable,
         reauth_required_accounts=reauth,
+        reauth_routable_accounts=reauth_routable,
+        rate_limited_accounts=limited,
+        autologin_running_accounts=recovery.running,
+        autologin_queued_accounts=recovery.queued,
+        autologin_cooldown_accounts=recovery.cooldown,
+        autologin_email_code_accounts=recovery.email_code,
+        autologin_blocked_accounts=recovery.blocked,
+        autologin_attention_reauth_records=recovery.attention_reauth,
+        autologin_attention_active_records=recovery.attention_active,
+        autologin_attention_limited_records=recovery.attention_limited,
         autologin_ready_accounts=recovery.ready,
         autologin_pending_accounts=recovery.pending,
         autologin_stopped_accounts=recovery.stopped,

@@ -141,6 +141,7 @@ export function useAccountMutations() {
       deleteAccount(accountId, deleteHistory),
     onSuccess: () => {
       toast.success(t("accounts.toasts.deleted"));
+      void queryClient.invalidateQueries({ queryKey: ["autologin", "accounts"] });
       void invalidateAccountRelatedQueries(queryClient);
     },
     onError: (error: Error) => {

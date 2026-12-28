@@ -8620,6 +8620,50 @@ async def test_backend_responses_goal_restart_keeps_authority_for_same_request_r
 
 
 @pytest.mark.asyncio
+async def test_http_bridge_startup_refuses_hard_owner_outside_assignment_without_waiting(
+    async_client, app_instance, monkeypatch
+):
+    _install_bridge_settings(monkeypatch, enabled=True)
+    owner_id = await _import_account(async_client, "bridge-owner", "bridge-owner@example.com")
+    other_id = await _import_account(async_client, "bridge-other", "bridge-other@example.com")
+    raw_session = "bridge-scoped-session"
+    async with SessionLocal() as session:
+        await StickySessionsRepository(session).upsert(
+            raw_session, owner_id, kind=proxy_module.StickySessionKind.CODEX_SESSION
+        )
+    enabled = await async_client.put("/api/settings", json={"apiKeyAuthEnabled": True})
+    assert enabled.status_code == 200
+    key = await async_client.post("/api/api-keys/", json={"name": "bridge-scoped", "assignedAccountIds": [other_id]})
+    assert key.status_code == 200 and key.json()["accountAssignmentScopeEnabled"] is True
+    service = get_proxy_service_for_app(app_instance)
+    select_account = AsyncMock(wraps=service._load_balancer.select_account)
+    connect = AsyncMock(side_effect=AssertionError("a scoped owner refusal cannot dispatch upstream"))
+    wait = Mock(side_effect=AssertionError("capacity cannot grant permission to use this owner"))
+    monkeypatch.setattr(service._load_balancer, "select_account", select_account)
+    monkeypatch.setattr(proxy_module, "connect_responses_websocket", connect)
+    monkeypatch.setattr(http_bridge_streaming_module, "_iter_account_capacity_wait_sse", wait)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        headers={"Authorization": f"Bearer {key.json()['key']}", "session_id": raw_session},
+        json={"model": "gpt-5.1", "instructions": "Return OK.", "input": "continue", "stream": True},
+    )
+
+    wait.assert_not_called()
+    connect.assert_not_awaited()
+    assert select_account.await_count == 1
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "hard_affinity_saturated"
+    assert owner_id not in response.text
+    assert not service._http_bridge_inflight_sessions and not service._http_bridge_sessions
+    async with SessionLocal() as session:
+        mapping = await StickySessionsRepository(session).get_account_id_and_abandonment(
+            raw_session, kind=proxy_module.StickySessionKind.CODEX_SESSION
+        )
+    assert mapping.account_id == owner_id and not mapping.continuity_abandoned
+
+
+@pytest.mark.asyncio
 async def test_backend_responses_goal_restart_authority_does_not_leak_to_reused_bridge(
     async_client,
     app_instance,

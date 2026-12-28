@@ -3096,7 +3096,10 @@ async def test_account_cap_failure_with_an_excluded_sticky_owner_is_not_a_hard_a
 
 
 @pytest.mark.asyncio
-async def test_hard_codex_session_owner_unavailable_without_an_exclusion_keeps_its_recovery_wait() -> None:
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_hard_codex_session_owner_unavailable_without_an_exclusion_keeps_its_recovery_wait(
+    restricted: bool,
+) -> None:
     """Parity guard for #2163: an owner the caller did NOT exclude may be
     unselectable only for as long as its status/health transition lasts, so the
     saturation is not self-inflicted and the caller's short owner-recovery wait
@@ -3109,6 +3112,7 @@ async def test_hard_codex_session_owner_unavailable_without_an_exclusion_keeps_i
     sticky_repo.account_ids_by_key = {raw_session: owner.id}
 
     selected = await balancer.select_account(
+        account_ids={owner.id, alternate.id} if restricted else None,
         sticky_key=_codex_session_selection_key(raw_session),
         sticky_kind=StickySessionKind.CODEX_SESSION,
         sticky_source="session_header",
@@ -3121,8 +3125,41 @@ async def test_hard_codex_session_owner_unavailable_without_an_exclusion_keeps_i
     assert selected.account is None
     assert selected.error_code == "hard_affinity_saturated"
     assert selected.hard_affinity_owner_excluded is False
+    assert selected.hard_affinity_owner_out_of_scope is False
     assert sticky_repo.upserts == []
     assert sticky_repo.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_turn_state_owner_outside_assignment_is_distinct_from_a_retry_exclusion() -> None:
+    balancer, owner, alternate, sticky_repo = _make_cap_spillover_balancer("scoped-turn-state")
+    assert alternate is not None
+    sticky_repo.account_ids_by_key = {"state": owner.id}
+
+    denied = await balancer.select_account(
+        sticky_key="state",
+        sticky_kind=StickySessionKind.CODEX_SESSION,
+        sticky_source="turn_state",
+        account_ids={alternate.id},
+        lease_kind="stream",
+    )
+    assert denied.account is None and denied.lease is None
+    assert denied.error_code == "hard_affinity_saturated"
+    assert denied.hard_affinity_owner_out_of_scope is True
+    assert denied.hard_affinity_owner_excluded is False
+    assert sticky_repo.account_ids_by_key == {"state": owner.id}
+    assert not sticky_repo.upserts and not sticky_repo.deleted
+
+    allowed = await balancer.select_account(
+        sticky_key="state",
+        sticky_kind=StickySessionKind.CODEX_SESSION,
+        sticky_source="turn_state",
+        account_ids={owner.id, alternate.id},
+        lease_kind="stream",
+    )
+    assert allowed.account is not None and allowed.account.id == owner.id
+    assert allowed.hard_affinity_owner_out_of_scope is False
+    await balancer.release_account_lease(allowed.lease)
 
 
 @pytest.mark.asyncio

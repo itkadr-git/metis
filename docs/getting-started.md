@@ -29,7 +29,9 @@ On desktop, **Collapse sidebar** makes more room for tables. **Move navigation t
 
 For automatic sign-in, choose **Accounts → Add account → Automatic sign-in** (in Russian: **Учётные записи → Добавить учётную запись → Автоматический вход**). The number on the Accounts link shows available reset credits. The dashboard lists active accounts and accounts available for requests separately.
 
-See the [workspace navigation requirements](../openspec/specs/frontend-architecture/spec.md#requirement-operators-can-choose-a-responsive-metis-workspace).
+Open **Email code needed** in the overview or **Email code** in automatic sign-in to see current email challenges. If a browser is still waiting, choose **Stop waiting**. Select **Verify with OpenAI**, check the account address, and choose **Start sign-in**. Enter the fresh code on the provider's page. To remove an account instead, choose **Remove from pool** and confirm the address. Cancelling returns to the group. Opening the group keeps routing intact.
+
+Expand **Automatic sign-in records** to see how prior attempts relate to current account status. A usable session can keep serving requests while its account needs reauthentication. See [email recovery](../openspec/specs/autologin-console/spec.md#requirement-operators-decide-each-email-code-recovery), [pool counts](../openspec/specs/autologin-relogin/spec.md#requirement-pool-status-distinguishes-routing-and-sign-in-records) and [workspace navigation](../openspec/specs/frontend-architecture/spec.md#requirement-operators-can-choose-a-responsive-metis-workspace).
 
 ## Remote setup (bootstrap token)
 

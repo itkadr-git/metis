@@ -184,6 +184,22 @@ def test_import_batch_updates_matching_credentials_and_rearms_queue(store) -> No
     assert store.load_credentials(1)["password"] == "new-password"
 
 
+@pytest.mark.parametrize("state", ["parked", "failed"])
+def test_unchanged_import_cannot_restart_an_email_challenge(store, state) -> None:
+    importer = LocalAutologinImporter(store)
+    batch = f"owner@example.org:{_PASSWORD}:{_SECRET}"
+    importer.import_batch(batch)
+    store.remove_from_queue(1)
+    store.save_state(1, state=state, step="email_code", halt=False)
+    with pytest.raises(LocalAutologinConflictError):
+        store.claim_attempt(1, now=10_000)
+    assert importer.import_batch(batch)["queued_login"] == 0
+    assert store.queue_items() == []
+    assert importer.import_batch(f"owner@example.org:corrected:{_SECRET}")["queued_login"] == 1
+    assert store.load_state(1)["state"] == "idle"
+    assert store.load_state(1)["step"] is None
+
+
 def test_import_batch_links_completed_account_without_enqueueing(store) -> None:
     importer = LocalAutologinImporter(store)
     importer.import_batch(f"first@example.org:{_PASSWORD}:{_SECRET}")
@@ -417,6 +433,38 @@ def test_automatic_attempt_gates_and_manual_retry(store) -> None:
     with pytest.raises(LocalAutologinConflictError):
         store.claim_attempt(n, now=50_000)
     assert store.claim_attempt(n, manual=True, now=50_001)["attempt_id"]
+
+
+def test_email_wait_stays_parked_until_explicit_resume(store) -> None:
+    n = store.create_account("owner@example.org")
+    _complete_credentials(store, n)
+    attempt = store.claim_attempt(n, now=10_000)["attempt_id"]
+    assert store.heartbeat_attempt(n, attempt, status="waiting_owner", step="email_code", now=10_010)
+    assert store.finish_attempt(n, attempt, status="parked", now=10_020)
+    state = store.load_state(n)
+    assert (state["step"], state.get("halt"), state.get("failures", 0)) == ("email_code", True, 0)
+    store.save_state(n, halt=False)
+    store.enqueue(n, now=12_000)
+    with pytest.raises(LocalAutologinConflictError):
+        store.claim_attempt(n, now=14_000)
+    assert store.queue_position(n) == (1, 1)
+    replacement = store.claim_attempt(n, manual=True, now=14_001)
+    assert replacement["attempt_id"] != attempt
+    assert store.queue_position(n) is None
+    assert store.finish_attempt(n, replacement["attempt_id"], status="done", now=14_002)
+    assert store.load_state(n)["step"] is None
+
+
+def test_browser_failure_after_leaving_email_challenge_keeps_ordinary_failure_policy(store) -> None:
+    n = store.create_account("owner@example.org")
+    _complete_credentials(store, n)
+    attempt = store.claim_attempt(n, now=10_000)["attempt_id"]
+    assert store.heartbeat_attempt(n, attempt, status="need_help", step="email_code", now=10_010)
+    assert store.heartbeat_attempt(n, attempt, status="running", step="resumed", now=10_011)
+    assert store.finish_attempt(n, attempt, status="failed", step="browser_dead", now=10_012)
+    state = store.load_state(n)
+    assert (state["state"], state["step"], state["failures"]) == ("failed", "browser_dead", 1)
+    assert not state.get("halt")
 
 
 def test_automatic_retries_open_at_thirty_minutes_and_stop_after_three_failures(store) -> None:

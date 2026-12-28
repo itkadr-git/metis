@@ -105,10 +105,10 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_previous_response_alias_key,
     _http_bridge_previous_response_owner_unavailable_error,
     _http_bridge_reconnect_connect_failure,
-    _http_bridge_reconnect_selection_failure,
     _http_bridge_reconnect_turn_state,
     _http_bridge_request_budget_seconds,
     _http_bridge_request_needs_unanchored_handoff,
+    _http_bridge_selection_failure,
     _http_bridge_session_account_active,
     _http_bridge_session_allows_api_key,
     _http_bridge_session_generation_count,
@@ -1743,8 +1743,7 @@ class _HTTPBridgeMixin(
                     and selection.error_code in (CONTINUITY_OWNER_UNAVAILABLE, "hard_affinity_saturated")
                 ):
                     raise _http_bridge_previous_response_owner_unavailable_error()
-                status_code, error_payload = selection_failure_response(selection)
-                raise ProxyResponseError(status_code, error_payload)
+                raise _http_bridge_selection_failure(selection)
             if require_preferred_account and preferred_account_id is not None and account.id != preferred_account_id:
                 await self._load_balancer.release_account_lease(selected_account_lease)
                 selected_account_lease = None
@@ -2253,7 +2252,7 @@ class _HTTPBridgeMixin(
                     await fail_owner_unavailable_after_probe()
                 else:
                     complete_failed_handoff()
-                raise _http_bridge_reconnect_selection_failure(selection, required_preferred_account_id)
+                raise _http_bridge_selection_failure(selection, required_preferred_account_id)
             if required_preferred_account_id is not None and account.id != required_preferred_account_id:
                 if selection.lease is not None:
                     selected_account_lease = selection.lease

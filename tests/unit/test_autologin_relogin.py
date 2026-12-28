@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 
 from app.core.crypto import TokenEncryptor
 from app.db.models import AccountStatus
+from app.modules.autologin.local.client import LocalAutologinClient
 from app.modules.autologin.local.store import LocalAutologinStore
 from app.modules.autologin.local.supervisor import LocalAutologinSupervisor
 from app.modules.autologin.relogin import (
@@ -316,6 +317,37 @@ async def test_halt_and_failure_budget_gate(store) -> None:
     assert store.queue_position(exhausted) is None
 
 
+@pytest.mark.parametrize("queued", [True, False])
+async def test_legacy_parked_record_requires_operator_after_cooldown(store, queued) -> None:
+    n = _record(store, "seat@example.org", account_id="seat", state="parked", step="owner_wait", halt=False)
+    if queued:
+        store.enqueue(n, now=_NOW - 3600)
+    accounts = [_view("seat@example.org", "seat")]
+    result = await _scheduler(store, accounts).tick()
+    assert not result.enqueued_records
+    coverage = auto_relogin_coverage(accounts, store=store, now=_NOW)
+    assert (coverage.ready, coverage.pending, coverage.stopped) == (0, 0, 1)
+
+
+@pytest.mark.parametrize("state", ["failed", "need_help", "waiting_owner"])
+async def test_old_email_challenge_stays_manual_without_halt(store, state, monkeypatch) -> None:
+    with monkeypatch.context() as clock:
+        clock.setattr("app.modules.autologin.local.store.time.time", lambda: _NOW - 3600)
+        n = _record(store, "seat@example.org", account_id="seat", state=state, step="email_code", halt=False)
+    accounts = [_view("seat@example.org", "seat")]
+    result = await _scheduler(store, accounts).tick()
+    assert result.skipped == {"halted": 1}
+    assert not result.enqueued_records and not store.queue_items()
+    coverage = auto_relogin_coverage(accounts, store=store, now=_NOW)
+    assert (coverage.email_code, coverage.stopped, coverage.ready) == (1, 1, 0)
+    client = LocalAutologinClient(store)
+    rows = (await client.request("GET", "/accounts"))["accounts"]
+    client.attach_pool_recovery(rows, accounts)
+    [row] = rows
+    assert row["n"] == n and row["auto"]["halt"] and not row["auto"]["window"]
+    assert row["email_recovery_account_id"] == "seat"
+
+
 async def test_incomplete_credentials_gate(store) -> None:
     _record(store, "seat@example.org", account_id="acc-1", complete=False)
 
@@ -389,6 +421,36 @@ def test_coverage_groups_accounts_by_operator_action(store) -> None:
     assert coverage.attention == 1
     assert coverage.needs_action == 0
     assert coverage.errors == 1
+
+
+def test_coverage_separates_current_email_waits_from_old_and_unrelated_alerts(store) -> None:
+    accounts = [
+        _view("one@example.org", "one"),
+        _view("two@example.org", "two"),
+        _view("three@example.org", "three"),
+        _view("four@example.org", "four"),
+        _view("five@example.org", "five"),
+        _view("six@example.org", "six"),
+        _view("working@example.org", "working", AccountStatus.ACTIVE),
+        _view("limit@example.org", "limit", AccountStatus.RATE_LIMITED),
+    ]
+    _record(store, "ONE@example.org", state="parked", step="email_code", halt=True)
+    _record(store, "two@example.org", account_id="two", state="need_help", step="email_code")
+    _record(store, "three@example.org", state="failed", step="account_blocked", halt=True)
+    _record(store, "four@example.org", last_attempt=_NOW - 30)
+    store.enqueue(_record(store, "five@example.org"), now=_NOW)
+    _record(store, "working@example.org", account_id="working", state="parked", step="email_code")
+    _record(store, "limit@example.org", account_id="limit", state="failed", step="browser")
+    _record(store, "unmatched@example.org", state="parked", step="email_code")
+    grok = store.create_account("grok@example.org", provider="grok")
+    store.save_state(grok, state="failed")
+
+    coverage = auto_relogin_coverage(accounts, store=store, now=_NOW)
+    assert (coverage.ready, coverage.pending, coverage.stopped, coverage.missing_credentials) == (0, 3, 2, 1)
+    assert (coverage.running, coverage.queued, coverage.cooldown) == (1, 1, 1)
+    assert (coverage.email_code, coverage.blocked) == (2, 1)
+    assert (coverage.attention, coverage.needs_action, coverage.errors) == (6, 3, 3)
+    assert (coverage.attention_reauth, coverage.attention_active, coverage.attention_limited) == (2, 1, 1)
 
 
 def test_coverage_matches_console_attention_categories(store) -> None:

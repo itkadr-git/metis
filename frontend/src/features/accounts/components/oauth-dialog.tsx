@@ -141,6 +141,7 @@ function ManualCallbackInputBody({
 
 export type OauthDialogProps = {
   open: boolean;
+  recoveryEmail?: string;
   state: OAuthState;
   onOpenChange: (open: boolean) => void;
   onStart: (method?: "browser" | "device") => Promise<void>;
@@ -151,6 +152,7 @@ export type OauthDialogProps = {
 
 export function OauthDialog({
   open,
+  recoveryEmail,
   state,
   onOpenChange,
   onStart,
@@ -191,8 +193,9 @@ export function OauthDialog({
               ? t("accounts.oauth.titles.success")
               : stage === "error"
                 ? t("accounts.oauth.titles.error")
-                : t("accounts.oauth.titles.intro")}
+                : recoveryEmail ? t("autologin.emailGroup.verify") : t("accounts.oauth.titles.intro")}
           </DialogTitle>
+          {recoveryEmail && <p className="break-all text-sm font-medium">{recoveryEmail}</p>}
           {stage === "intro" ? (
             <DialogDescription>{t("accounts.oauth.introDescription")}</DialogDescription>
           ) : null}

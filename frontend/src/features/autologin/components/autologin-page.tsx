@@ -105,8 +105,15 @@ function accountRowAction(account: AutologinAccount): RowAction | null {
   return null;
 }
 
-export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
+type AutologinPageProps = {
+  embedded?: boolean;
+  emailGroup?: boolean;
+  onRecover?: (accountId: string, action: "reauth" | "remove") => void;
+};
+
+export function AutologinPage({ embedded = false, emailGroup = false, onRecover }: AutologinPageProps) {
   const { t } = useTranslation();
+  const [showEmail, setShowEmail] = useState(emailGroup);
   const queryClient = useQueryClient();
   const [savedSeparators] = useState(() => loadSeparators());
   const [selectedN, setSelectedN] = useState<number | null>(() => {
@@ -159,7 +166,7 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
   const screenQuery = useQuery({
     queryKey: ["autologin", "screen", selected?.n],
     queryFn: () => getAutologinScreen((selected as NonNullable<typeof selected>).n),
-    enabled: !isCursor && selected?.auto.window === true,
+    enabled: !isCursor && !showEmail && selected?.auto.window === true,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
     retry: false,
@@ -279,11 +286,16 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
     return result;
   }, [categorized]);
   const active = categorized.find(({ category }) => category === "running")?.account ?? null;
-  const healthCounts = useMemo(() => ({
-    reauth: accounts.filter((account) => account.state === "reauth_required").length,
-    emailHalt: accounts.filter((account) => account.auto.halt && account.auto.step === "email_code").length,
+  const emailAccounts = accounts.filter((account) =>
+    account.provider === "openai" && account.auto.step === "email_code" && account.emailRecoveryAccountId,
+  );
+  const healthCounts = {
+    reauth: accountsQuery.data?.poolReauthCount ?? accounts.filter((account) => account.state === "reauth_required").length,
+    emailHalt: accountsQuery.data?.poolReauthCount === undefined
+      ? accounts.filter((account) => account.auto.halt && account.auto.step === "email_code").length
+      : emailAccounts.filter((account) => account.auto.halt).length,
     halted: accounts.filter((account) => account.auto.halt).length,
-  }), [accounts]);
+  };
   const nextQueued = queued[0] ?? null;
   const visibleAccounts = filter === "all"
     ? accounts
@@ -320,6 +332,58 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
       </Select>
     </div>
   );
+
+  if (showEmail && onRecover) {
+    return (
+      <section aria-label={t("autologin.emailGroup.title")} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">{t("autologin.emailGroup.title")} · {emailAccounts.length}</h2>
+          <Button size="sm" variant="outline" onClick={() => setShowEmail(false)}>
+            <ArrowLeft className="size-4" />{t("autologin.emailGroup.back")}
+          </Button>
+        </div>
+        <p className="text-sm text-muted-foreground">{t("autologin.emailGroup.help")}</p>
+        {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage>
+          : accountsQuery.isLoading ? <SpinnerBlock />
+          : emailAccounts.length === 0 ? <p className="text-sm">{t("autologin.emailGroup.empty")}</p>
+          : (
+            <ul className="divide-y rounded-xl border bg-card">
+              {emailAccounts.map((account) => {
+                const target = account.emailRecoveryAccountId;
+                if (!target) return null;
+                const waiting = account.auto.window;
+                return (
+                  <li key={account.n} className="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-4">
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-mono text-xs text-muted-foreground">acc{account.n}</div>
+                      <div className="break-all text-sm font-medium">{account.email || account.label}</div>
+                      {waiting && <p className="text-xs text-muted-foreground">{t("autologin.emailGroup.waiting")}</p>}
+                    </div>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      {waiting ? (
+                        <Button size="sm" variant="outline" disabled={busy || accountsQuery.isFetching}
+                          onClick={() => actionMutation.mutate({ kind: "cancel", n: account.n })}>
+                          {t("autologin.emailGroup.stop")}
+                        </Button>
+                      ) : (
+                        <>
+                          <Button size="sm" disabled={busy || accountsQuery.isFetching} onClick={() => onRecover(target, "reauth")}>
+                            {t("autologin.emailGroup.verify")}
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-destructive" disabled={busy || accountsQuery.isFetching} onClick={() => onRecover(target, "remove")}>
+                            {t("autologin.emailGroup.remove")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+      </section>
+    );
+  }
 
   if (isCursor) {
     return (
@@ -371,9 +435,14 @@ export function AutologinPage({ embedded = false }: { embedded?: boolean }) {
             );
           })}
         </div>
-        <p className="mt-3 text-xs text-muted-foreground">
-          {t("autologin.summary.health", healthCounts)}
-        </p>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">{t("autologin.summary.health", healthCounts)}</p>
+          {onRecover && accountsQuery.data?.poolReauthCount !== undefined && (
+            <Button size="sm" variant="outline" onClick={() => setShowEmail(true)}>
+              {t("autologin.emailGroup.title")} · {emailAccounts.length}
+            </Button>
+          )}
+        </div>
       </section>
 
       <div className="grid gap-5 xl:grid-cols-2">

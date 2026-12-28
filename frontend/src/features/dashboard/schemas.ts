@@ -165,7 +165,19 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+const OptionalPoolCountSchema = z.number().int().nonnegative().optional();
+
 const DashboardPoolSummarySchema = z.object({
+  reauthRoutableAccounts: OptionalPoolCountSchema,
+  rateLimitedAccounts: OptionalPoolCountSchema,
+  autologinRunningAccounts: OptionalPoolCountSchema,
+  autologinQueuedAccounts: OptionalPoolCountSchema,
+  autologinCooldownAccounts: OptionalPoolCountSchema,
+  autologinEmailCodeAccounts: OptionalPoolCountSchema,
+  autologinBlockedAccounts: OptionalPoolCountSchema,
+  autologinAttentionReauthRecords: OptionalPoolCountSchema,
+  autologinAttentionActiveRecords: OptionalPoolCountSchema,
+  autologinAttentionLimitedRecords: OptionalPoolCountSchema,
   totalAccounts: z.number().int().nonnegative(),
   activeAccounts: z.number().int().nonnegative(),
   routableAccounts: z.number().int().nonnegative(),

@@ -7,12 +7,18 @@ from app.modules.accounts.service import AccountsService
 from app.modules.autologin.local.countries import parse_phone
 from app.modules.autologin.local.importer import LocalAutologinImporter
 from app.modules.autologin.local.onboarding import LocalAutologinOnboarding
-from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore
+from app.modules.autologin.local.store import LocalAutologinConflictError, LocalAutologinStore, requires_manual_resume
 from app.modules.autologin.local.supervisor import (
     BrowserControlError,
     BrowserWindowNotFound,
     LocalAutologinSupervisor,
     get_local_autologin_supervisor,
+)
+from app.modules.autologin.relogin import (
+    AutologinIdentity,
+    MetisAccountView,
+    email_recovery_target,
+    linked_pool_accounts,
 )
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
@@ -149,6 +155,19 @@ class LocalAutologinClient(AutologinClient):
             raise AutologinUpstreamError(400, str(exc)[:300]) from exc
         raise AutologinUpstreamError(409, "Internal browser or SMS worker is not available")
 
+    def attach_pool_recovery(self, rows: list[dict[str, Any]], accounts: list[MetisAccountView]) -> None:
+        identities = [
+            AutologinIdentity(
+                row["n"], row.get("email"), (self._store.view_onboarding(row["n"]) or {}).get("account_id")
+            )
+            for row in rows
+            if row["provider"] == "openai"
+        ]
+        links = linked_pool_accounts(accounts, identities)
+        for row in rows:
+            auto = row["auto"]
+            row["email_recovery_account_id"] = email_recovery_target(links.get(row["n"]), auto["state"], auto["step"])
+
     def _require_supported(self, n: int) -> None:
         if self._store.supported_provider(self._store.get_account(n)) is None:
             raise AutologinUpstreamError(404, "Autologin account not found")
@@ -191,7 +210,8 @@ class LocalAutologinClient(AutologinClient):
                 "state": auto_state,
                 "step": state.get("step"),
                 "failures": int(state.get("failures", 0)),
-                "halt": bool(state.get("halt")),
+                "halt": bool(state.get("halt"))
+                or (not active and requires_manual_resume(auto_state, state.get("step"))),
                 "last_attempt": state.get("last_attempt"),
                 "window": (
                     auto_state in _ACTIVE_STATES

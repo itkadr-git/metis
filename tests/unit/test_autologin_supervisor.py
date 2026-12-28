@@ -269,6 +269,8 @@ async def test_supervisor_delegates_ready_browser_to_attempt_worker(tmp_path) ->
     [
         (AttemptFailed("bad_password", "Неверный пароль", permanent=True), "failed"),
         (AttemptParked(), "parked"),
+        (AttemptFailed("browser_dead", "Окно браузера не отвечает"), "parked"),
+        (ConnectionError("browser disconnected"), "parked"),
     ],
 )
 async def test_supervisor_maps_driver_terminal_states(tmp_path, failure, expected) -> None:
@@ -277,6 +279,9 @@ async def test_supervisor_maps_driver_terminal_states(tmp_path, failure, expecte
 
     class Worker:
         async def run(self) -> None:
+            if expected == "parked":
+                attempt = store.current_attempt()
+                assert store.heartbeat_attempt(n, attempt["attempt_id"], status="waiting_owner", step="email_code")
             raise failure
 
     supervisor = LocalAutologinSupervisor(store, factory, worker_factory=lambda *args: Worker())
@@ -288,7 +293,10 @@ async def test_supervisor_maps_driver_terminal_states(tmp_path, failure, expecte
 
     state = store.load_state(n)
     assert state["state"] == expected
-    assert bool(state.get("halt")) is (expected == "failed")
+    assert state["halt"] is True
+    assert state.get("failures", 0) == int(expected == "failed")
+    if expected == "parked":
+        assert state["step"] == "email_code"
     assert factory.browser.closed is True
     assert store.current_attempt() is None
     await supervisor.close()
@@ -621,6 +629,31 @@ async def test_startup_recovers_only_stale_owned_attempt(tmp_path) -> None:
     assert state["state"] == "failed"
     assert state["step"] == "cancelled"
     assert state["failures"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("startup", [False, True])
+async def test_interrupted_email_challenge_stays_in_manual_recovery(tmp_path, startup: bool) -> None:
+    store, n = _store(tmp_path)
+    factory = FakeFactory()
+    supervisor = LocalAutologinSupervisor(store, factory)
+    try:
+        if startup:
+            store.claim_attempt(n, manual=True)
+        else:
+            await supervisor.start(n)
+            await asyncio.wait_for(factory.started.wait(), timeout=1)
+        store.save_state(n, state="need_help", step="email_code", failures=1)
+        if startup:
+            assert await supervisor.reconcile_startup()
+        else:
+            await supervisor.cancel(n)
+            assert factory.browser.closed
+        assert store.current_attempt() is None
+        state = store.load_state(n)
+        assert (state["state"], state["step"], state["halt"], state["failures"]) == ("parked", "email_code", True, 1)
+    finally:
+        await supervisor.close()
 
 
 @pytest.mark.asyncio

@@ -100,6 +100,7 @@ export function AccountsPage() {
       nextSearchParams.set("autologin", "1");
     } else {
       nextSearchParams.delete("autologin");
+      if (nextSearchParams.get("group") === "email") nextSearchParams.delete("group");
       void accountsQuery.refetch();
     }
     setSearchParams(nextSearchParams, { replace: true });
@@ -169,6 +170,10 @@ export function AccountsPage() {
     [accounts, resolvedSelectedAccountId],
   );
   const resetCreditsQuery = useAccountUsageResetCredits(selectedAccount?.accountId ?? null);
+  const emailRecovery = autologinOpen && searchParams.get("group") === "email";
+  const recoveryTarget = emailRecovery
+    ? accounts.find((item) => item.accountId === (deleteDialog.data ?? oauthAccountId) && item.status === "reauth_required")
+    : undefined;
 
   const mutationBusy =
     importMutation.isPending ||
@@ -356,6 +361,7 @@ export function AccountsPage() {
       <Suspense fallback={null}>
         <OauthDialog
           open={oauthDialog.open}
+          recoveryEmail={recoveryTarget?.email}
           state={oauth.state}
           onOpenChange={(open) => {
             oauthDialog.onOpenChange(open);
@@ -364,6 +370,12 @@ export function AccountsPage() {
             }
           }}
           onStart={async (method) => {
+            if (emailRecovery && !recoveryTarget) {
+              oauthDialog.hide();
+              setOauthAccountId(null);
+              void accountsQuery.refetch();
+              return;
+            }
             await oauth.start(method, oauthAccountId ?? undefined);
           }}
           onComplete={async () => {
@@ -374,8 +386,24 @@ export function AccountsPage() {
           }}
           onReset={oauth.reset}
         />
-        {autologinOpen ? (
-          <AutologinDialog open onOpenChange={setAutologinOpen} />
+        {autologinOpen && !oauthDialog.open && !deleteDialog.open ? (
+          <AutologinDialog
+            open
+            onOpenChange={setAutologinOpen}
+            emailGroup={searchParams.get("group") === "email"}
+            onRecover={(accountId, action) => {
+              const next = new URLSearchParams(searchParams);
+              next.set("group", "email");
+              setSearchParams(next, { replace: true });
+              if (action === "reauth") {
+                setOauthAccountId(accountId);
+                oauthDialog.show();
+              } else {
+                setDeleteHistory(false);
+                deleteDialog.show(accountId);
+              }
+            }}
+          />
         ) : null}
       </Suspense>
 
@@ -406,7 +434,8 @@ export function AccountsPage() {
       <ConfirmDialog
         open={deleteDialog.open}
         title={t("accounts.deleteDialog.title")}
-        description={t("accounts.deleteDialog.description")}
+        description={emailRecovery && !recoveryTarget ? t("autologin.emailGroup.changed") : t("accounts.deleteDialog.description")}
+        confirmDisabled={deleteMutation.isPending || (emailRecovery && !recoveryTarget)}
         confirmLabel={t("common.actions.delete")}
         cancelLabel={t("common.cancel")}
         onOpenChange={(open) => {
@@ -414,30 +443,34 @@ export function AccountsPage() {
           if (!open) setDeleteHistory(false);
         }}
         onConfirm={() => {
-          if (!deleteDialog.data) {
+          if (!deleteDialog.data || (emailRecovery && !recoveryTarget)) {
             return;
           }
           void deleteMutation
-            .mutateAsync({ accountId: deleteDialog.data, deleteHistory })
+            .mutateAsync({ accountId: deleteDialog.data, deleteHistory: !emailRecovery && deleteHistory })
             .finally(() => {
               deleteDialog.hide();
               setDeleteHistory(false);
             });
         }}
       >
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="delete-history"
-            checked={deleteHistory}
-            onCheckedChange={(checked) => setDeleteHistory(checked === true)}
-          />
-          <label
-            htmlFor="delete-history"
-            className="text-sm text-muted-foreground cursor-pointer"
-          >
-            {t("accounts.deleteDialog.deleteHistory")}
-          </label>
-        </div>
+        {emailRecovery ? (
+          <p className="break-all text-sm font-medium">{recoveryTarget?.email}</p>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="delete-history"
+              checked={deleteHistory}
+              onCheckedChange={(checked) => setDeleteHistory(checked === true)}
+            />
+            <label
+              htmlFor="delete-history"
+              className="text-sm text-muted-foreground cursor-pointer"
+            >
+              {t("accounts.deleteDialog.deleteHistory")}
+            </label>
+          </div>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog

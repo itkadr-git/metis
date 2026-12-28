@@ -7,6 +7,12 @@ Each record keeps its identity even when its private file is unreadable, so a ma
 The sole exception to ownership fallback is an exact duplicate of the same upstream identity: non-empty ChatGPT account ID, normalized email, and workspace ID must all match the listed owner. Browser onboarding then uses the repository's identity-aware upsert, which refreshes the canonical row and consolidates duplicates with usage attribution. Email-only matches remain forbidden, and ordinary dashboard imports do not enable this reconciliation.
 
 
+## Parked sign-ins and pool counts
+
+A challenge waiting for the owner cannot be resolved by another unattended attempt. The [parked state](spec.md#requirement-parked-owner-challenges-require-explicit-intervention) preserves the step when the owner wait ends, including browser loss during email verification. Old failed or expired email waits are held for manual review even if the halt flag is absent. Once the browser has left the challenge, failures use the ordinary policy. A legacy `owner_wait` has no dependable indication of which challenge appeared. The scheduler treats it as parked, and the dashboard leaves its cause unspecified.
+
+The overview counts eligible accounts and [console records](../autologin-console/context.md#email-verification) separately. For example, 184 active accounts plus 11 usable sessions with a reauthentication warning give 195 routing candidates. A limit can change independently of the most recent sign-in attempt. The console reads current state and the dashboard uses the last published snapshot.
+
 ## Federated sign-in redirect
 
 For example, Google's email-or-phone identifier can look like an OpenAI phone verification form when only the input label is considered. The worker distinguishes the known Google route by host and path. The native OpenAI entry point is already allowlisted; the recovery needs no new browser origin. A recurring redirect leaves the browser open for a provider-assisted sign-in. See the [recovery requirement](spec.md#requirement-bounded-recovery-from-google-sign-in-identifier).

@@ -518,23 +518,15 @@ def _account_selection_recovery_sleep_seconds_from_message(
     return None
 
 
-def _account_selection_recovery_sleep_seconds(selection: AccountSelection) -> float | None:
-    """The wait this selection failure earns before the caller re-selects.
+def _hard_owner_recovery_blocked(selection: AccountSelection) -> bool:
+    """Waiting can clear load, but cannot change a request's exclusions or account assignment."""
+    return selection.error_code == "hard_affinity_saturated" and (
+        selection.hard_affinity_owner_excluded or selection.hard_affinity_owner_out_of_scope
+    )
 
-    ``hard_affinity_owner_excluded`` is the selector's proof that the hard
-    ``CODEX_SESSION`` owner it resolved is one of the caller's own
-    ``exclude_account_ids``. The owner cannot become selectable while that
-    exclusion holds and a hard row never spills to another account, so the
-    short owner-recovery window earns nothing here: every re-selection would
-    report the same ``hard_affinity_saturated`` until the request budget is
-    spent (7200s on the HTTP bridge), long after the client gave up. Fail
-    closed at once instead -- the same fail-closed the bridge already applies
-    when the request excludes the account its hard session is bound to
-    (``_require_http_bridge_bound_account_not_excluded``) -- and let the
-    client's own retry reach the owner with no exclusion. A genuinely
-    unavailable owner the caller did NOT exclude keeps its recovery wait.
-    """
-    if selection.hard_affinity_owner_excluded:
+
+def _account_selection_recovery_sleep_seconds(selection: AccountSelection) -> float | None:
+    if _hard_owner_recovery_blocked(selection):
         return None
     return _account_selection_recovery_sleep_seconds_from_message(
         selection.error_message,

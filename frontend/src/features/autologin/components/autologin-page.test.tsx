@@ -534,6 +534,30 @@ describe("AutologinPage", () => {
     await waitFor(() => expect(retried).toBe(true));
   });
 
+  it("stops the selected email wait before offering provider actions and keeps the group visible", async () => {
+    const user = userEvent.setup();
+    const onRecover = vi.fn();
+    const cancel = vi.fn();
+    const row = { ...account("need_help"), emailRecoveryAccountId: "pool-7" };
+    row.auto.step = "email_code";
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [row], poolReauthCount: 1 })),
+      http.post("/api/autologin/7/cancel", () => {
+        cancel();
+        Object.assign(row.auto, { state: "parked", window: false, halt: true });
+        return HttpResponse.json(row);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><AutologinPage embedded emailGroup onRecover={onRecover} /></QueryClientProvider>);
+    const stop = await screen.findByRole("button", { name: "Stop waiting" });
+    expect(screen.queryByRole("button", { name: "Remove from pool" })).not.toBeInTheDocument();
+    await user.click(stop);
+    expect(await screen.findByRole("button", { name: "Verify with OpenAI" })).toBeEnabled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(onRecover).not.toHaveBeenCalled();
+  });
+
   it("shows pool reauth and halted email-code counts separately", async () => {
     server.use(http.get("/api/autologin", () => HttpResponse.json({
       accounts: [

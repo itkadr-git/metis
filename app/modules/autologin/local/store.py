@@ -43,6 +43,14 @@ _CREDENTIALS_HINT_RU = {
 }
 
 
+def is_email_challenge(state: str | None, step: str | None) -> bool:
+    return step == "email_code" and state in {"need_help", "waiting_owner", "parked", "failed"}
+
+
+def requires_manual_resume(state: str | None, step: str | None) -> bool:
+    return state == "parked" or is_email_challenge(state, step)
+
+
 class LocalAutologinConflictError(Exception):
     pass
 
@@ -258,6 +266,16 @@ class LocalAutologinStore:
         with self._locked():
             return self._update_state(n, fields, time.time())
 
+    def rearm_after_import(self, n: int) -> None:
+        with self._locked():
+            state = self.load_state(n)
+            if state.get("state") in _ACTIVE_STATES:
+                return
+            fields: dict[str, Any] = {"failures": 0, "halt": False}
+            if requires_manual_resume(state.get("state"), state.get("step")):
+                fields.update(state="idle", step=None, error=None)
+            self._update_state(n, fields, time.time())
+
     def is_active(self, n: int, now: float | None = None) -> bool:
         state = self.load_state(n)
         timestamp = time.time() if now is None else now
@@ -297,7 +315,11 @@ class LocalAutologinStore:
                 raise LocalAutologinConflictError("Автоматический вход уже выполняется")
             state = self.load_state(n)
             if not manual:
-                if state.get("halt") or int(state.get("failures", 0)) >= _MAX_FAILURES:
+                if (
+                    requires_manual_resume(state.get("state"), state.get("step"))
+                    or state.get("halt")
+                    or int(state.get("failures", 0)) >= _MAX_FAILURES
+                ):
                     raise LocalAutologinConflictError("Автоматические попытки остановлены")
                 if timestamp - float(state.get("last_attempt", 0) or 0) < _RETRY_GAP_SECONDS:
                     raise LocalAutologinConflictError("Повторная попытка ещё отложена")
@@ -391,6 +413,13 @@ class LocalAutologinStore:
             elif self.current_attempt(timestamp) != {"n": n, "attempt_id": attempt_id}:
                 return False
             current = self.load_state(n)
+            owner_step = current.get("step") if current.get("state") != "running" else None
+            if (
+                status == "failed"
+                and step in {"cancelled", "browser", "browser_closed", "browser_dead"}
+                and is_email_challenge(current.get("state"), owner_step)
+            ):
+                status, error = "parked", None
             fields: dict[str, Any] = {
                 "state": status,
                 "step": step,
@@ -404,7 +433,9 @@ class LocalAutologinStore:
                 fields.update(failures=0, halt=False)
             elif status == "failed" and step != "cancelled":
                 fields["failures"] = int(current.get("failures", 0)) + 1
-            if halt is not None:
+            if status == "parked":
+                fields.update(halt=True, step=owner_step or step or "owner_wait")
+            elif halt is not None:
                 fields["halt"] = halt
             self._update_state(n, fields, timestamp)
             self.clear_inbox(n)

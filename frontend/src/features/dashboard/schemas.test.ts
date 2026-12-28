@@ -28,6 +28,30 @@ const EMPTY_TRENDS = {
 };
 
 describe("DashboardOverviewSchema", () => {
+  const poolSchema = DashboardOverviewSchema.shape.summary.shape.pool;
+  const legacyPool = {
+    totalAccounts: 224, activeAccounts: 187, routableAccounts: 198, reauthRequiredAccounts: 14,
+    expiredSubscriptionAccounts: 0, capacityCreditsPrimary: 0, capacityCreditsSecondary: 0,
+    capacityCreditsMonthly: 0,
+  };
+  const poolBreakdown = {
+    reauthRoutableAccounts: 11, rateLimitedAccounts: 23, autologinRunningAccounts: 0,
+    autologinQueuedAccounts: 1, autologinCooldownAccounts: 2, autologinEmailCodeAccounts: 3,
+    autologinBlockedAccounts: 4, autologinAttentionReauthRecords: 11,
+    autologinAttentionActiveRecords: 44, autologinAttentionLimitedRecords: 7,
+  };
+
+  it("preserves pool breakdown counts and keeps omitted fields absent", () => {
+    expect(poolSchema.parse({ ...legacyPool, ...poolBreakdown })).toMatchObject(poolBreakdown);
+    expect(poolSchema.parse(legacyPool)).not.toHaveProperty("autologinRunningAccounts");
+  });
+
+  it.each(Object.keys(poolBreakdown))("rejects invalid counts in %s", (field) => {
+    for (const value of [-1, 0.5, "1", null]) {
+      expect(poolSchema.safeParse({ ...legacyPool, [field]: value }).success).toBe(false);
+    }
+  });
+
   it("parses overview payload without request_logs", () => {
     const parsed = DashboardOverviewSchema.parse({
       lastSyncAt: ISO,

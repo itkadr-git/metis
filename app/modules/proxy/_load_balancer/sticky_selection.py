@@ -528,6 +528,8 @@ class StickySelectionRequest(Generic[SelectionInputsT]):
     # from the pre-exclusion continuity pool, which also differs from the
     # routable pool by catalog-evidence model filtering.
     exclude_account_ids: frozenset[str] = frozenset()
+    # Explicit API-key account assignment, if any. None means unrestricted.
+    account_assignment_ids: frozenset[str] | None = None
     # Requested model; scopes the per-model latency cohort weight of fresh draws.
     model: str | None = None
     # First-iteration owner read performed by the caller inside its shared
@@ -580,6 +582,21 @@ class StickySelectionOutcome(Generic[SelectionInputsT]):
     # owner is one of the caller's own ``exclude_account_ids``
     # (``_hard_affinity_owner_excluded_by_caller``).
     hard_affinity_owner_excluded: bool = False
+    hard_affinity_owner_out_of_scope: bool = False
+
+
+def _hard_affinity_owner_out_of_scope(
+    *,
+    error_code: str | None,
+    owner_account_id: str | None | object,
+    assigned_account_ids: frozenset[str] | None,
+) -> bool:
+    return (
+        error_code == "hard_affinity_saturated"
+        and isinstance(owner_account_id, str)
+        and assigned_account_ids is not None
+        and owner_account_id not in assigned_account_ids
+    )
 
 
 def _hard_affinity_owner_excluded_by_caller(
@@ -590,25 +607,8 @@ def _hard_affinity_owner_excluded_by_caller(
 ) -> bool:
     """Whether this ``hard_affinity_saturated`` was caused by the caller's own exclusion.
 
-    ``hard_affinity_saturated`` means "the resolved hard ``CODEX_SESSION``
-    owner is not selectable". Two causes reach the same code and the callers'
-    recovery wait (``_HARD_AFFINITY_RECOVERY_SLEEP_SECONDS``) can only help
-    one of them:
-
-    * the owner is briefly unavailable (cap, health backoff, status) -- it may
-      recover inside the wait, which is exactly why the short wait exists;
-    * the caller passed the owner in ``exclude_account_ids`` -- the exclusion
-      filter drops it from the pool before ownership narrows selection to it
-      (``select_account``), so **no** amount of waiting can produce a
-      candidate while the caller keeps excluding it. Selection is not going to
-      spill to another account either: a resolved hard row is ownership
-      evidence, never a preference.
-
-    Only the selector can tell these apart, because only it knows which
-    account the row resolved to. Reporting the distinction (rather than the
-    owner id itself) keeps the account id out of surfaces that would have to
-    redact it, and answers exactly the question every caller asks: "is my own
-    exclusion set the reason, so is waiting futile?"
+    Only the selector knows the resolved owner. Keep its ID private and
+    distinguish caller exclusions from assignment limits and temporary load.
     """
     return (
         error_code == "hard_affinity_saturated"
@@ -1649,6 +1649,11 @@ async def run_sticky_selection_path(
             error_code=selection_error_code,
             owner_account_id=sticky_existing_account_id,
             exclude_account_ids=request.exclude_account_ids,
+        ),
+        hard_affinity_owner_out_of_scope=_hard_affinity_owner_out_of_scope(
+            error_code=selection_error_code,
+            owner_account_id=sticky_existing_account_id,
+            assigned_account_ids=request.account_assignment_ids,
         ),
     )
 

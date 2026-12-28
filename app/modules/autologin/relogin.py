@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from app.db.models import AccountStatus
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.accounts.repository import AccountsRepository
-from app.modules.autologin.local.store import LocalAutologinStore
+from app.modules.autologin.local.store import LocalAutologinStore, is_email_challenge, requires_manual_resume
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +64,16 @@ class MetisAccountView:
 
 
 @dataclass(frozen=True, slots=True)
-class AutologinRecordSnapshot:
-    """Non-secret autologin record projection used for eligibility checks."""
-
+class AutologinIdentity:
     n: int
     email: str | None
     onboarding_account_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AutologinRecordSnapshot(AutologinIdentity):
+    """Non-secret autologin record projection used for eligibility checks."""
+
     credentials_complete: bool
     halt: bool
     failures: int
@@ -80,6 +84,7 @@ class AutologinRecordSnapshot:
     provider: str = "openai"
     auto_state: str = "idle"
     has_error: bool = False
+    step: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,14 @@ class AutoReloginCoverage:
     attention: int = 0
     needs_action: int = 0
     errors: int = 0
+    running: int = 0
+    queued: int = 0
+    cooldown: int = 0
+    email_code: int = 0
+    blocked: int = 0
+    attention_reauth: int = 0
+    attention_active: int = 0
+    attention_limited: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,16 +139,37 @@ async def load_metis_account_views() -> list[MetisAccountView]:
         return views
 
 
-def _autologin_attention_counts(records: Sequence[AutologinRecordSnapshot]) -> tuple[int, int]:
-    needs_action = errors = 0
+def linked_pool_accounts(
+    accounts: Sequence[MetisAccountView], records: Sequence[AutologinIdentity]
+) -> dict[int, MetisAccountView]:
+    """One-to-one console links only; a duplicate-repair candidate is not an operator target."""
+    by_id = {account.account_id: account for account in accounts}
+    by_email = {account.email.strip().casefold(): account for account in accounts}
+    email_counts = Counter(account.email.strip().casefold() for account in accounts)
+    owners = Counter(record.onboarding_account_id for record in records if record.onboarding_account_id)
+    unowned = Counter(
+        record.email.strip().casefold() for record in records if not record.onboarding_account_id and record.email
+    )
+    links: dict[int, MetisAccountView] = {}
     for record in records:
-        if record.active or record.auto_state in {"auto_login", "running"}:
-            continue
-        if record.auto_state in {"need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"}:
-            needs_action += 1
-        elif record.auto_state in {"failed", "rate_limited"} or record.halt or record.has_error:
-            errors += 1
-    return needs_action, errors
+        email = (record.email or "").strip().casefold()
+        if record.onboarding_account_id:
+            owner = by_id.get(record.onboarding_account_id)
+            if owner and owners[owner.account_id] == 1 and (not email or owner.email.strip().casefold() == email):
+                links[record.n] = owner
+        elif email and email_counts[email] == unowned[email] == 1:
+            owner = by_email[email]
+            if owner.account_id not in owners:
+                links[record.n] = owner
+    return links
+
+
+def email_recovery_target(account: MetisAccountView | None, state: str, step: str | None) -> str | None:
+    if account is None or account.status != AccountStatus.REAUTH_REQUIRED:
+        return None
+    if not is_email_challenge(state, step):
+        return None
+    return account.account_id
 
 
 def plan_auto_relogin(
@@ -162,7 +196,6 @@ def plan_auto_relogin(
 
     accounts_by_id = {account.account_id: account for account in accounts}
     plan: list[tuple[str, int]] = []
-    suppressed: set[int] = {record.n for record in records if record.in_queue or record.active}
     for account in accounts:
         if account.status is not AccountStatus.REAUTH_REQUIRED:
             skipped[_NOT_REAUTH_REQUIRED] += 1
@@ -195,14 +228,17 @@ def plan_auto_relogin(
             matched = candidates
         n = matched[0]
         record = next(item for item in records if item.n == n)
-        if n in suppressed:
-            skipped[_ALREADY_QUEUED if record.in_queue else _ACTIVE_ATTEMPT] += 1
+        if record.active:
+            skipped[_ACTIVE_ATTEMPT] += 1
+            continue
+        if requires_manual_resume(record.auto_state, record.step) or record.halt or record.failures >= _MAX_FAILURES:
+            skipped[_HALTED] += 1
             continue
         if not record.credentials_complete:
             skipped[_CREDENTIALS_INCOMPLETE] += 1
             continue
-        if record.halt or record.failures >= _MAX_FAILURES:
-            skipped[_HALTED] += 1
+        if record.in_queue:
+            skipped[_ALREADY_QUEUED] += 1
             continue
         if now - record.last_attempt < _RETRY_GAP_SECONDS:
             skipped[_COOLDOWN] += 1
@@ -221,7 +257,25 @@ def auto_relogin_coverage(
     scheduler = AutoReloginScheduler(store or LocalAutologinStore.from_settings())
     records = scheduler._record_snapshots(now=now)
     plan, skipped = plan_auto_relogin(accounts, records, now=now)
-    needs_action, errors = _autologin_attention_counts(records)
+    links = linked_pool_accounts(accounts, [record for record in records if record.provider == "openai"])
+    needs_action = errors = email_code = blocked = 0
+    by_status: Counter[AccountStatus] = Counter()
+    for record in records:
+        account = links.get(record.n)
+        if email_recovery_target(account, record.auto_state, record.step) is not None:
+            email_code += 1
+        if record.active or record.auto_state in {"auto_login", "running"}:
+            continue
+        if record.auto_state in {"need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"}:
+            needs_action += 1
+        elif record.auto_state in {"failed", "rate_limited"} or record.halt or record.has_error:
+            errors += 1
+        else:
+            continue
+        if account is not None:
+            by_status[account.status] += 1
+            if account.status == AccountStatus.REAUTH_REQUIRED and record.step == "account_blocked":
+                blocked += 1
     return AutoReloginCoverage(
         ready=len(plan),
         pending=sum(skipped.get(reason, 0) for reason in (_ALREADY_QUEUED, _ACTIVE_ATTEMPT, _COOLDOWN)),
@@ -230,6 +284,14 @@ def auto_relogin_coverage(
         attention=needs_action + errors,
         needs_action=needs_action,
         errors=errors,
+        running=skipped.get(_ACTIVE_ATTEMPT, 0),
+        queued=skipped.get(_ALREADY_QUEUED, 0),
+        cooldown=skipped.get(_COOLDOWN, 0),
+        email_code=email_code,
+        blocked=blocked,
+        attention_reauth=by_status[AccountStatus.REAUTH_REQUIRED],
+        attention_active=by_status[AccountStatus.ACTIVE],
+        attention_limited=by_status[AccountStatus.RATE_LIMITED],
     )
 
 
@@ -318,6 +380,7 @@ class AutoReloginScheduler:
                     provider=provider,
                     auto_state=str(state.get("state") or "idle"),
                     has_error=bool(state.get("error")),
+                    step=state.get("step"),
                 )
             )
         return snapshots

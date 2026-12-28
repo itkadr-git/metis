@@ -776,6 +776,7 @@ async def test_required_continuity_owner_preserves_transient_hard_affinity_satur
             # This caller excluded nothing, so the saturation is a transient
             # owner outage and keeps its recovery wait (#2163).
             hard_affinity_owner_excluded=False,
+            hard_affinity_owner_out_of_scope=False,
         )
 
     monkeypatch.setattr(load_balancer_module, "run_sticky_selection_path", saturated_selection)

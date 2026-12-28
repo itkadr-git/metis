@@ -695,6 +695,71 @@ test("Russian Cursor approval shows confirmed models and refreshes the account r
   await expect(rows.first()).toContainText("cursor/smoke-model, cursor/smoke-fast");
 });
 
+test("Russian email recovery separates prior alerts and requires an explicit owner decision", async ({ page }) => {
+  const accounts = [
+    createAccountSummary({ accountId: "working", email: "working@example.org", status: "active" }),
+    createAccountSummary({ accountId: "target", email: "owner@example.org", status: "reauth_required" }),
+  ];
+  await installMobileContainmentFixtures(page, accounts);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const overview = createDashboardOverview({ accounts });
+  overview.summary.pool = {
+    totalAccounts: 224, activeAccounts: 184, routableAccounts: 195, rateLimitedAccounts: 26,
+    reauthRequiredAccounts: 14, reauthRoutableAccounts: 11, autologinReadyAccounts: 0,
+    autologinPendingAccounts: 1, autologinRunningAccounts: 0, autologinQueuedAccounts: 0,
+    autologinCooldownAccounts: 1, autologinStoppedAccounts: 11, missingSigninCredentialsAccounts: 2,
+    autologinEmailCodeAccounts: 1, autologinBlockedAccounts: 1, autologinAttentionAccounts: 67,
+    autologinNeedsActionAccounts: 52, autologinErrorAccounts: 15, autologinAttentionActiveRecords: 44,
+    autologinAttentionLimitedRecords: 7, autologinAttentionReauthRecords: 12, grokReauthRequiredAccounts: 0,
+    expiredSubscriptionAccounts: 0, capacityCreditsPrimary: 900, capacityCreditsSecondary: 3000, capacityCreditsMonthly: 0,
+  };
+  await page.route(/\/api\/dashboard\/overview(?:\?.*)?$/, (route) => route.fulfill({ json: overview }));
+  await page.route("**/api/autologin", (route) => route.fulfill({ json: {
+    poolReauthCount: 14,
+    accounts: accounts.map((account, i) => ({
+      n: i + 1, email: account.email, state: "active", auto: { state: "parked", step: "email_code", halt: true },
+      emailRecoveryAccountId: i === 1 ? "target" : null,
+    })),
+  } }));
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET" && /^\/api\/(accounts|autologin|oauth)\b/.test(path)) writes.push(path);
+  });
+  await page.route("**/api/oauth/start", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ forceMethod: "browser", accountId: "target" });
+    await route.fulfill({ json: {
+      method: "browser", authorizationUrl: "https://auth.openai.com/authorize?fixture=1", callbackUrl: null,
+      verificationUrl: null, userCode: null, deviceAuthId: null, intervalSeconds: null, expiresInSeconds: 300,
+    } });
+  });
+  for (const width of [320, 1440]) {
+    await resizeViewportAndSettle(page, { width, height: 900 });
+    await page.goto("/dashboard?lang=ru", { waitUntil: "domcontentloaded" });
+    const pool = page.getByRole("region", { name: "Состояние пула" });
+    await expect(pool.getByText("Недоступны до входа").locator("..")).toContainText("3");
+    await pool.getByRole("button", { name: "Записи автовхода" }).click();
+    await expect(pool.getByText("У активных учёток").locator("..")).toContainText("44");
+    expect(await pool.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await pool.getByRole("link", { name: "Нужен код из письма" }).click();
+    const group = page.getByRole("region", { name: "Код из письма" });
+    await expect(group.getByText("owner@example.org")).toBeVisible();
+    await expect(group.getByText("working@example.org")).toHaveCount(0);
+    expect(await group.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await group.getByRole("button", { name: "Убрать из пула" }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm.getByText("owner@example.org")).toBeVisible();
+    await confirm.getByRole("button", { name: "Отмена" }).click();
+    await group.getByRole("button", { name: "Подтвердить в OpenAI" }).click();
+    const dialog = page.getByRole("dialog", { name: "Подтвердить в OpenAI" });
+    await expect(dialog.getByText("owner@example.org")).toBeVisible();
+    expect(writes).toEqual([]);
+    await dialog.getByRole("button", { name: "Начать вход" }).click();
+    await expect(dialog.getByRole("link", { name: "Открыть страницу входа" })).toHaveAttribute("href", "https://auth.openai.com/authorize?fixture=1");
+    expect(writes.splice(0)).toEqual(["/api/oauth/start"]);
+  }
+});
+
 test("Accounts embeds automatic sign-in with mobile scrolling and no horizontal overflow", async ({ page }) => {
   await installMobileContainmentFixtures(page);
   await page.emulateMedia({ reducedMotion: "reduce" });

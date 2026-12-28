@@ -83,6 +83,8 @@ async def test_autologin_list_filters_connector_only_and_sensitive_fields(async_
                     "auto": {"state": "need_phone", "step": "phone", "window": True},
                     "credentials": {"password": True, "totp_secret": True},
                     "access_token": "must-not-leak",
+                    "emailRecoveryAccountId": "foreign-target",
+                    "email_recovery_account_id": "foreign-target",
                 }
             ],
         },
@@ -93,6 +95,7 @@ async def test_autologin_list_filters_connector_only_and_sensitive_fields(async_
     assert response.json()["accounts"][0]["auto"]["state"] == "need_phone"
     assert "credentials" not in response.text
     assert "must-not-leak" not in response.text
+    assert "foreign-target" not in response.text
     request.assert_awaited_once_with("GET", "/accounts")
 
 
@@ -404,6 +407,79 @@ async def test_provider_conflict_rejects_all_lines_before_writing(async_client, 
     assert mixed_records.list_accounts() == before
     assert (mixed_records.root / "queue.json").read_bytes() == queue
     assert mixed_records.sms_link_counts()["total"] == 0
+
+
+async def test_email_recovery_targets_only_current_unambiguous_pool_accounts(
+    async_client, app_instance, tmp_path, monkeypatch
+) -> None:
+    from app.db.models import AccountStatus
+    from app.db.session import SessionLocal
+    from tests.integration.test_dashboard_overview import _make_account
+
+    store = LocalAutologinStore(tmp_path / "email-group", TokenEncryptor(key=Fernet.generate_key()))
+    client = LocalAutologinClient(store)
+    monkeypatch.setitem(app_instance.dependency_overrides, AutologinClient.from_settings, lambda: client)
+    accounts = [
+        _make_account("first", "first@example.org", status=AccountStatus.REAUTH_REQUIRED),
+        _make_account("second", "second@example.org", status=AccountStatus.REAUTH_REQUIRED),
+        _make_account("working", "working@example.org"),
+        _make_account("same", "duplicate@example.org", status=AccountStatus.REAUTH_REQUIRED),
+        _make_account("duplicate", "duplicate@example.org"),
+        _make_account("limited", "limited@example.org", status=AccountStatus.RATE_LIMITED),
+        _make_account("unknown", "unknown@example.org", status=AccountStatus.REAUTH_REQUIRED),
+    ]
+    async with SessionLocal() as session:
+        session.add_all(accounts)
+        await session.commit()
+    for i, name in enumerate(("first", "second", "working", "duplicate", "limited", "unknown", "outside", "first")):
+        address = name + "@example.org"
+        n = store.create_account(address, provider="grok" if i == 7 else "openai")
+        store.set_account_email(n, address.upper())
+        store.save_state(n, state="parked", step="owner_wait" if name == "unknown" else "email_code", halt=True)
+        if name in {"second", "limited"}:
+            store.mark_onboarding(n, "done", account_id=name)
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["poolReauthCount"] == 4
+    assert not any(row.get("emailRecoveryAccountId") for row in result["accounts"] if row["provider"] != "openai")
+    assert [row.get("emailRecoveryAccountId") for row in result["accounts"]] == [
+        "first",
+        "second",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert not store.queue_items() and not store.current_attempt()
+    from app.core.config.settings import get_settings
+    from tests.snapshot_helpers import prepare_read_snapshot
+
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    await prepare_read_snapshot("/api/dashboard/overview")
+    overview = await async_client.get("/api/dashboard/overview?timeframe=1d")
+    assert overview.status_code == 200
+    pool = overview.json()["summary"]["pool"]
+    assert pool["reauthRequiredAccounts"] == result["poolReauthCount"]
+    assert pool["autologinEmailCodeAccounts"] == 2
+    assert pool["autologinAttentionAccounts"] == 8
+    assert pool["autologinAttentionActiveRecords"] == pool["autologinAttentionLimitedRecords"] == 1
+    assert pool["autologinAttentionReauthRecords"] == 3
+    async with SessionLocal() as session:
+        from app.db.models import Account
+
+        first = await session.get(Account, "first")
+        assert first is not None and first.status == AccountStatus.REAUTH_REQUIRED
+        first.status = AccountStatus.ACTIVE
+        await session.commit()
+    assert (await async_client.delete("/api/accounts/second")).status_code == 200
+    after = (await async_client.get("/api/autologin")).json()
+    assert after["poolReauthCount"] == 2
+    assert all(not row.get("emailRecoveryAccountId") for row in after["accounts"])
+    assert len(after["accounts"]) == 8
 
 
 @pytest.mark.asyncio

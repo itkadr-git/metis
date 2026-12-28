@@ -6562,6 +6562,14 @@ def test_http_bridge_account_capacity_wait_treats_local_account_caps_as_recovera
     assert http_bridge_streaming_module._http_bridge_account_capacity_wait_seconds(exc) == 30.0
 
 
+def test_http_bridge_keeps_temporary_hard_owner_wait_without_local_policy_proof() -> None:
+    selection = proxy_service.AccountSelection(
+        account=None, error_message="Hard affinity owner account is unavailable", error_code="hard_affinity_saturated"
+    )
+    exc = http_bridge_helpers_module._http_bridge_selection_failure(selection)
+    assert http_bridge_streaming_module._http_bridge_account_capacity_wait_seconds(exc) == 2.0
+
+
 def test_http_bridge_account_capacity_wait_treats_gate_timeout_as_recoverable() -> None:
     exc = http_bridge_helpers_module._http_bridge_startup_wait_timeout_error(
         "http_bridge_response_create_gate",
@@ -16938,10 +16946,10 @@ async def test_reconnect_http_bridge_session_retries_transient_bound_owner_satur
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("owner_excluded_by_us", [True, False])
+@pytest.mark.parametrize("reason", ["excluded", "out_of_scope", "transient"])
 async def test_reconnect_http_bridge_session_bounds_a_self_excluded_hard_owner_saturation(
     monkeypatch: pytest.MonkeyPatch,
-    owner_excluded_by_us: bool,
+    reason: str,
 ) -> None:
     """#2163: the created-only and model-fallback replays of a fresh turn on a
     hard ``session_header`` session exclude the failing account to move the
@@ -16952,10 +16960,9 @@ async def test_reconnect_http_bridge_session_bounds_a_self_excluded_hard_owner_s
     ``_HARD_AFFINITY_RECOVERY_SLEEP_SECONDS`` per attempt until the bridge
     request budget (7200s by default, ~3600 attempts) was spent.
 
-    The selector now proves the saturation is the caller's own exclusion, and
-    the recovery wait is refused: ONE attempt, no sleep, fail closed -- the
-    bound this test pins. A saturation without that proof keeps its single
-    recovery wait and its retry, so a briefly unavailable owner is unaffected."""
+    A caller exclusion or an assignment conflict rules out waiting at both
+    the reconnect and the outer HTTP stream. Temporary saturation keeps
+    its recovery wait and retry."""
     service = proxy_service.ProxyService(cast(Any, nullcontext()))
     session = _make_bridge_session(
         key=proxy_service._HTTPBridgeSessionKey("session_header", "sid-self-excluded-hard-owner", None),
@@ -16981,7 +16988,8 @@ async def test_reconnect_http_bridge_session_bounds_a_self_excluded_hard_owner_s
                 account=None,
                 error_message="Hard affinity owner account is unavailable",
                 error_code="hard_affinity_saturated",
-                hard_affinity_owner_excluded=owner_excluded_by_us,
+                hard_affinity_owner_excluded=reason == "excluded",
+                hard_affinity_owner_out_of_scope=reason == "out_of_scope",
             )
         return proxy_service.AccountSelection(account=alternate_account, error_message=None)
 
@@ -17003,7 +17011,8 @@ async def test_reconnect_http_bridge_session_bounds_a_self_excluded_hard_owner_s
         api_key_reservation=None,
         started_at=time.monotonic(),
     )
-    request_state.excluded_account_ids.add(session.account.id)
+    if reason != "out_of_scope":
+        request_state.excluded_account_ids.add(session.account.id)
     upstream = cast(Any, SimpleNamespace(response_header=lambda _name: None, close=AsyncMock()))
     monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
     monkeypatch.setattr(
@@ -17016,16 +17025,18 @@ async def test_reconnect_http_bridge_session_bounds_a_self_excluded_hard_owner_s
     monkeypatch.setattr(service, "_ensure_fresh_with_budget", AsyncMock(return_value=alternate_account))
     monkeypatch.setattr(service, "_open_upstream_websocket_with_budget", AsyncMock(return_value=upstream))
 
-    if owner_excluded_by_us:
+    if reason != "transient":
         with pytest.raises(proxy_service.ProxyResponseError) as exc_info:
             await service._reconnect_http_bridge_session(session, request_state=request_state)
 
         assert exc_info.value.status_code == 503
         assert exc_info.value.payload["error"]["code"] == "hard_affinity_saturated"
         assert len(selections) == 1
-        assert session.account.id in cast(Any, selections[0]["exclude_account_ids"])
+        assert (session.account.id in cast(Any, selections[0]["exclude_account_ids"])) == (reason == "excluded")
         assert recovery_sleeps == []
+        assert http_bridge_streaming_module._http_bridge_account_capacity_wait_seconds(exc_info.value) is None
         assert session.closed is True
+        assert not session.handoff_in_progress and session.key not in service._http_bridge_inflight_sessions
         return
 
     await service._reconnect_http_bridge_session(session, request_state=request_state)
@@ -38738,6 +38749,7 @@ async def test_http_bridge_reconnect_failure_keeps_reader_handoff_session_closed
             error_code="no_accounts",
             error_message="No active accounts available",
             hard_affinity_owner_excluded=False,
+            hard_affinity_owner_out_of_scope=False,
         )
 
     monkeypatch.setattr(service, "_select_account_with_budget_for_stream", AsyncMock(side_effect=select_no_account))

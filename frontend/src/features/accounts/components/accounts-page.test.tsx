@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 import { AccountsPage } from "@/features/accounts/components/accounts-page";
@@ -481,6 +481,54 @@ describe("AccountsPage", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Automatic sign-in" })).not.toBeInTheDocument());
     expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("opens email recovery from the overview and targets only the selected account", async () => {
+    const { useOauth: mockOauth } = await import("@/features/accounts/hooks/use-oauth");
+    const start = vi.fn();
+    const original = vi.mocked(mockOauth).getMockImplementation()!;
+    vi.mocked(mockOauth).mockImplementation(() => ({ ...original(), start }));
+    onTestFinished(() => { vi.mocked(mockOauth).mockReset(); });
+    const records = ["first", "second", "old"].map((name, index) => ({
+      n: index + 1, email: `${name}@example.org`, state: "active",
+      emailRecoveryAccountId: name === "old" ? null : name,
+      auto: { state: "parked", step: "email_code", halt: true, window: false },
+    }));
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: records, poolReauthCount: 4 })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "manual", onlinesimKeySet: false, onlinesimCountry: "27", links: {},
+      })),
+    );
+    mockAccountsQuery(records.map((row) => account({
+      accountId: row.emailRecoveryAccountId ?? "old", email: row.email,
+      status: row.emailRecoveryAccountId ? "reauth_required" : "active",
+    })));
+    const { deleteMutation } = (mockedUseAccounts as () => ReturnType<typeof useAccounts>)();
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/accounts?autologin=1&group=email"]}>
+          <AccountsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const group = await screen.findByRole("region", { name: "Email code" });
+    expect(await within(group).findByText("first@example.org")).toBeInTheDocument();
+    expect(within(group).getByText("second@example.org")).toBeInTheDocument();
+    expect(within(group).queryByText("old@example.org")).not.toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+    await user.click(within(group).getAllByRole("button", { name: "Remove from pool" })[1]);
+    const confirm = await screen.findByRole("alertdialog", { name: "Delete account" });
+    expect(within(confirm).getByText("second@example.org")).toBeInTheDocument();
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(deleteMutation.mutateAsync).not.toHaveBeenCalled();
+    const reopened = await screen.findByRole("region", { name: "Email code" });
+    await user.click(within(reopened).getAllByRole("button", { name: "Verify with OpenAI" })[1]);
+    await user.click(await screen.findByRole("button", { name: "Start sign-in" }));
+    expect(start).toHaveBeenCalledWith("browser", "second");
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it("confirms before resetting selected account usage", async () => {

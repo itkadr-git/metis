@@ -233,6 +233,7 @@ class AccountSelection:
     # own ``exclude_account_ids``: the wait a transient owner outage earns
     # cannot clear this one (``_hard_affinity_owner_excluded_by_caller``).
     hard_affinity_owner_excluded: bool = False
+    hard_affinity_owner_out_of_scope: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,6 +739,7 @@ class LoadBalancer:
         excluded_ids = set(exclude_account_ids or ())
         scoped_account_ids = None if account_ids is None else set(account_ids)
         hard_affinity_owner_excluded = False
+        hard_affinity_owner_out_of_scope = False
         owner_restricted_selection = required_account_is_ownership_constraint or required_continuity_owner
         sticky_selection_may_resolve_owner = sticky_key is not None and sticky_kind == StickySessionKind.CODEX_SESSION
         # C2-3 resilience toggles: resolved from the caller's dashboard snapshot
@@ -1056,6 +1058,7 @@ class LoadBalancer:
                 api_key_id=api_key_id,
                 api_key_stream_fair_share_threshold_pct=api_key_stream_fair_share_threshold_pct,
                 exclude_account_ids=frozenset(excluded_ids),
+                account_assignment_ids=(frozenset(scoped_account_ids) if scoped_account_ids is not None else None),
                 model=model,
                 selection_inputs=selection_inputs,
                 reload_inputs=load_selection_inputs,
@@ -1082,6 +1085,7 @@ class LoadBalancer:
             selection_error_code = sticky_outcome.error_code
             selection_resets_at = sticky_outcome.resets_at
             hard_affinity_owner_excluded = sticky_outcome.hard_affinity_owner_excluded
+            hard_affinity_owner_out_of_scope = sticky_outcome.hard_affinity_owner_out_of_scope
             if sticky_outcome.disposition == "direct_error":
                 return AccountSelection(
                     account=None,
@@ -1134,6 +1138,7 @@ class LoadBalancer:
                 error_code=selection_error_code,
                 resets_at=selection_resets_at,
                 hard_affinity_owner_excluded=hard_affinity_owner_excluded,
+                hard_affinity_owner_out_of_scope=hard_affinity_owner_out_of_scope,
             )
         if not circuit_breaker_open:
             set_normal()
