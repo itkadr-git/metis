@@ -41,7 +41,7 @@ The key editor shows configured models. For Cursor, check the key's `GET /v1/mod
 
 Send the full `input` on each HTTP request and repeat the instructions and tools you want to use. Append the previous response's `output` items in order. For a `function_call`, run the tool on the client and append one `function_call_output` with the same `call_id` and its result in `output`. You can end the input there or append a new user question. A response ID alone cannot restore the conversation.
 
-After a disconnect, send the last complete transcript again as a new request. Reuse any tool result you already obtained, especially for tools with side effects. See [Cursor HTTP turns](../openspec/specs/cursor-agent-v1/spec.md#requirement-cursor-http-tool-continuations-preserve-the-caller-transcript).
+Cursor can receive the [initial Run](../openspec/specs/cursor-agent-v1/spec.md#requirement-cursor-http-requests-open-with-one-owned-run) before the first response headers arrive. After a disconnect, check the request journal before sending the last complete transcript as a new request. Reuse any tool result you already obtained, especially for tools with side effects. See [Cursor HTTP turns](../openspec/specs/cursor-agent-v1/spec.md#requirement-cursor-http-tool-continuations-preserve-the-caller-transcript).
 
 ### Cursor request cost
 

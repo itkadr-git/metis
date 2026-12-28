@@ -201,6 +201,7 @@ async def _open(
         assert token == "test-token"
         stream.open_calls += 1
         routes.append(open_kwargs)
+        await stream.send_bytes(open_kwargs["body"])
         return stream
 
     result = await open_cursor_source_stream(
@@ -244,6 +245,21 @@ async def test_text_completion_uses_cursor_lease_and_settles_success(monkeypatch
     assert pool.selection.upstream_model == "upstream" and pool.selection.allowed_account_keys == {"account"}
     assert pool.successes == 1
     assert routes[0]["allow_direct_egress"]
+    assert native.sent == [routes[0]["body"]]
+    assert _history_roots(native.sent[0]) == []
+
+
+async def test_cursor_invalidated_after_open_cannot_repeat_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    pool = _Pool()
+    native = _Stream()
+    ownership = CursorOwnershipIndex()
+    stream, routes = await _open(monkeypatch, pool, native, ownership=ownership)
+    assert len(ownership._claims) == 1 and native.sent == [routes[0]["body"]]
+    ownership.clear()
+    with pytest.raises(ModelSourceForwardingError, match="ownership changed"):
+        await collect_cursor_source_completion(stream)
+    assert native.closed and len(native.sent) == 1
+    assert pool.releases == 1 and not pool.failures
 
 
 async def test_function_call_parks_account_and_next_request_reads_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,8 +322,10 @@ async def test_unavailable_and_changed_accounts_have_fixed_errors(monkeypatch: p
 async def test_open_auth_rejection_settles_reauth(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = _Pool()
     monkeypatch.setattr(cursor_serving, "SessionLocal", _Session)
+    ownership = CursorOwnershipIndex()
 
     async def opener(*args, **kwargs):
+        assert len(ownership._claims) == 1 and kwargs["body"]
         raise CursorClientError("unauthenticated", "upstream text with a credential", 401)
 
     with pytest.raises(ModelSourceForwardingError, match="credentials cannot be used") as error:
@@ -322,11 +340,12 @@ async def test_open_auth_rejection_settles_reauth(monkeypatch: pytest.MonkeyPatc
             allowed_models=None,
             enforced_model=None,
             pool=pool,
-            ownership=CursorOwnershipIndex(),
+            ownership=ownership,
             agent_opener=opener,
             route_resolver=_route,
         )
     assert _error_code(error.value) == "model_source_credentials_error"
+    assert not ownership._active and not ownership._claims
     assert pool.auth_rejections == 1
 
 
@@ -550,11 +569,14 @@ async def test_close_can_retry_after_transient_cleanup_failure(monkeypatch: pyte
             await super().aclose()
 
     pool = _Pool()
+    ownership = CursorOwnershipIndex()
     native = FlakyCloseStream()
-    stream, _ = await _open(monkeypatch, pool, native)
+    stream, _ = await _open(monkeypatch, pool, native, ownership=ownership)
     with pytest.raises(Exception, match="invalid or incomplete response"):
         await stream.aclose()
+    assert len(ownership._claims) == 1
     await stream.aclose()
+    assert not ownership._active and not ownership._claims
     assert native.close_calls == 2
     assert pool.releases == 1
 

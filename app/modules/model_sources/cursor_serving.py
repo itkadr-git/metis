@@ -9,13 +9,14 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from typing import Final
+from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.clients.cursor import CursorClientError
 from app.core.clients.cursor_agent_v1.config import open_agent_run
-from app.core.clients.cursor_agent_v1.connect import ConnectEndStreamError, ConnectProtocolError
-from app.core.clients.cursor_agent_v1.wire import CursorWireError
+from app.core.clients.cursor_agent_v1.connect import ConnectEndStreamError, ConnectProtocolError, frame_connect
+from app.core.clients.cursor_agent_v1.wire import CursorWireError, encode_run_request
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.crypto import TokenEncryptor
 from app.core.types import JsonValue
@@ -361,9 +362,18 @@ async def open_cursor_source_stream(
         upstream_model=upstream_model,
         client_session=client_session,
     )
+
+    async def require_grant() -> None:
+        try:
+            current = await serving_pool.lease_is_current(lease)
+        except SQLAlchemyError:
+            raise _lookup_unavailable() from None
+        if not current or (required_owner is not None and required_owner != owner):
+            raise _error(503, "cursor_account_changed", "Cursor account access changed before dispatch.")
+
     turn = None
+    initial_run_claim = None
     native_stream = None
-    contacted = False
     try:
         if assigned_account_ids is not None and lease.account_key not in assigned_account_ids:
             raise _error(403, "model_source_forbidden", "The API key cannot use the selected Cursor account")
@@ -383,26 +393,35 @@ async def open_cursor_source_stream(
                 operation=CURSOR_SOURCE_ROUTE_OPERATION,
                 scope="service",
             )
-        current = await serving_pool.lease_is_current(lease)
-        if current and required_owner is not None:
-            current = required_owner == owner
-        if not current:
-            raise _error(503, "cursor_account_changed", "Cursor account access changed before dispatch.")
+        await require_grant()
         if on_route is not None and lease.route is not None:
             on_route(lease.route)
         request = replace(prepared.request, conversation_id=active_ownership.conversation_id(turn))
-        contacted = True
+        initial_body = frame_connect(encode_run_request(request))
+        claim = uuid4().hex
+        active_ownership.validate_run(
+            turn, upstream_model=request.model, conversation_id=request.conversation_id, claim=claim
+        )
+        initial_run_claim = claim
+
+        async def before_run() -> None:
+            await require_grant()
+            if not active_ownership.claim_is_current(turn, claim):
+                raise CursorOwnershipError("Cursor turn changed during endpoint discovery")
+
         native_stream = await agent_opener(
             lease.credentials.access_token,
-            body=b"",
+            body=initial_body,
             route=route,
             allow_direct_egress=route is None,
+            before_run=before_run,
         )
         runner = CursorAgentRunner(
             native_stream,
             request,
             turn,
             active_ownership,
+            initial_run_claim=initial_run_claim,
             scheduler=scheduler,
             idle_timeout_seconds=source_stream_idle_seconds(),
             max_pending_calls=prepared.max_pending_calls,
@@ -413,7 +432,7 @@ async def open_cursor_source_stream(
         mapped = _mapped_exception(exc) if not isinstance(exc, asyncio.CancelledError) else None
         if turn is not None:
             try:
-                active_ownership.abort_unclaimed(turn)
+                active_ownership.abort(turn, claim=initial_run_claim)
             except CursorOwnershipError:
                 pass
         if cleanup_error is not None:
@@ -423,7 +442,7 @@ async def open_cursor_source_stream(
         if mapped is None:
             await settler.settle("release", scheduler=scheduler)
             raise
-        verdict = _health_verdict(_payload_error_code(mapped.payload)) if contacted else "release"
+        verdict = _health_verdict(_payload_error_code(mapped.payload)) if initial_run_claim is not None else "release"
         await settler.settle(verdict, scheduler=scheduler)
         raise mapped from None
 

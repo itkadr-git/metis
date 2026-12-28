@@ -98,11 +98,13 @@ async def test_cursor_http_disconnect(
     retry = _Peer()
     open_count = 0
 
-    async def open_agent(token: str, **kwargs: object) -> _Stream:
+    async def open_agent(token: str, *, body: bytes, **kwargs: object) -> _Stream:
         nonlocal open_count
         assert token == "test-grant"
         open_count += 1
+        assert len(ownership._claims) == 1
         if open_count == 1:
+            await native.send_bytes(body)
             opening.set()
             if during_open:
                 try:
@@ -111,6 +113,7 @@ async def test_cursor_http_disconnect(
                     open_cancelled.set()
                     raise
             return native
+        await retry.send_bytes(body)
         return retry
 
     monkeypatch.setattr(
@@ -152,6 +155,7 @@ async def test_cursor_http_disconnect(
         await app_instance.state.proxy_service.drain_persistence_tasks(timeout_seconds=_TIMEOUT)
 
     assert bulkhead.in_flight(source_id) == 0
+    assert len(native.sent) == 1
     assert not ownership._active and not ownership._claims
     assert pool.cooldown_remaining(ProviderKey.CURSOR, _ACCOUNT_KEY) == timedelta(0)
     if during_open:

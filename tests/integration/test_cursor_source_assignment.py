@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -7,17 +8,20 @@ from fastapi.testclient import TestClient
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.db.models import ApiKeyUsageReservation, RequestLog
+import app.modules.proxy.service as proxy_module
+from app.db.models import ApiKeyLimit, ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
 from app.modules.proxy import api as proxy_api
 from app.modules.proxy.service import ProxyService
 from tests.integration.model_source_helpers import _create_model_source, _enable_api_key_auth
 from tests.integration.test_api_key_source_policy import _key, _policy
+from tests.integration.test_api_keys_api import _import_account
 from tests.integration.test_cursor_subscription_responses import (
     _confirm_cursor_mapping,
     _create_cursor_source,
     _install_synthetic_cursor,
 )
+from tests.integration.test_grok_subscription_responses import _drain
 from tests.integration.test_http_responses_bridge import (
     _install_proxy_settings,
     _make_app_settings,
@@ -114,6 +118,92 @@ async def test_cursor_source_scope_grant_restriction_and_revocation(async_client
     async with SessionLocal() as session:
         logs = list(await session.scalars(select(RequestLog).where(RequestLog.model_source_id == source_id)))
         assert len(logs) == 2 and all(row.api_key_id == key["id"] and row.model == _MODEL for row in logs)
+
+
+@pytest.mark.parametrize("change", ["disable", "revoke"])
+async def test_cursor_access_loss_preserves_codex_for_same_key(async_client, monkeypatch, change):
+    await _enable_api_key_auth(async_client)
+    settings = _make_dashboard_settings()
+    settings.api_key_auth_enabled = True
+    settings.upstream_stream_transport = "http"
+    settings.http_downstream_transport_policy = "always_http"
+    _install_proxy_settings(monkeypatch, app_settings=_make_app_settings(enabled=False), dashboard_settings=settings)
+    source_id = await _create_cursor_source(async_client)
+    await _confirm_cursor_mapping(async_client, monkeypatch)
+    await _import_account(async_client, "acc_cursor_scope", "cursor-scope@example.com")
+    codex = "gpt-5.3-codex"
+    key = await _key(async_client, [source_id], allowedModels=[_MODEL, codex], weeklyTokenLimit=10000)
+    headers = {"Authorization": f"Bearer {key['key']}"}
+    cursor_calls = _install_synthetic_cursor(monkeypatch)
+    codex_calls = []
+
+    async def fake_stream(payload, *_args, **_kwargs):
+        codex_calls.append(payload.model)
+        response = {
+            "id": f"resp_codex_{len(codex_calls)}",
+            "status": "completed",
+            "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "from codex"}]}
+            ],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        }
+        yield f"data: {json.dumps({'type': 'response.completed', 'response': response})}\n\n"
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+
+    async def request(model):
+        return await async_client.post(
+            "/v1/responses", headers=headers, json={"model": model, "input": "hello", "stream": False}
+        )
+
+    async def check_models(expected):
+        listed = await async_client.get("/v1/models", headers=headers)
+        assert listed.status_code == 200
+        assert {item["id"] for item in listed.json()["data"]} == expected
+
+    async def accounting():
+        await _drain(async_client)
+        async with SessionLocal() as session:
+            logs = await session.execute(
+                select(RequestLog.model, RequestLog.model_source_id).where(RequestLog.api_key_id == key["id"])
+            )
+            reservations = await session.scalars(
+                select(ApiKeyUsageReservation.id).where(ApiKeyUsageReservation.api_key_id == key["id"])
+            )
+            used = await session.scalar(select(ApiKeyLimit.current_value).where(ApiKeyLimit.api_key_id == key["id"]))
+            return sorted(logs.all()), set(reservations), used
+
+    await check_models({_MODEL, codex})
+    for model, text in ((_MODEL, "from cursor"), (codex, "from codex")):
+        result = await request(model)
+        assert result.status_code == 200 and result.json()["output"][0]["content"][0]["text"] == text
+
+    if change == "disable":
+        updated = await async_client.patch(f"/api/model-sources/{source_id}", json={"isEnabled": False})
+        expected_error = (503, "model_source_disabled")
+    else:
+        updated = await async_client.patch(
+            f"/api/api-keys/{key['id']}", json={"assignedSourceIds": [], "expectedSourcePolicy": _policy(key)}
+        )
+        expected_error = (403, "model_source_not_assigned")
+    assert updated.status_code == 200
+    await check_models({codex})
+    await _hidden(async_client, headers)
+    before = await accounting()
+    assert before[0] == [(_MODEL, source_id), (codex, None)]
+    assert before[2] == 16
+    denied = await request(_MODEL)
+    assert (denied.status_code, denied.json()["error"]["code"]) == expected_error
+    assert await accounting() == before
+    assert [call["source_id"] for call in cursor_calls] == [source_id]
+    assert codex_calls == [codex]
+
+    result = await request(codex)
+    assert result.status_code == 200 and result.json()["output"][0]["content"][0]["text"] == "from codex"
+    assert codex_calls == [codex, codex]
+    logs, _, used = await accounting()
+    assert logs == [(_MODEL, source_id), (codex, None), (codex, None)]
+    assert used == 21
 
 
 async def test_anonymous_cursor_request_has_no_implicit_access(async_client, monkeypatch):

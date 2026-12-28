@@ -20,7 +20,7 @@ Initial serving uses a new Run for each client turn and SHA-256-addressed struct
 
 ### Runner owns execution, replies and generation lifetime
 
-The runner consumes an already opened native stream. It sends the framed Run and heartbeat every five seconds, responds to request-context and KV operations, and maintains a bounded blob store. Only exec MCP arguments create caller work; transcript notifications are informational. A call is registered in the ownership index before its event becomes visible. Results are accepted only for a locally pending call that has not already been queued, then consumed through the same generation-checked index immediately before the MCP reply is encoded.
+For HTTP, the runner inherits the claim and stream from the [initial Run](../../specs/cursor-agent-v1/context.md). On a standalone empty stream the runner sends the Run itself. It sends heartbeats every five seconds, responds to request-context and KV operations, and maintains a bounded blob store. Only exec MCP arguments create caller work; transcript notifications are informational. A call is registered in the ownership index before its event becomes visible. Results are accepted only for a locally pending call that has not already been queued, then consumed through the same generation-checked index immediately before the MCP reply is encoded.
 
 Every inbound frame rechecks the active generation. Cancellation closes the stream through its bounded native cleanup and aborts the local active turn, so an old runner cannot finish or mutate a continued conversation. Successful completion requires turnEnded, EndStream and no pending calls.
 

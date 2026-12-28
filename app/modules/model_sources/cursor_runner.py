@@ -235,6 +235,7 @@ class CursorAgentRunner:
         turn: CursorTurn,
         ownership: CursorOwnershipIndex,
         *,
+        initial_run_claim: str | None = None,
         scheduler: Scheduler = REAL_SCHEDULER,
         heartbeat_interval_seconds: float = 5.0,
         idle_timeout_seconds: float = 300.0,
@@ -270,8 +271,8 @@ class CursorAgentRunner:
         self._completed = False
         self._turn_ended = False
         self._end_stream_received = False
-        self._claim = uuid4().hex
-        self._claimed = False
+        self._claim = initial_run_claim if initial_run_claim is not None else uuid4().hex
+        self._claimed = initial_run_claim is not None
         self._stream_closed = False
         self._stream_close_task: asyncio.Task[None] | None = None
         self._iterator: AsyncIterator[bytes] | None = None
@@ -339,20 +340,24 @@ class CursorAgentRunner:
         read_task: asyncio.Task[bytes] | None = None
         result_task: asyncio.Task[CursorToolResult] | None = None
         try:
+            if self._claimed:
+                self._require_current()
             self._ownership.validate_run(
                 self._turn,
                 upstream_model=self._request.model,
                 conversation_id=self._request.conversation_id,
                 claim=self._claim,
             )
+            send_run = not self._claimed
             self._claimed = True
             if self._stream.status != 200:
                 raise CursorRunnerError("Cursor Agent v1 runner requires an open successful stream")
-            run_payload = encode_run_request(self._request)
-            self._blob_bytes = sum(len(blob) for blob in self._request.blob_store.values())
-            if len(self._request.blob_store) > self._max_blobs or self._blob_bytes > self._max_blob_bytes:
-                raise CursorRunnerError("Cursor Agent v1 history blob store exceeds its bound")
-            await self._send(run_payload)
+            if send_run:
+                run_payload = encode_run_request(self._request)
+                self._blob_bytes = sum(len(blob) for blob in self._request.blob_store.values())
+                if len(self._request.blob_store) > self._max_blobs or self._blob_bytes > self._max_blob_bytes:
+                    raise CursorRunnerError("Cursor Agent v1 history blob store exceeds its bound")
+                await self._send(run_payload)
             if self._closed:
                 return
             self._require_current()
@@ -549,7 +554,7 @@ class CursorAgentRunner:
     def _abort_claimed_turn(self) -> None:
         if self._has_active_operations() or self._has_active_tasks():
             return
-        if self._claimed and self._started and not self._completed and not self._stream_closed:
+        if self._claimed and not self._completed and not self._stream_closed:
             return
         try:
             if self._claimed and not self._completed:

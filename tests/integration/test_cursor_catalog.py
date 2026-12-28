@@ -10,6 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.core.clients import cursor
+from app.core.clients.cursor_agent_v1 import config
 from app.core.crypto import TokenEncryptor
 from app.db.models import (
     ModelSource,
@@ -23,6 +24,7 @@ from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import confirmed_provider_models
 from app.modules.account_providers.serving import ProviderServingPool, ServingOwner, ServingSelection
 from app.modules.model_sources import cursor_serving
+from app.modules.model_sources.cursor_ownership import CursorOwnershipIndex
 from app.modules.proxy import api as proxy_api
 from tests.integration.model_source_helpers import _enable_api_key_auth
 from tests.integration.test_api_key_source_policy import _key, _policy, _read_key
@@ -261,6 +263,42 @@ async def test_cursor_model_changed_while_resolving_route_never_opens_agent(
         )
         assert lease is not None
         pool.release(lease)
+
+
+@pytest.mark.parametrize("change", ["pause", "invalidate_turn"])
+async def test_cursor_loss_during_agent_discovery_stops_run(
+    async_client: AsyncClient, catalog: AsyncMock, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    await _enable_api_key_auth(async_client)
+    await _connect(async_client, 11)
+    key = await _key(async_client, [_SOURCE])
+    pool = ProviderServingPool(SessionLocal, TokenEncryptor())
+    ownership = CursorOwnershipIndex()
+    native = AsyncMock()
+    native.http2_bidi.side_effect = AssertionError("unexpected Run after access changed")
+
+    async def discover(*args, **kwargs):
+        if change == "pause":
+            paused = await async_client.post(f"{_BASE}/cursor/cursor-user-11/state", json={"state": "paused"})
+            assert paused.status_code == 200
+        else:
+            ownership.clear()
+        return "https://agent.cursor.sh"
+
+    monkeypatch.setattr(cursor_serving, "_pool", pool)
+    monkeypatch.setattr(cursor_serving, "_ownership", ownership)
+    monkeypatch.setattr(config, "resolve_agent_base_url", discover)
+    monkeypatch.setattr(config, "discover_native_egress_client", lambda: native)
+    response = await async_client.post(
+        "/v1/responses",
+        headers={"Authorization": f"Bearer {key['key']}"},
+        json={"input": "hello", "model": "cursor/alpha"},
+    )
+    assert native.http2_bidi.await_count == 0
+    expected = "cursor_account_changed" if change == "pause" else "cursor_conversation_changed"
+    assert response.status_code == 503 and response.json()["error"]["code"] == expected
+    assert not ownership._active and not ownership._claims and not pool._claims
+    assert pool.cooldown_remaining(ProviderKey.CURSOR, "cursor-user-11") == timedelta(0)
 
 
 @pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])

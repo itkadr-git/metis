@@ -7,6 +7,7 @@ Adapted from enderzcx/cursor-agent2api revision
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Final
 from urllib.parse import unquote, urlsplit
 
@@ -164,6 +165,7 @@ async def open_agent_run(
     allow_direct_egress: bool = False,
     connect_timeout_seconds: float = 30.0,
     agent_base_url: str | None = None,
+    before_run: Callable[[], Awaitable[None]] | None = None,
 ) -> NativeEgressHttp2Bidi:
     require_route_or_direct_egress_opt_in(
         route=route, allow_direct_egress=allow_direct_egress, operation=_CURSOR_AGENT_OPERATION
@@ -190,6 +192,8 @@ async def open_agent_run(
         "X-Cursor-Client-Type": CURSOR_AGENT_CLIENT_TYPE,
         "X-Cursor-Client-Version": CURSOR_AGENT_CLIENT_VERSION,
     }
+    if before_run is not None:
+        await before_run()
     try:
         stream = await active_native.http2_bidi(
             NativeHttp2BidiRequest(

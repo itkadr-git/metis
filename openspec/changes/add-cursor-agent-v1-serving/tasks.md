@@ -20,5 +20,5 @@
 
 - [x] 4.1 Connect Cursor model sources to Responses streaming without entering Codex selection.
 - [x] 4.2 Update release scope, catalog, key policy and request-log attribution.
-- [ ] 4.3 Run offline regressions, packaging and native checks on the isolated candidate before the approved production rollout.
+- [x] 4.3 Run offline regressions, packaging and native checks on the isolated candidate before the approved production rollout. The packaged SDK and four loopback TLS/HTTP2 cases passed with one Run, one context reply and one settlement per request.
 - [ ] 4.4 After the approved rollout, verify live Cursor with the owner's production connection, including tool round-trip, cancellation and usage reconciliation before release.

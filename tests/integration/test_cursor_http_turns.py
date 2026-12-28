@@ -85,10 +85,11 @@ class _Peer(_Stream):
 def _install_peer(monkeypatch: pytest.MonkeyPatch) -> list[_Peer]:
     peers: list[_Peer] = []
 
-    async def open_agent(token: str, **kwargs: object) -> _Peer:
+    async def open_agent(token: str, *, body: bytes, **kwargs: object) -> _Peer:
         assert token == "test-grant"
         peer = _Peer()
         peers.append(peer)
+        await peer.send_bytes(body)
         return peer
 
     monkeypatch.setattr(
