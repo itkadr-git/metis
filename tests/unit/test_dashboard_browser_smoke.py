@@ -146,9 +146,13 @@ def test_smoke_waits_for_prepared_snapshots(monkeypatch: pytest.MonkeyPatch) -> 
     assert requested == ["http://127.0.0.1:1234/health/read-snapshots"] * 2
 
 
-def test_smoke_environment_does_not_export_background_loop_env_kill_switches(tmp_path: Path) -> None:
+def test_smoke_environment_does_not_export_background_loop_env_kill_switches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     smoke_harness = _load_smoke_harness()
+    monkeypatch.setenv("GITHUB_TOKEN", "test-only")
     environment = smoke_harness._smoke_environment(tmp_path)
+    assert "GITHUB_TOKEN" not in environment
 
     exported = sorted(
         key

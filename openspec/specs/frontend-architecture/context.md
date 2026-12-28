@@ -3,6 +3,10 @@
 Normative requirements live in [`spec.md`](./spec.md). This document covers
 dashboard localization and the progressive-disclosure navigation and settings model.
 
+## Metis version in the footer
+
+See [the update indicator](spec.md#requirement-footer-version-update-indicator). The running package supplies the version through the protected API; the built dashboard uses its package version if the request fails. An old response pointing to the upstream project's release page can otherwise send an operator to a different product. For example, a Metis RC with no published stable update shows its current version alone.
+
 ## Japanese dashboard locale
 
 ### Purpose and scope

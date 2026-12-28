@@ -85,13 +85,20 @@ def _run_backend(listener_fd: int) -> None:
     # no-op builders bound here.
     _disable_background_loops(importlib.import_module("app.main"))
 
+    from unittest.mock import patch
+
     import uvicorn
 
-    uvicorn.run("app.main:app", fd=listener_fd, log_level="warning")
+    from app.modules.runtime.service import RuntimeVersionService
+
+    with patch.object(RuntimeVersionService, "_fetch_latest_release_version", side_effect=OSError("offline smoke")):
+        uvicorn.run("app.main:app", fd=listener_fd, log_level="warning")
 
 
 def _smoke_environment(data_dir: Path) -> dict[str, str]:
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("CODEX_LB_")}
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("CODEX_LB_") and key != "GITHUB_TOKEN"
+    }
     environment.update(
         {
             "CODEX_LB_DATA_DIR": str(data_dir),

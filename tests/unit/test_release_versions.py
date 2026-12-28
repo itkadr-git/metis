@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -164,6 +166,50 @@ def test_assert_project_versions_rejects_pep440_beta_in_non_uv_lock_release_file
 
     with pytest.raises(ValueError):
         assert_project_versions(tmp_path, "1.20.0-beta.3")
+
+
+def test_local_rc_build_verifies_identity_before_docker(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[2]
+    write_minimal_release_files(tmp_path, "1.31.0-rc.1")
+    shutil.copyfile(source / "Makefile", tmp_path / "Makefile")
+    (tmp_path / "scripts").mkdir()
+    for name in ("__init__.py", "release_versions.py", "verify_release_version.py"):
+        shutil.copyfile(source / "scripts" / name, tmp_path / "scripts" / name)
+    init_git_repo(tmp_path)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    binary = tmp_path / "docker"
+    binary.write_text(
+        '#!/bin/sh\nset -eu\nprintf "%s\\n" "$@" > invocation\ntar -tf - > archive-files\n', encoding="utf-8"
+    )
+    binary.chmod(0o700)
+    invocation = tmp_path / "invocation"
+
+    def build(tag: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["make", "metis-rc-image"],
+            cwd=tmp_path,
+            env={"PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}", "RELEASE_TAG": tag},
+            capture_output=True,
+            text=True,
+        )
+
+    for invalid in ("", "v1.31.0", "v1.31.0-beta.1", "v1.27.0-rc.1"):
+        assert build(invalid).returncode != 0
+        assert not invocation.exists()
+    good = build("v1.31.0-rc.1")
+    assert good.returncode == 0, good.stderr
+    args = invocation.read_text().splitlines()
+    assert args[0] == "build" and args[-1] == "-"
+    assert f"metis:1.31.0-rc.1-{head[:12]}" in args
+    assert f"org.opencontainers.image.revision={head}" in args
+    assert "org.opencontainers.image.version=1.31.0-rc.1" in args
+    archived = (tmp_path / "archive-files").read_text().splitlines()
+    assert "app/__init__.py" in archived and "docker" not in archived
+    invocation.unlink()
+    (tmp_path / "frontend" / "package.json").write_text('{"version":"1.27.0-rc.1"}', encoding="utf-8")
+    assert build("v1.31.0-rc.1").returncode != 0 and not invocation.exists()
+    commit_all(tmp_path, "test: inconsistent package")
+    assert build("v1.31.0-rc.1").returncode != 0 and not invocation.exists()
 
 
 def test_next_beta_number_uses_existing_tags(tmp_path: Path) -> None:

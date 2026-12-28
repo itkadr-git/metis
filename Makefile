@@ -90,6 +90,7 @@ help:
 	  '  make test-unit               unit pytest slice, same as CI' \
 	  '  make test-integration-core   integration-core pytest slice' \
 	  '  make package                 build and verify sdist/wheel' \
+	  '  make metis-rc-image RELEASE_TAG=vX.Y.Z-rc.N  verify and build a local Metis image' \
 	  '  make ci-fast                 lint/type/frontend/unit/package/rust-check' \
 	  '  make ci                      full local CI gate'
 
@@ -221,6 +222,20 @@ package: frontend-build
 	rm -rf build dist *.egg-info
 	uvx --from build==1.6.1 python -m build
 	uv run python scripts/verify-wheel-assets.py
+
+.PHONY: metis-rc-image
+metis-rc-image:
+	@set -euo pipefail; \
+	: "$${RELEASE_TAG:?Set RELEASE_TAG to the expected vX.Y.Z-rc.N}"; \
+	revision=$$(git rev-parse --verify HEAD); \
+	git diff --cached --quiet "$$revision" -- && git diff --quiet -- || \
+	  { echo 'Commit tracked changes before building an RC' >&2; exit 1; }; \
+	env -u GITHUB_OUTPUT python3 -m scripts.verify_release_version --tag "$$RELEASE_TAG" --require-channel rc; \
+	version=$${RELEASE_TAG#v}; \
+	git archive --format=tar "$$revision" | docker build \
+	  --label "org.opencontainers.image.version=$$version" \
+	  --label "org.opencontainers.image.revision=$$revision" \
+	  -t "metis:$${version}-$${revision:0:12}" -
 
 .PHONY: docker
 docker:

@@ -37,7 +37,9 @@ async def test_runtime_version_reports_update_available_for_newer_github_release
     assert status.latest_version == "1.20.0"
     assert status.update_available is True
     assert status.source == "github"
-    assert status.release_url == "https://github.com/Soju06/codex-lb/releases/latest"
+    assert status.release_url == "https://github.com/itkadr-git/metis/releases/latest"
+    assert session.get.call_args.args == ("https://api.github.com/repos/itkadr-git/metis/releases/latest",)
+    assert session.get.call_args.kwargs["allow_redirects"] is False
 
 
 @pytest.mark.asyncio
@@ -65,15 +67,44 @@ async def test_runtime_version_reports_stable_release_as_update_for_current_beta
 
 
 @pytest.mark.asyncio
-async def test_runtime_version_compares_prerelease_identifiers() -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tag_name": "v1.20.0-beta.2"},
+        {"tag_name": "v1.31.0-rc.2"},
+        {"tag_name": "v1.31.0", "draft": True},
+        {"tag_name": "v1.31.0", "prerelease": True},
+        {"tag_name": "v1.31.0", "prerelease": "false"},
+        {"tag_name": "upstream-diagnostic"},
+        {"tag_name": "9" * 5000 + ".1.0"},
+    ],
+)
+async def test_runtime_version_rejects_unpublished_or_invalid_versions(
+    payload: dict[str, str | bool], caplog: pytest.LogCaptureFixture
+) -> None:
     service = RuntimeVersionService(current_version="1.20.0-beta.1", ttl_seconds=60)
-    session = _mock_session(_mock_response(json_data={"tag_name": "v1.20.0-beta.2"}))
-
+    session = _mock_session(_mock_response(json_data=payload))
     with patch("app.modules.runtime.service.aiohttp.ClientSession", return_value=session):
         status = await service.get_version_status()
+        assert await service.get_version_status() == status
+    assert status.current_version == "1.20.0-beta.1"
+    assert status.latest_version is None and not status.update_available and status.source is None
+    session.get.assert_called_once()
+    assert "upstream-diagnostic" not in caplog.text
 
-    assert status.latest_version == "1.20.0-beta.2"
-    assert status.update_available is True
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [302, 401, 403, 404])
+async def test_runtime_version_redirect_or_private_repo_failure_stays_local(code: int) -> None:
+    service = RuntimeVersionService(current_version="1.31.0-rc.1")
+    session = _mock_session(_mock_response(status=code, json_data={"tag_name": "v9.0.0"}))
+    with patch("app.modules.runtime.service.aiohttp.ClientSession", return_value=session):
+        status = await service.get_version_status()
+        assert await service.get_version_status() == status
+    assert status.current_version == "1.31.0-rc.1" and not status.update_available
+    assert status.latest_version is None and status.release_url == "https://github.com/itkadr-git/metis/releases/latest"
+    session.get.assert_called_once()
+    assert session.get.call_args.kwargs["allow_redirects"] is False
 
 
 @pytest.mark.asyncio

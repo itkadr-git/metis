@@ -50,7 +50,7 @@ Explicit configuration MUST still override auto-detection.
 
 ### Requirement: Runtime version status checks latest GitHub release
 
-The service SHALL expose a dashboard-auth protected runtime version status API that reports the running codex-lb version, the latest known GitHub release version when available, whether an update is available, and the time of the latest lookup attempt. The lookup MUST be cached in-process to avoid per-request GitHub traffic, and lookup failures MUST NOT cause the API to fail.
+The dashboard-auth protected runtime API SHALL report the running Metis package version, latest stable version when available, update availability and lookup time. It SHALL cache lookups in-process, use only the `itkadr-git/metis` GitHub latest-release endpoint without following redirects, and return the Metis release page. Failures SHALL preserve the running version without exposing credentials or upstream text.
 
 #### Scenario: Latest release is newer than current version
 
@@ -63,6 +63,11 @@ The service SHALL expose a dashboard-auth protected runtime version status API t
 - **WHEN** the GitHub latest release lookup fails
 - **THEN** the runtime version status API still returns the current version
 - **AND** `updateAvailable` is `false`
+
+#### Scenario: No trustworthy stable release is available
+
+- **WHEN** GitHub returns a redirect, draft, prerelease or invalid version
+- **THEN** the API returns no latest version and no update indication, and a repeated request within the failure cache lifetime causes no new lookup
 
 ### Requirement: Model refresh recovers from shared HTTP client transport failures
 

@@ -87,7 +87,7 @@ anything else belongs in `app/core/config/settings.py`.
 | `REQUEST_METHOD` | CGI marker; when present `HTTP_PROXY` is ignored (httpoxy guard, mirrors the httpx/requests rule). |
 | `TZ` | POSIX process timezone; automation schedules with the `server_default` timezone resolve to it (falling back to the host local zone, then UTC). |
 | `PROMETHEUS_MULTIPROC_DIR` | prometheus_client multiprocess-mode convention. |
-| `GITHUB_TOKEN` | Optional bearer token for the GitHub latest-release version check. |
+| `GITHUB_TOKEN` | Optional GitHub token with read access to `itkadr-git/metis` for the [stable release check](../../openspec/specs/outbound-http-clients/spec.md#requirement-runtime-version-status-checks-latest-github-release). If the repository or release is unavailable the dashboard still shows the running version. |
 | `POD_IP`, `POD_NAME`, `HOSTNAME`, `KUBERNETES_SERVICE_HOST` | Kubernetes/pod identity used for multi-replica validation and deployment-kind telemetry. |
 | `CODEX_HOME`, `USERPROFILE`, `WSL_DISTRO_NAME` | Codex CLI home discovery for the `codex-lb codex-sessions retag` tool. |
 | `CODEX_LB_TEST_DATABASE_URL` | Test-suite/CI only: overrides the database used by the test session factory. |

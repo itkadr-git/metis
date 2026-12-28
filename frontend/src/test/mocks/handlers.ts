@@ -914,12 +914,12 @@ export const handlers = [
 
   http.get("/api/runtime/version", () => {
     return HttpResponse.json({
-      currentVersion: "1.19.0",
-      latestVersion: "1.19.0",
+      currentVersion: __APP_VERSION__,
+      latestVersion: null,
       updateAvailable: false,
       checkedAt: "2026-05-26T00:00:00Z",
-      source: "github",
-      releaseUrl: "https://github.com/Soju06/codex-lb/releases/latest",
+      source: null,
+      releaseUrl: "https://github.com/itkadr-git/metis/releases/latest",
     });
   }),
 

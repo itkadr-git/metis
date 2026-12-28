@@ -14,6 +14,8 @@ import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { formatTimeLong } from "@/utils/formatters";
 
 const GITHUB_REPOSITORY_URL = "https://github.com/itkadr-git/metis";
+const LATEST_RELEASE_URL = `${GITHUB_REPOSITORY_URL}/releases/latest`;
+const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const STATUS_REFRESH_INTERVAL_MS = 60_000;
 const USAGE_FRESHNESS_THRESHOLD_MS = 60_000;
 export const STATUS_BAR_DEFAULT_HEIGHT_PX = 40;
@@ -132,7 +134,10 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
     : "—";
   const currentVersion = runtimeVersion?.currentVersion ?? __APP_VERSION__;
   const latestVersion = runtimeVersion?.latestVersion ?? null;
-  const showUpdateAvailable = runtimeVersion?.updateAvailable === true && latestVersion;
+  const showUpdateAvailable =
+    runtimeVersion?.updateAvailable === true &&
+    runtimeVersion.releaseUrl === LATEST_RELEASE_URL &&
+    latestVersion !== null && STABLE_VERSION.test(latestVersion);
   const updateLabel = latestVersion
     ? t("statusBar.updateAvailableWithVersion", { version: latestVersion })
     : t("statusBar.updateAvailable");
@@ -196,7 +201,7 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
               <a
                 aria-label={updateLabel}
                 className="inline-flex h-4 w-4 items-center justify-center rounded-full text-amber-500 transition-colors hover:text-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 focus-visible:ring-offset-2"
-                href={runtimeVersion.releaseUrl}
+                href={LATEST_RELEASE_URL}
                 rel="noreferrer"
                 target="_blank"
                 title={updateLabel}

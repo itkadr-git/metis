@@ -12,12 +12,11 @@ import aiohttp
 
 from app import __version__
 from app.core.utils.time import utcnow
-from app.modules.runtime.schemas import RuntimeVersionResponse
+from app.modules.runtime.schemas import METIS_REPOSITORY, RuntimeVersionResponse
 
 logger = logging.getLogger(__name__)
 
-_GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Soju06/codex-lb/releases/latest"
-_LATEST_RELEASE_PAGE_URL = "https://github.com/Soju06/codex-lb/releases/latest"
+_GITHUB_LATEST_RELEASE_URL = f"https://api.github.com/repos/{METIS_REPOSITORY}/releases/latest"
 _VERSION_RE = re.compile(
     r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
     r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
@@ -75,7 +74,7 @@ class RuntimeVersionService:
         try:
             latest_version = await self._fetch_latest_release_version()
         except Exception:
-            logger.warning("Failed to fetch latest codex-lb release from GitHub", exc_info=True)
+            logger.info("Metis stable release lookup unavailable")
             return _RuntimeVersionSnapshot(
                 current_version=self._current_version,
                 latest_version=None,
@@ -97,24 +96,28 @@ class RuntimeVersionService:
         timeout = aiohttp.ClientTimeout(total=10, sock_connect=5, sock_read=5)
         headers = {
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"codex-lb/{self._current_version}",
+            "User-Agent": f"Metis/{self._current_version}",
         }
         github_token = os.getenv(self._github_token_env_var, "").strip()
         if github_token:
             headers["Authorization"] = f"Bearer {github_token}"
         async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            async with session.get(_GITHUB_LATEST_RELEASE_URL, headers=headers) as response:
+            async with session.get(_GITHUB_LATEST_RELEASE_URL, headers=headers, allow_redirects=False) as response:
                 if response.status != 200:
                     raise RuntimeError(f"GitHub releases API returned HTTP {response.status}")
                 data = await response.json()
 
-        raw_version = data.get("tag_name") if isinstance(data, dict) else None
-        if not isinstance(raw_version, str):
-            raise RuntimeError(f"GitHub release tag_name is not a string: {raw_version!r}")
-        version = _normalize_version(raw_version)
-        if version is None:
-            raise RuntimeError(f"GitHub release tag_name is not a stable semver: {raw_version!r}")
-        return version
+        if (
+            not isinstance(data, dict)
+            or data.get("draft", False) is not False
+            or data.get("prerelease", False) is not False
+        ):
+            raise ValueError("Expected a published stable Metis release")
+        tag = data.get("tag_name")
+        match = _VERSION_RE.fullmatch(tag) if isinstance(tag, str) and len(tag) <= 128 else None
+        if match is None or match.group("prerelease") is not None:
+            raise ValueError("Invalid Metis release version")
+        return tag.removeprefix("v")
 
     def _cache_ttl_for(self, snapshot: _RuntimeVersionSnapshot) -> float:
         if snapshot.source is None:
@@ -129,17 +132,7 @@ def _to_response(snapshot: _RuntimeVersionSnapshot) -> RuntimeVersionResponse:
         update_available=snapshot.update_available,
         checked_at=snapshot.checked_at,
         source=snapshot.source,
-        release_url=_LATEST_RELEASE_PAGE_URL,
     )
-
-
-def _normalize_version(value: str) -> str | None:
-    match = _VERSION_RE.match(value.strip())
-    if match is None:
-        return None
-    core = ".".join(match.group(part) for part in ("major", "minor", "patch"))
-    prerelease = match.group("prerelease")
-    return f"{core}-{prerelease}" if prerelease else core
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,10 @@
 
 This note records implementation decisions behind the outbound client layer that do not change the normative contracts in `spec.md`. It covers shared TLS verification and Responses payload preparation.
 
+## Metis version check
+
+The [runtime version contract](spec.md#requirement-runtime-version-status-checks-latest-github-release) uses the package as the authority for the running version. Only the fixed Metis latest-release URL is queried. For a private repository a missing release or missing access can produce the same 404. The service caches that outcome briefly, returns the running version and omits the update indicator. Redirects and unpublished versions have the same externally visible result.
+
 ## Shared TLS verification context
 
 Every outbound aiohttp connector (the shared client generations built by `_build_http_client`, the per-call `create_codex_session()` sessions used by routed streams, bridge websockets, usage polls and token refreshes, the per-request SOCKS `_socks_proxy_connector`, and the dashboard proxy-endpoint probe) verifies upstream certificates with the same policy: `ssl.create_default_context()` plus the certifi bundle loaded on top.

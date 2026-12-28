@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type { ReportsResponse, ThreadIdentityFacet, ThreadIdentityResponse } from "../src/features/reports/schemas";
+import frontendPackage from "../package.json" with { type: "json" };
 import en from "../src/i18n/locales/en.json" with { type: "json" };
 import ja from "../src/i18n/locales/ja.json" with { type: "json" };
 
@@ -94,8 +95,8 @@ async function interceptApi(
     if (p === "/api/dashboard/overview") return fulfill(route, overviewData);
     if (p === "/api/dashboard/projections") return fulfill(route, createDashboardProjections());
     if (p === "/api/runtime/version") return fulfill(route, {
-      currentVersion: "1.27.0-rc.1",
-      latestVersion: "1.27.0-rc.1",
+      currentVersion: frontendPackage.version,
+      latestVersion: frontendPackage.version,
       updateAvailable: false,
       checkedAt: "2026-12-23T00:00:00Z",
       source: "github",

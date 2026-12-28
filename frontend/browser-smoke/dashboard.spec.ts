@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import frontendPackage from "../package.json" with { type: "json" };
 import { AuthSessionSchema } from "../src/features/auth/schemas";
+import { RuntimeVersionSchema } from "../src/features/runtime/schemas";
 import { DashboardProjectionsSchema } from "../src/features/dashboard/schemas";
 import {
   createAccountSummary,
@@ -206,6 +208,58 @@ test("the built dashboard accepts real backend responses", async ({ page }) => {
   expect(apiFailures).toEqual([]);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test("Russian footer shows the gateway version and falls back to the build on runtime failure", async ({ page, context }) => {
+  const releaseUrl = "https://github.com/itkadr-git/metis/releases/latest";
+  const dashboardUrl = "/dashboard?lang=ru-RU";
+  const waitForGet = (target: Page, path: string) => target.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.hostname === "127.0.0.1" && url.pathname === path && response.request().method() === "GET";
+  });
+  const checkFooter = async (target: Page, latestVersion?: string) => {
+    const footer = target.locator("footer");
+    const version = footer.getByText(`Версия: ${frontendPackage.version}`, { exact: true });
+    const update = footer.getByRole("link", { name: /Доступна новая версия/ });
+    for (const width of [1440, 320]) {
+      await resizeViewportAndSettle(target, { width, height: 800 });
+      await expect(version).toBeVisible();
+      await expect(version).toBeInViewport({ ratio: 1 });
+      await expect(footer.getByRole("link", { name: "Открыть официальный репозиторий GitHub" }))
+        .toHaveAttribute("href", "https://github.com/itkadr-git/metis");
+      if (latestVersion) {
+        await expect(update).toHaveAccessibleName(`Доступна новая версия: ${latestVersion}. Открыть примечания к выпуску.`);
+        await expect(update).toHaveAttribute("href", releaseUrl);
+        await expect(update).toBeInViewport({ ratio: 1 });
+      } else {
+        await expect(update).toHaveCount(0);
+      }
+    }
+  };
+
+  const [readyResponse, runtimeResponse] = await Promise.all([
+    waitForGet(page, "/health/ready"),
+    waitForGet(page, "/api/runtime/version"),
+    page.goto(dashboardUrl, { waitUntil: "networkidle" }),
+  ]);
+  for (const response of [readyResponse, runtimeResponse]) {
+    expect(response.ok()).toBe(true);
+    expect(await response.headerValue("X-App-Version")).toBe(frontendPackage.version);
+  }
+  const status = RuntimeVersionSchema.parse(await runtimeResponse.json());
+  expect(status.currentVersion).toBe(frontendPackage.version);
+  expect(status.releaseUrl).toBe(releaseUrl);
+  if (status.updateAvailable) {
+    expect(status.latestVersion).toMatch(/^\d+\.\d+\.\d+$/);
+  }
+  await checkFooter(page, status.updateAvailable ? status.latestVersion ?? undefined : undefined);
+
+  const fallback = await context.newPage();
+  await fallback.route("**/api/runtime/version", (route) => route.fulfill({ status: 503 }));
+  const failed = waitForGet(fallback, "/api/runtime/version");
+  await fallback.goto(dashboardUrl, { waitUntil: "networkidle" });
+  expect((await failed).status()).toBe(503);
+  await checkFooter(fallback);
 });
 
 test("dashboard usage donuts stay within supported viewports", async ({ page }) => {

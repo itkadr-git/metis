@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.modules.runtime import api as runtime_api
 from app.modules.runtime.schemas import RuntimeVersionResponse
+from app.modules.runtime.service import RuntimeVersionService
+from scripts.release_versions import read_pyproject_version
 
 pytestmark = pytest.mark.integration
 
@@ -18,14 +23,12 @@ class _RuntimeVersionServiceStub:
             update_available=True,
             checked_at=datetime(2026, 5, 26, 0, 0, 0),
             source="github",
-            release_url="https://github.com/Soju06/codex-lb/releases/latest",
+            release_url="https://github.com/itkadr-git/metis/releases/latest",
         )
 
 
 @pytest.mark.asyncio
 async def test_runtime_version_endpoint_returns_camel_case_contract(async_client, monkeypatch) -> None:
-    from app.modules.runtime import api as runtime_api
-
     monkeypatch.setattr(runtime_api, "get_runtime_version_service", lambda: _RuntimeVersionServiceStub())
 
     response = await async_client.get("/api/runtime/version")
@@ -37,8 +40,28 @@ async def test_runtime_version_endpoint_returns_camel_case_contract(async_client
         "updateAvailable": True,
         "checkedAt": "2026-05-26T00:00:00Z",
         "source": "github",
-        "releaseUrl": "https://github.com/Soju06/codex-lb/releases/latest",
+        "releaseUrl": "https://github.com/itkadr-git/metis/releases/latest",
     }
+
+
+@pytest.mark.asyncio
+async def test_local_version_survives_private_release_lookup_failure(async_client, monkeypatch, caplog) -> None:
+    version = read_pyproject_version(Path(__file__).resolve().parents[2])
+    service = RuntimeVersionService()
+    lookup = AsyncMock(side_effect=RuntimeError("private-upstream-detail"))
+    monkeypatch.setattr(service, "_fetch_latest_release_version", lookup)
+    monkeypatch.setattr(runtime_api, "get_runtime_version_service", lambda: service)
+    ready = await async_client.get("/health/ready")
+    assert ready.status_code == 200 and ready.headers["X-App-Version"] == version
+    for _ in range(2):
+        response = await async_client.get("/api/runtime/version")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["currentVersion"] == response.headers["X-App-Version"] == version
+        assert body["latestVersion"] is None and not body["updateAvailable"]
+        assert body["releaseUrl"] == "https://github.com/itkadr-git/metis/releases/latest"
+        assert "private-upstream-detail" not in response.text + caplog.text
+    lookup.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,11 @@
 # Docker
 
+## Local Metis release candidate
+
+Run `make metis-rc-image RELEASE_TAG=v1.31.0-rc.1` from a clean checkout, substituting the expected candidate tag. The [candidate check](../../openspec/specs/release-management/spec.md#requirement-metis-candidate-packaging-checks-the-declared-version) validates the application, frontend, Helm and lockfile versions against the requested RC before Docker builds `metis:<version>-<12-character-commit>` from the committed tree. The target only builds a local image.
+
+For an isolated acceptance run, compare the image version label with `X-App-Version` on `/health/ready`, `currentVersion` on the authenticated `/api/runtime/version` and the dashboard footer. The commit label identifies the exact revision within the RC train.
+
 ## Basic run
 
 ```bash

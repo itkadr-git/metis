@@ -4,6 +4,8 @@ from datetime import datetime
 
 from app.modules.shared.schemas import DashboardModel
 
+METIS_REPOSITORY = "itkadr-git/metis"
+
 
 class RuntimeVersionResponse(DashboardModel):
     current_version: str
@@ -11,4 +13,4 @@ class RuntimeVersionResponse(DashboardModel):
     update_available: bool = False
     checked_at: datetime
     source: str | None = None
-    release_url: str = "https://github.com/Soju06/codex-lb/releases/latest"
+    release_url: str = f"https://github.com/{METIS_REPOSITORY}/releases/latest"

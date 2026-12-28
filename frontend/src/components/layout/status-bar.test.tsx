@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
@@ -22,12 +22,25 @@ function renderStatusBar(props: StatusBarProps = {}) {
     },
   });
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <StatusBar {...props} />
-    </QueryClientProvider>,
-  );
+  return {
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <StatusBar {...props} />
+      </QueryClientProvider>,
+    ),
+    queryClient,
+  };
 }
+
+const METIS_RELEASE_URL = "https://github.com/itkadr-git/metis/releases/latest";
+const runtimeVersion = {
+  currentVersion: "1.19.0-rc.1",
+  latestVersion: "1.19.0",
+  updateAvailable: true,
+  checkedAt: "2026-05-26T00:00:00Z",
+  source: "github",
+  releaseUrl: METIS_RELEASE_URL,
+};
 
 function mockSettings(
   overrides: Parameters<typeof createDashboardSettings>[0] = {},
@@ -187,38 +200,52 @@ describe("StatusBar", () => {
   it("links to release notes when a newer version is available", async () => {
     server.use(
       http.get("/api/runtime/version", () =>
-        HttpResponse.json({
-          currentVersion: "1.19.0",
-          latestVersion: "1.20.0",
-          updateAvailable: true,
-          checkedAt: "2026-05-26T00:00:00Z",
-          source: "github",
-          releaseUrl: "https://github.com/Soju06/codex-lb/releases/latest",
-        }),
+        HttpResponse.json(runtimeVersion),
       ),
     );
 
     renderStatusBar();
 
     const link = await screen.findByRole("link", {
-      name: "New version available: 1.20.0. Open release notes.",
+      name: `New version available: ${runtimeVersion.latestVersion}. Open release notes.`,
     });
 
-    expect(link).toHaveAttribute("href", "https://github.com/Soju06/codex-lb/releases/latest");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(`Version: ${runtimeVersion.currentVersion}`);
+    expect(link).toHaveAttribute("href", METIS_RELEASE_URL);
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");
   });
 
-  it("does not show an update link when the runtime version check fails", async () => {
+  it.each([
+    ["another repository", { releaseUrl: "https://github.com/Soju06/codex-lb/releases/latest" }],
+    ["a different URL in the official repository", { releaseUrl: `${METIS_RELEASE_URL}?from=legacy` }],
+    ["a prerelease", { latestVersion: "1.20.0-rc.1" }],
+    ["an invalid version", { latestVersion: "nightly" }],
+    ["a noncanonical version", { latestVersion: "1.020.0" }],
+    ["a missing release", { latestVersion: null }],
+    ["no confirmed update", { updateAvailable: false }],
+  ] as const)("keeps the runtime version without an update link for %s", async (_scenario, overrides) => {
+    server.use(
+      http.get("/api/runtime/version", () => HttpResponse.json({ ...runtimeVersion, ...overrides })),
+    );
+
+    renderStatusBar();
+
+    expect(await screen.findByText(runtimeVersion.currentVersion, { exact: true })).toBeVisible();
+    expect(screen.queryByRole("link", { name: /New version available/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the build version when the runtime version check fails", async () => {
     server.use(
       http.get("/api/runtime/version", () =>
         HttpResponse.json({ error: "upstream unavailable" }, { status: 503 }),
       ),
     );
 
-    renderStatusBar();
+    const { queryClient } = renderStatusBar();
 
-    expect(await screen.findByText("Version:")).toBeInTheDocument();
+    await waitFor(() => expect(queryClient.getQueryState(["runtime", "version"])?.status).toBe("error"));
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(`Version: ${__APP_VERSION__}`);
     expect(
       screen.queryByRole("link", {
         name: /New version available/,
