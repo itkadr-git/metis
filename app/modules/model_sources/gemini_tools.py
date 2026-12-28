@@ -23,7 +23,8 @@ from app.modules.api_keys.service import ApiKeyData
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 from app.modules.model_sources.selection import allowed_source_ids_for_api_key
 
-_MAX_PARTS = 128
+GEMINI_MAX_PARTS = 4096
+_MAX_OUTPUT_ITEMS = 128
 _MAX_STEP_BYTES = 1024 * 1024
 _MAX_HISTORY_BYTES = 16 * _MAX_STEP_BYTES
 
@@ -139,7 +140,19 @@ def _declarations(request: ResponsesRequest) -> frozenset[str]:
     return frozenset() if request.tool_choice == "none" else frozenset(names)
 
 
-def _project(turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> tuple[str, bytes, bytes]:
+def gemini_message(text: str, item_id: str) -> dict[str, JsonValue]:
+    return {
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "id": item_id,
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+
+
+def _project(
+    turn: GeminiToolTurn, data: Mapping[str, JsonValue], first_message_id: str | None
+) -> tuple[str, bytes, bytes]:
     candidates = data.get("candidates")
     feedback = data.get("promptFeedback")
     if "error" in data or (is_json_mapping(feedback) and feedback.get("blockReason")):
@@ -150,7 +163,7 @@ def _project(turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> tuple[str, 
     if candidate.get("finishReason") != "STOP" or not is_json_mapping(content) or content.get("role") != "model":
         raise GeminiProjectionError()
     parts = content.get("parts")
-    if set(content) != {"role", "parts"} or not isinstance(parts, list) or len(parts) > _MAX_PARTS:
+    if set(content) != {"role", "parts"} or not isinstance(parts, list) or len(parts) > GEMINI_MAX_PARTS:
         raise GeminiProjectionError()
     validate_passthrough_depth(parts)
     native = _encoded(content)
@@ -159,6 +172,16 @@ def _project(turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> tuple[str, 
     output: list[JsonValue] = []
     seen: set[str] = set()
     first_call = None
+    texts: list[str] = []
+
+    def flush_text() -> None:
+        if texts:
+            if len(output) >= _MAX_OUTPUT_ITEMS:
+                raise GeminiProjectionError()
+            item_id = first_message_id if not output and first_message_id else f"msg_{uuid4().hex}"
+            output.append(gemini_message("".join(texts), item_id))
+            texts.clear()
+
     for part in parts:
         if not is_json_mapping(part):
             raise GeminiProjectionError()
@@ -166,17 +189,15 @@ def _project(turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> tuple[str, 
         if "thoughtSignature" in part and (not isinstance(sig, str) or not sig.strip()):
             raise GeminiProjectionError()
         fields = set(part) - {"thoughtSignature"}
-        if fields == {"text"} and isinstance(text := part["text"], str):
-            output.append(
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "id": f"msg_{uuid4().hex}",
-                    "content": [{"type": "output_text", "text": text, "annotations": []}],
-                }
-            )
+        if fields in ({"text"}, {"text", "thought"}) and isinstance(text := part["text"], str):
+            if part.get("thought", False) is not False:
+                raise GeminiProjectionError()
+            if text:
+                texts.append(text)
             continue
+        flush_text()
+        if len(output) >= _MAX_OUTPUT_ITEMS:
+            raise GeminiProjectionError()
         if fields != {"functionCall"} or not is_json_mapping(call := part["functionCall"]):
             raise GeminiProjectionError()
         if (first_call is None and sig is None) or (first_call is not None and not turn.parallel):
@@ -208,6 +229,7 @@ def _project(turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> tuple[str, 
         )
     if first_call is None:
         raise GeminiProjectionError()
+    flush_text()
     return first_call, native, _encoded(output)
 
 
@@ -250,14 +272,19 @@ def _replay(
     model: dict[str, JsonValue] = json.loads(binding.native)
     parts = model["parts"]
     assert isinstance(parts, list)
-    calls: dict[str, Mapping[str, JsonValue]] = {}
-    for item, part in zip(expected, parts, strict=True):
+    public_ids: list[str] = []
+    for item in expected:
         if index >= len(items) or not _matches(items[index], item):
             raise _invalid(f"input[{index}]")
         if item["type"] == "function_call":
-            assert is_json_mapping(part) and is_json_mapping(part["functionCall"]) and isinstance(item["call_id"], str)
-            calls[item["call_id"]] = part["functionCall"]
+            assert isinstance(item["call_id"], str)
+            public_ids.append(item["call_id"])
         index += 1
+    native_calls = [part["functionCall"] for part in parts if is_json_mapping(part) and "functionCall" in part]
+    calls: dict[str, Mapping[str, JsonValue]] = {}
+    for call_id, function in zip(public_ids, native_calls, strict=True):
+        assert is_json_mapping(function)
+        calls[call_id] = function
     results: dict[str, str] = {}
     for _ in calls:
         result = items[index] if index < len(items) else None
@@ -396,10 +423,12 @@ class GeminiToolHistory:
             parallel=request.parallel_tool_calls is not False,
         )
 
-    def stage(self, turn: GeminiToolTurn, data: Mapping[str, JsonValue]) -> GeminiToolStep:
+    def stage(
+        self, turn: GeminiToolTurn, data: Mapping[str, JsonValue], *, first_message_id: str | None = None
+    ) -> GeminiToolStep:
         self._require_live(turn._issuer, turn._parents)
         try:
-            first_call, native, public = _project(turn, data)
+            first_call, native, public = _project(turn, data, first_message_id)
         except (ValueError, TypeError, RecursionError):
             raise GeminiProjectionError() from None
         binding = _Binding(turn.scope, turn.prefix, native, public, self._clock.monotonic() + self._ttl_seconds)

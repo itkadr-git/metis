@@ -161,6 +161,10 @@ For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cac
 
 The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
 
+## Gemini response projection
+
+The internal [response projector](spec.md#requirement-gemini-response-projection-has-one-authoritative-outcome) accepts one decoded `generateContent` response or the decoded chunks from `streamGenerateContent`. A finish reason closes the candidate, but a usage trailer or provider error can still follow. The caller signals clean EOF separately. Visible text can arrive before that signal. A failed terminal supersedes any visible prefix. Only validated tool steps are eligible for publication after settlement. The projected response keeps the public model name; provider error messages and opaque parts stay off the client wire.
+
 ## Signed Gemini tool turns
 
 The internal [signed function adapter](spec.md#requirement-gemini-function-steps-preserve-native-parts-and-result-ownership) follows Google's [thought signatures](https://aistudio.google.com/docs/thought-signatures.md?generate-content=true). The first call of each step carries its own signature. Group parallel responses by the issued call IDs and restore native part order, even when two calls use the same name. Provider IDs are optional. A client submits the issued output items in order with one string result per call. The original signed parts stay on the worker.

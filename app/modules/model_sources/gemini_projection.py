@@ -1,0 +1,327 @@
+"""One Gemini generateContent outcome for streamed and buffered Responses."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from copy import deepcopy
+from uuid import uuid4
+
+from app.core.clock import REAL_CLOCK, Clock
+from app.core.openai.requests import validate_passthrough_depth
+from app.core.types import JsonValue
+from app.core.utils.json_guards import is_json_mapping
+from app.core.utils.sse import format_sse_event
+from app.modules.model_sources.forwarding import (
+    ERROR_MODEL_SOURCE_RESPONSE_FAILED,
+    ERROR_MODEL_SOURCE_RESPONSE_INVALID,
+    ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
+    ModelSourceForwardingError,
+    SourceResponsesCompletion,
+    SourceStreamUsageParser,
+    SourceTerminalFailure,
+    SourceUsageHolder,
+)
+from app.modules.model_sources.gemini_tools import (
+    GEMINI_MAX_PARTS,
+    GeminiProjectionError,
+    GeminiToolHistory,
+    GeminiToolStep,
+    GeminiToolTurn,
+    gemini_message,
+)
+from app.modules.model_sources.gemini_usage import gemini_responses_usage
+
+_MAX_BYTES = 4 * 1024 * 1024
+_MAX_EVENT_BYTES = 16 * 1024 * 1024
+_INVALID = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_INVALID, "Gemini returned an invalid response.")
+_TRUNCATED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_STREAM_TRUNCATED, "Gemini closed before completion.")
+_FAILED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_FAILED, "Gemini could not complete the request.")
+_LIMITED = SourceTerminalFailure(429, "gemini_rate_limited", "Gemini reported a rate limit.")
+
+type _Event = dict[str, JsonValue]
+
+
+def _error(failure: SourceTerminalFailure) -> _Event:
+    return {"code": failure.code, "message": failure.message, "type": "upstream_error"}
+
+
+def _open_text(item_id: str, index: int) -> list[_Event]:
+    item = {**gemini_message("", item_id), "status": "in_progress", "content": []}
+    return [
+        {"type": "response.output_item.added", "output_index": index, "item": item},
+        {
+            "type": "response.content_part.added",
+            "item_id": item_id,
+            "output_index": index,
+            "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []},
+        },
+    ]
+
+
+def _item_events(item: _Event, index: int, *, text_open: bool) -> list[_Event]:
+    item_id = item["id"]
+    assert isinstance(item_id, str)
+    position = {"item_id": item_id, "output_index": index}
+    events: list[_Event] = []
+    if item["type"] == "function_call":
+        opened = {**item, "arguments": "", "status": "in_progress"}
+        events.extend(
+            [
+                {"type": "response.output_item.added", "output_index": index, "item": opened},
+                {"type": "response.function_call_arguments.delta", **position, "delta": item["arguments"]},
+                {"type": "response.function_call_arguments.done", **position, "arguments": item["arguments"]},
+            ]
+        )
+    else:
+        content = item["content"]
+        if not isinstance(content, list) or len(content) != 1 or not is_json_mapping(part := content[0]):
+            raise GeminiProjectionError()
+        if not text_open:
+            events.extend(_open_text(item_id, index))
+            events.append({"type": "response.output_text.delta", **position, "content_index": 0, "delta": part["text"]})
+        events.extend(
+            [
+                {"type": "response.output_text.done", **position, "content_index": 0, "text": part["text"]},
+                {"type": "response.content_part.done", **position, "content_index": 0, "part": part},
+            ]
+        )
+    events.append({"type": "response.output_item.done", "output_index": index, "item": item})
+    return events
+
+
+def _candidate(data: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | None:
+    candidates = data.get("candidates", [])
+    if not isinstance(candidates, list) or len(candidates) > 1:
+        raise GeminiProjectionError()
+    if not candidates:
+        if "usageMetadata" not in data and "promptFeedback" not in data:
+            raise GeminiProjectionError()
+        return None
+    candidate = candidates[0]
+    if not is_json_mapping(candidate) or "error" in candidate:
+        raise GeminiProjectionError()
+    index = candidate.get("index", 0)
+    if type(index) is not int or index != 0:
+        raise GeminiProjectionError()
+    return candidate
+
+
+def _blocked(data: Mapping[str, JsonValue]) -> bool:
+    ratings = data.get("safetyRatings", [])
+    if not isinstance(ratings, list) or not all(is_json_mapping(rating) for rating in ratings):
+        raise GeminiProjectionError()
+    return bool(data.get("blockReason")) or any(is_json_mapping(r) and r.get("blocked") for r in ratings)
+
+
+class GeminiResponsesProjector:
+    def __init__(
+        self,
+        history: GeminiToolHistory,
+        turn: GeminiToolTurn,
+        usage_holder: SourceUsageHolder,
+        *,
+        clock: Clock = REAL_CLOCK,
+    ) -> None:
+        self._history = history
+        self._turn = turn
+        self._holder = usage_holder
+        self._parser = SourceStreamUsageParser(usage_holder, response_shape="responses")
+        self._response_id = f"resp_{uuid4().hex}"
+        self._created_at = int(clock.time())
+        self._message_id = f"msg_{uuid4().hex}"
+        self._native_id: str | None = None
+        self._parts: list[JsonValue] = []
+        self._bytes = 0
+        self._sequence = 0
+        self._text: list[str] = []
+        self._has_calls = False
+        self._reason: str | None = None
+        self._usage: _Event | None = None
+        self._terminal: _Event | None = None
+        self.tool_step: GeminiToolStep | None = None
+
+    def _response(self, status: str, output: list[_Event], failure: SourceTerminalFailure | None = None) -> _Event:
+        return {
+            "id": self._response_id,
+            "object": "response",
+            "created_at": self._created_at,
+            "model": self._turn.scope.public_model,
+            "status": status,
+            "output": [*output],
+            "parallel_tool_calls": self._turn.parallel,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": None if status == "in_progress" else self._usage,
+            "error": _error(failure) if failure else None,
+            "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
+        }
+
+    def _emit(self, events: list[_Event]) -> list[bytes]:
+        if not self._sequence:
+            events.insert(0, {"type": "response.created", "response": self._response("in_progress", [])})
+        frames = []
+        for number, event in enumerate(events, self._sequence):
+            event["sequence_number"] = number
+            frame = format_sse_event(event).encode()
+            if len(frame) > _MAX_EVENT_BYTES:
+                raise GeminiProjectionError()
+            frames.append(frame)
+        # A rejected batch must not advance the parser or expose a partial function call.
+        for event in events:
+            self._parser.feed_responses_event(event)
+        self._sequence += len(events)
+        return frames
+
+    def _fail(self, failure: SourceTerminalFailure) -> list[bytes]:
+        self._terminal = self._response("failed", [], failure)
+        self._holder.terminal_failure = failure
+        self._parts.clear()
+        self._text.clear()
+        return self._emit([{"type": "response.failed", "response": self._terminal}])
+
+    def feed(self, data: Mapping[str, JsonValue]) -> list[bytes]:
+        if self._terminal is not None:
+            return []
+        try:
+            if not is_json_mapping(data):
+                raise GeminiProjectionError()
+            if "error" in data:
+                error = data["error"]
+                code = error.get("code") if is_json_mapping(error) else None
+                return self._fail(_LIMITED if type(code) is int and code == 429 else _FAILED)
+            if "responseId" in data:
+                identity = data["responseId"]
+                if (
+                    not isinstance(identity, str)
+                    or not 0 < len(identity) <= 1024
+                    or self._native_id not in (None, identity)
+                ):
+                    raise GeminiProjectionError()
+                self._native_id = identity
+            feedback = data.get("promptFeedback", {})
+            if not is_json_mapping(feedback):
+                raise GeminiProjectionError()
+            if _blocked(feedback):
+                return self._fail(_FAILED)
+            candidate = _candidate(data)
+            if self._reason is not None and (candidate is not None or "usageMetadata" not in data):
+                raise GeminiProjectionError()
+            if "usageMetadata" in data:
+                metadata = data["usageMetadata"]
+                self._usage = None
+                if not is_json_mapping(metadata):
+                    raise GeminiProjectionError()
+                self._usage = gemini_responses_usage(metadata)
+                final_snapshot = self._reason is not None or (candidate is not None and "finishReason" in candidate)
+                if final_snapshot and self._usage is None:
+                    raise GeminiProjectionError()
+            if candidate is None:
+                return self._emit([])
+            if _blocked(candidate):
+                return self._fail(_FAILED)
+            if "finishReason" in candidate:
+                reason = candidate["finishReason"]
+                if not isinstance(reason, str) or reason not in ("STOP", "MAX_TOKENS"):
+                    return self._fail(_FAILED)
+                self._reason = reason
+            if "content" not in candidate:
+                if self._reason is None:
+                    raise GeminiProjectionError()
+                return self._emit([])
+            content = candidate["content"]
+            if not is_json_mapping(content) or content.get("role") != "model" or set(content) - {"role", "parts"}:
+                raise GeminiProjectionError()
+            return self._content(content.get("parts", []))
+        except (ValueError, TypeError, RecursionError):
+            return self._fail(_INVALID)
+
+    def _content(self, parts: JsonValue) -> list[bytes]:
+        if not isinstance(parts, list) or len(self._parts) + len(parts) > GEMINI_MAX_PARTS:
+            raise GeminiProjectionError()
+        validate_passthrough_depth(parts)
+        raw = json.dumps(parts, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        self._bytes += len(raw)
+        if self._bytes > _MAX_BYTES:
+            raise GeminiProjectionError()
+        events: list[_Event] = []
+        for part in json.loads(raw):
+            if not is_json_mapping(part):
+                raise GeminiProjectionError()
+            if "thoughtSignature" in part:
+                sig = part["thoughtSignature"]
+                if not isinstance(sig, str) or not sig.strip():
+                    raise GeminiProjectionError()
+            fields = set(part) - {"thoughtSignature"}
+            if fields == {"functionCall"} and is_json_mapping(part["functionCall"]):
+                self._has_calls = True
+            elif fields in ({"text"}, {"text", "thought"}) and isinstance(text := part["text"], str):
+                thought = part.get("thought", False)
+                if not isinstance(thought, bool):
+                    raise GeminiProjectionError()
+                if text and not thought and not self._has_calls:
+                    if not self._text:
+                        events.extend(_open_text(self._message_id, 0))
+                    self._text.append(text)
+                    events.append(
+                        {
+                            "type": "response.output_text.delta",
+                            "item_id": self._message_id,
+                            "output_index": 0,
+                            "content_index": 0,
+                            "delta": text,
+                        }
+                    )
+            else:
+                raise GeminiProjectionError()
+            self._parts.append(part)
+        return self._emit(events)
+
+    def finish(self) -> list[bytes]:
+        """Finalize after clean upstream EOF, including any late error or usage frame."""
+        if self._terminal is not None:
+            return []
+        if self._reason is None:
+            return self._fail(_TRUNCATED)
+        step = None
+        try:
+            if self._has_calls:
+                if self._reason != "STOP":
+                    return self._fail(_FAILED)
+                content: _Event = {"role": "model", "parts": self._parts}
+                candidate: _Event = {"finishReason": "STOP", "content": content}
+                step = self._history.stage(self._turn, {"candidates": [candidate]}, first_message_id=self._message_id)
+                output = step.output
+            elif self._text:
+                output = [gemini_message("".join(self._text), self._message_id)]
+            else:
+                return self._fail(_INVALID)
+            status = "completed" if self._reason == "STOP" else "incomplete"
+            terminal = self._response(status, output)
+            events: list[_Event] = []
+            for i, item in enumerate(output):
+                events.extend(_item_events(item, i, text_open=i == 0 and bool(self._text)))
+            events.append({"type": f"response.{status}", "response": terminal})
+            frames = self._emit(events)
+        except (ValueError, TypeError, RecursionError):
+            return self._fail(_INVALID)
+        self._terminal = terminal
+        self.tool_step = step
+        self._parts.clear()
+        self._text.clear()
+        return frames
+
+    def completion(self) -> SourceResponsesCompletion:
+        failure = self._holder.terminal_failure
+        if failure is not None or self._terminal is None:
+            failure = failure or _TRUNCATED
+            raise ModelSourceForwardingError(
+                status_code=failure.status_code, payload={"error": _error(failure)}, upstream_status_code=200
+            )
+        return SourceResponsesCompletion(
+            payload=deepcopy(self._terminal),
+            usage=self._holder.usage,
+            timings=self._holder.timings,
+            upstream_status_code=200,
+        )
