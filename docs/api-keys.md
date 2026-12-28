@@ -37,6 +37,12 @@ Connect Cursor from **Accounts → Add account → Automatic login → Cursor**.
 
 The key editor shows configured models. For Cursor, check the key's `GET /v1/models` response for the public `cursor/<slug>` ID. This list requires a current active account that reported the mapped model. Discovery alone does not establish a successful inference or its cost. Use that ID with HTTP `POST /v1/responses` (JSON or streaming). If the key has a model allowlist, include the exact public ID. Clearing the source selection revokes access to Cursor. See [model source routing](../openspec/specs/model-source-routing/spec.md).
 
+### Continuing a Cursor conversation
+
+Send the full `input` on each HTTP request and repeat the instructions and tools you want to use. Append the previous response's `output` items in order. For a `function_call`, run the tool on the client and append one `function_call_output` with the same `call_id` and its result in `output`. You can end the input there or append a new user question. A response ID alone cannot restore the conversation.
+
+After a disconnect, send the last complete transcript again as a new request. Reuse any tool result you already obtained, especially for tools with side effects. See [Cursor HTTP turns](../openspec/specs/cursor-agent-v1/spec.md#requirement-cursor-http-tool-continuations-preserve-the-caller-transcript).
+
 ### Cursor request cost
 
 The request journal shows a calculation at the model source's rates, separate from the provider's bill and the key's limits. A dash means token or price data was incomplete. A known zero is shown as `$0.00`; a positive amount below one millionth of a dollar is shown as `<$0.000001`. When the cached and regular input rates differ, the calculation needs a measured cache count. Editing the rates only affects future requests. See [Cursor request history](../openspec/specs/model-source-routing/spec.md#requirement-cursor-request-history-preserves-source-price-availability).

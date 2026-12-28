@@ -111,12 +111,12 @@ The Cursor adapter SHALL emit a created response, ordered output-item lifecycles
 
 ### Requirement: Responses input becomes stateless structured history
 
-Cursor serving SHALL convert supported Responses messages, assistant calls and tool outputs into bounded structured history. The latest user message SHALL become the new Run action while later assistant and tool records remain ordered before it. Function results SHALL retain call IDs, tool names, text and supported image content. Unsupported continuity, media or tool-choice modes SHALL be rejected before account acquisition.
+Cursor serving SHALL convert supported Responses messages, assistant calls and tool outputs into bounded structured history. A final user message SHALL become the new Run action. If the last item is a function result, the user request SHALL stay in history before its call and result. Function results SHALL retain call IDs, tool names, text and supported image content. Unsupported continuity, media or tool-choice modes SHALL be rejected before account acquisition.
 
 #### Scenario: A tool result is visible to the next answer
 
-- **WHEN** Responses input contains a user turn, an assistant call and that call's unique result
-- **THEN** the run action contains the user turn and structured history contains the matching call and result without duplicating the user message
+- **WHEN** Responses input ends with a user turn, an assistant call and that call's unique result
+- **THEN** history contains those three items in order and the action continues from the result without repeating the user request
 
 ### Requirement: Cursor source routing is isolated and attributable
 

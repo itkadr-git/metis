@@ -141,12 +141,15 @@ def _cursor_history(value: JsonValue) -> tuple[str, tuple[bytes, ...]]:
     if not user_text.strip():
         raise ClientPayloadError("Cursor requires a nonempty user turn.", param=f"input[{latest_user}]")
     _require_utf8(user_text, param=f"input[{latest_user}]")
-    history = [
+    last_item = value[-1]
+    ends_with_result = is_json_mapping(last_item) and last_item.get("type") == "function_call_output"
+    history = tuple(
         _history_message(item, index=index, call_names=call_names)
         for index, item in enumerate(value)
-        if index != latest_user
-    ]
-    return user_text, tuple(history)
+        if ends_with_result or index != latest_user
+    )
+    action = "Continue, using the tool results above." if ends_with_result else user_text
+    return action, history
 
 
 def _call_names(items: list[JsonValue]) -> dict[str, str]:

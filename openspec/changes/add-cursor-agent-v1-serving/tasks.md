@@ -20,4 +20,5 @@
 
 - [x] 4.1 Connect Cursor model sources to Responses streaming without entering Codex selection.
 - [x] 4.2 Update release scope, catalog, key policy and request-log attribution.
-- [ ] 4.3 Run offline regressions, packaging, native checks and isolated live Cursor acceptance before any production rollout.
+- [ ] 4.3 Run offline regressions, packaging and native checks on the isolated candidate before the approved production rollout.
+- [ ] 4.4 After the approved rollout, verify live Cursor with the owner's production connection, including tool round-trip, cancellation and usage reconciliation before release.
