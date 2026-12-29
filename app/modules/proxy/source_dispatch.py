@@ -103,6 +103,7 @@ from app.modules.model_sources.grok_ownership import GrokStateTurn
 from app.modules.model_sources.grok_tools import GrokToolObservation
 from app.modules.proxy._service.support import _request_log_client_fields
 from app.modules.proxy.affinity import _owner_lookup_session_id_from_headers
+from app.modules.proxy.gemini_prefix import GeminiPrefixObservation
 from app.modules.proxy.source_admission import SourceAdmission
 from app.modules.proxy.thread_anchors import PendingThreadAnchor
 from app.modules.request_logs.repository import RequestLogsRepository
@@ -372,7 +373,7 @@ class SourceDispatch:
     log_conversation_ref: str | None = None
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
-    grok_tools: GrokToolObservation | None = field(default=None, init=False, repr=False)
+    tool_observation: GrokToolObservation | GeminiPrefixObservation | None = field(default=None, init=False, repr=False)
     _provider_route: ServingRoute | None = field(default=None, init=False, repr=False)
     _pending_failure_health: Callable[[bool], Awaitable[None]] | None = field(default=None, init=False, repr=False)
     _release_confirmed: bool = field(default=False, init=False, repr=False)
@@ -595,12 +596,12 @@ class SourceDispatch:
                 state.commit()
             except Exception:
                 logger.warning("grok_state_commit_failed")
-        tools, self.grok_tools = self.grok_tools, None
+        tools, self.tool_observation = self.tool_observation, None
         if status == "success" and tools is not None:
             try:
                 tools.commit(usage)
             except Exception:
-                logger.warning("grok_tools_observation_failed")
+                logger.warning("source_tool_observation_failed")
         _inc(model_source_dispatch_total, kind=DISPATCH_KIND, status=status)
 
     async def write_row(

@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from app.core.clock import Clock
 from app.core.openai.exceptions import ClientPayloadError
-from app.core.openai.requests import canonicalized_tools, normalize_tool_type
+from app.core.openai.requests import normalize_tool_type
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
+from app.modules.model_sources.tool_fingerprints import ToolFingerprints
 
 if TYPE_CHECKING:
     from app.modules.model_sources.forwarding import SourceUsage
@@ -99,8 +98,7 @@ def grok_event_invokes_tool(event: Mapping[str, JsonValue]) -> bool:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class _Schema:
-    wire: bytes
-    canonical: bytes
+    fingerprints: ToolFingerprints
     expires: float
 
 
@@ -111,17 +109,11 @@ def clear_grok_tool_baselines() -> None:
     _BASELINES.clear()
 
 
-def _digest(tools: list[JsonValue]) -> bytes:
-    encoded = json.dumps(tools, ensure_ascii=True, separators=(",", ":"))
-    return sha256(encoded.encode("ascii")).digest()
-
-
 @dataclass(frozen=True, slots=True, repr=False)
 class GrokToolObservation:
     key: bytes
     previous: _Schema | None
-    wire: bytes
-    canonical: bytes
+    fingerprints: ToolFingerprints
     clock: Clock
     ttl: int
 
@@ -136,25 +128,13 @@ class GrokToolObservation:
         tools = _declarations(payload)
         if not tools and previous is None:
             return None
-        wire = _digest(tools)
-        canonical = (
-            previous.canonical
-            if previous is not None and previous.wire == wire
-            else _digest(canonicalized_tools(tools))
-        )
-        return cls(key, previous, wire, canonical, clock, ttl)
+        fingerprints = ToolFingerprints.capture(tools, previous.fingerprints if previous else None)
+        return cls(key, previous, fingerprints, clock, ttl)
 
     def commit(self, usage: SourceUsage | None) -> None:
-        if self.previous is None:
-            change = "first"
-        elif self.previous.wire == self.wire:
-            change = "unchanged"
-        elif self.previous.canonical == self.canonical:
-            change = "reordered"
-        else:
-            change = "changed"
+        change = self.fingerprints.change_from(self.previous.fingerprints if self.previous else None)
         if _BASELINES.get(self.key) is self.previous:
-            _BASELINES[self.key] = _Schema(self.wire, self.canonical, self.clock.monotonic() + self.ttl)
+            _BASELINES[self.key] = _Schema(self.fingerprints, self.clock.monotonic() + self.ttl)
             _BASELINES.move_to_end(self.key)
             if len(_BASELINES) > _MAX_BASELINES:
                 _BASELINES.popitem(last=False)

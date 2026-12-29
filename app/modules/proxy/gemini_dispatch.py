@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -37,6 +38,7 @@ from app.modules.model_sources.gemini_transport import (
     gemini_error,
 )
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
+from app.modules.proxy.gemini_prefix import GEMINI_PREFIXES, GeminiPrefixObservation
 from app.modules.proxy.source_admission import try_claim
 from app.modules.proxy.source_dispatch import (
     CANCELLED_CLIENT_DISCONNECTED,
@@ -76,6 +78,10 @@ async def observe_gemini_frames(
     async for frame in exchange.frames:
         if stream and not owner.content_delivered and relayed_frame_delivers_content(frame.decode()):
             owner.content_delivered = True
+        if frame.startswith(b"event: response.completed\n") and isinstance(
+            owner.tool_observation, GeminiPrefixObservation
+        ):
+            owner.tool_observation.completed = True
         yield frame
 
 
@@ -99,7 +105,15 @@ async def gemini_dispatch(
     clock: Clock,
 ) -> AsyncGenerator[SourceDispatch, None]:
     model = turn.scope.public_model
-    budget = estimate_api_key_request_usage(request, upstream_payload=turn.body)
+    body = turn.body
+    budget = estimate_api_key_request_usage(request, upstream_payload=body)
+    conversation = turn.scope.conversation_ref()
+    try:
+        observation = GEMINI_PREFIXES.stage(body, key=conversation, clock=clock)
+    except Exception:
+        logging.getLogger(__name__).warning("gemini_prefix_observation_unavailable")
+        observation = None
+    del body
     row = next(entry for entry in access.source.models if entry.model == model)
     price = ModelPrice(row.input_per_1m or 0, row.output_per_1m or 0, row.cached_input_per_1m)
 
@@ -168,8 +182,9 @@ async def gemini_dispatch(
             release_reservation=release,
             upstream_transport="gemini_api_http",
             log_session_factory=project.session_factory,
-            log_conversation_ref=turn.scope.conversation_ref(),
+            log_conversation_ref=conversation,
         )
+        owner.tool_observation = observation
         owner.reservation, cancellation = await _await_result_deferring_cancellation(
             reserve(), scheduler=owner.scheduler
         )

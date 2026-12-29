@@ -155,7 +155,7 @@ async def resolve_grok_session(
     encoded = json.dumps((*scope, session), separators=(",", ":"), ensure_ascii=True).encode("ascii")
     cache = sha256(b"metis:grok:prompt-cache:v1\0" + encoded).digest()
     routing_key = sha256(b"metis:grok:preference:v1\0" + encoded).digest()
-    owner.grok_tools = GrokToolObservation.prepare(payload, key=routing_key, clock=owner.clock, ttl=max_age)
+    owner.tool_observation = GrokToolObservation.prepare(payload, key=routing_key, clock=owner.clock, ttl=max_age)
     return GrokSession(
         cache_key=str(UUID(bytes=cache[:16], version=4)),
         routing_key=routing_key,

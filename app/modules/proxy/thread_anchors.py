@@ -172,6 +172,10 @@ class ThreadWindow:
     digests: bytes
     item_count: int
 
+    def continues(self, previous: ThreadWindow) -> bool:
+        overlap = _overlap_items(previous.digests, self.digests)
+        return _accepts_overlap(previous.digests, self.digests, overlap)
+
 
 @dataclass(slots=True)
 class _Anchor:

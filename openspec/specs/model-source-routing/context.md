@@ -197,6 +197,12 @@ The [Google API schema](https://generativelanguage.googleapis.com/$discovery/res
 
 The internal [response projector](spec.md#requirement-gemini-response-projection-has-one-authoritative-outcome) accepts one decoded `generateContent` response or the decoded chunks from `streamGenerateContent`. A finish reason closes the candidate, but a usage trailer or provider error can still follow. The caller signals clean EOF separately. Visible text can arrive before that signal. A failed terminal supersedes any visible prefix. Only validated tool steps are eligible for publication after settlement. The projected response keeps the public model name; provider error messages and opaque parts stay off the client wire.
 
+## Gemini prefix diagnostics
+
+The worker compares the submitted native contents under the scoped conversation and full effective instructions. It stores a bounded digest window for overlap detection and separate ordered and canonical fingerprints of the function declarations. Identical windows and contiguous overlaps of at least four messages count as `overlap`. An unrelated window records `reset`; a missing window records `unknown`. A reset is local evidence only. The explicit conversation reference survives compaction.
+
+A completed exchange emits `gemini_prefix` with the history category, schema category and measured input and cached token counts. A missing measurement is `unknown`. Only diagnostic comparison ignores declaration order and object key order. Signed replay compares the exact ordered translated tools, so an equivalent wrapper can continue, but a change to the native schema requires a fresh turn.
+
 ## Signed Gemini tool turns
 
 The internal [signed function adapter](spec.md#requirement-gemini-function-steps-preserve-native-parts-and-result-ownership) follows Google's [thought signatures](https://aistudio.google.com/docs/thought-signatures.md?generate-content=true). The first call of each step carries its own signature. Group parallel responses by the issued call IDs and restore native part order, even when two calls use the same name. Provider IDs are optional. A client submits the issued output items in order with one string result per call. The original signed parts stay on the worker.

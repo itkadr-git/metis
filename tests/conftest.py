@@ -559,10 +559,12 @@ def _reset_global_state() -> None:
         # would otherwise resolve to the previous test's key and account.
         from app.modules.model_sources.grok_ownership import GROK_STATE_INDEX
         from app.modules.model_sources.grok_tools import clear_grok_tool_baselines
+        from app.modules.proxy.gemini_prefix import GEMINI_PREFIXES
         from app.modules.proxy.grok_session import GROK_HISTORY_INDEX
         from app.modules.proxy.thread_anchors import reset_thread_anchor_index
 
         reset_thread_anchor_index()
+        GEMINI_PREFIXES.clear()
         GROK_HISTORY_INDEX.clear()
         GROK_STATE_INDEX.clear()
         clear_grok_tool_baselines()

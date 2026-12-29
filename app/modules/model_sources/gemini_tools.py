@@ -405,7 +405,7 @@ class GeminiToolHistory:
         validate_grok_function_history(items)
         fields, functions, index = gemini_request_options(request, items)
         self._purge()
-        prefix = sha256(_history_bytes([fields.get("systemInstruction"), request.tools]))
+        prefix = sha256(_history_bytes([fields.get("systemInstruction"), fields.get("tools")]))
         contents: list[JsonValue] = []
         parents: set[str] = set()
         size = 0
