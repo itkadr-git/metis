@@ -191,6 +191,8 @@ def _target_id(provider: str, account_key: str) -> str:
 
 @router.get("", response_model=ProviderAccountsResponse)
 async def list_provider_accounts(
+    request: Request,
+    response: Response,
     provider: str | None = Query(default=None, min_length=1, max_length=64),
     principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
     context: ProviderAccountsContext = Depends(get_provider_accounts_context),
@@ -209,6 +211,10 @@ async def list_provider_accounts(
             account.source_setup = cursor_setups.get(account.account_key)
         if account.source_setup is not None and principal.has(Permission.ACCOUNTS_WRITE):
             account.provider_account_ref = row.request_log_ref
+    pilot = getattr(request.app.state, "gemini_pilot", None)
+    if pilot is not None and await pilot.offered(request, principal, context.session):
+        response.headers["Cache-Control"] = "private, no-store"
+        return ProviderAccountsResponse(accounts=accounts, gemini_onboarding=True)
     return ProviderAccountsResponse(accounts=accounts)
 
 

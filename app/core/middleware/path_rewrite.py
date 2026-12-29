@@ -116,6 +116,16 @@ class BackendApiCodexV1AliasMiddleware:
         scope_type = scope.get("type")
         path = scope.get("path")
 
+        if (
+            scope_type == "http"
+            and isinstance(path, str)
+            and path.rstrip("/").endswith("/api/provider-accounts/gemini/auth/callback")
+        ):
+            routing_scope = dict(scope)
+            scope["query_string"] = b""
+            await self.app(routing_scope, receive, send)
+            return
+
         if scope_type == "websocket" and isinstance(path, str):
             redaction = _realtime_live_scope_redaction(path)
             if redaction is not None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -106,6 +106,7 @@ async def enroll_gemini(
     encryptor: TokenEncryptor,
     route: ResolvedUpstreamRoute | None,
     allow_direct_egress: bool = False,
+    verify_operator: Callable[[AsyncSession], Awaitable[None]] | None = None,
     clock: Clock = REAL_CLOCK,
     scheduler: Scheduler = REAL_SCHEDULER,
 ) -> GeminiEnrollment:
@@ -154,6 +155,8 @@ async def enroll_gemini(
         async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS), session_factory() as session, session.begin():
             repository = ProviderAccountRepository(session, encryptor)
             locked = await repository.lock_accounts_for_import(_PROVIDER)
+            if verify_operator is not None:
+                await verify_operator(session)
             _check_target(locked, proof, key, reconnect)
             check_approval()
             account = await ProviderAccountOnboardingService(repository).onboard_account(

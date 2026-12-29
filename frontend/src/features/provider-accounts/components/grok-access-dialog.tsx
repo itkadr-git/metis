@@ -42,7 +42,7 @@ export function GrokAccessDialog({ accountKey, canManage, canSync, onClose }: Gr
 
   const accounts = useProviderAccounts("grok", true, { refreshOnMount: true });
   const matches = (item: ProviderAccount) => item.provider === "grok" && item.accountKey === accountKey;
-  const account = accounts.isFetchedAfterMount && accounts.isSuccess ? accounts.data.find(matches) : undefined;
+  const account = accounts.isFetchedAfterMount && accounts.isSuccess ? accounts.data.accounts.find(matches) : undefined;
   const source = currentGrokSource(account);
   const { apiKeysQuery: keys, updateMutation } = useApiKeys({
     enabled: canManage && !!source,
@@ -58,7 +58,7 @@ export function GrokAccessDialog({ accountKey, canManage, canSync, onClose }: Gr
     const submit = async (payload: ApiKeyUpdateRequest) => {
       const refreshed = await accounts.refetch();
       if (!mounted.current || !canManageGrokAccess(useAuthStore.getState())) return;
-      const current = refreshed.isSuccess ? currentGrokSource(refreshed.data.find(matches)) : null;
+      const current = refreshed.isSuccess ? currentGrokSource(refreshed.data.accounts.find(matches)) : null;
       if (!sameGrokSource(review.source, current)) {
         setReview(null);
         setSelectedId("");

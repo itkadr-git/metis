@@ -18,7 +18,7 @@ vi.mock("@/features/accounts/components/account-routing-observation", () => ({
 
 vi.mock("@/features/provider-accounts/hooks/use-provider-accounts", () => ({
   useProviderAccounts: vi.fn(() => ({
-    data: [],
+    data: { accounts: [] },
     isPending: false,
     isSuccess: true,
     error: null,

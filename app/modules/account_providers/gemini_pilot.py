@@ -1,0 +1,288 @@
+"""Per-worker Gemini API enrollment for an explicitly composed dashboard pilot."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import sha256
+from time import time
+from typing import Literal
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi import Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import shutdown
+from app.core.auth.dashboard_access import PRESET_ROLE_IDS, DashboardPrincipal, Permission, PresetRoleSlug
+from app.core.auth.dashboard_mode import DashboardAuthMode
+from app.core.crypto import TokenEncryptor
+from app.core.exceptions import DashboardConflictError, DashboardNotFoundError, DashboardPermissionError
+from app.core.upstream_proxy import ResolvedUpstreamRoute
+from app.db.models import DashboardUser, DashboardUserStatus
+from app.db.session import SessionLocal
+from app.modules.account_providers.gemini_auth import GeminiOwnerError, GeminiOwnerFlow
+from app.modules.account_providers.gemini_enrollment import (
+    GeminiCatalogApproval,
+    GeminiEnrollment,
+    GeminiEnrollmentError,
+    enroll_gemini,
+)
+from app.modules.dashboard_auth.service import DASHBOARD_SESSION_COOKIE, get_dashboard_session_store
+from app.modules.model_sources.gemini_mapping import valid_gemini_project, valid_gemini_slug
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class GeminiProject:
+    project: str
+    label: str
+    billing: Literal["free_tier", "paid_api"]
+    models: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            not valid_gemini_project(self.project)
+            or not re.fullmatch(r"[\w .()-]{1,64}", self.label)
+            or not self.label.strip()
+            or self.label.strip() != self.label
+            or self.billing not in ("free_tier", "paid_api")
+            or not isinstance(self.models, tuple)
+            or not 1 <= len(self.models) <= 100
+            or len(set(self.models)) != len(self.models)
+            or not all(valid_gemini_slug(model) for model in self.models)
+        ):
+            raise ValueError("Invalid Gemini project policy")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Operator:
+    user_id: str
+    binding: str
+    generation: int
+    expires_at: int
+
+    async def verify(self, session: AsyncSession, *, lock: bool = False) -> None:
+        user = await session.get(DashboardUser, self.user_id, with_for_update=lock, populate_existing=True)
+        if (
+            user is None
+            or user.status != DashboardUserStatus.ACTIVE.value
+            or user.must_change_password
+            or user.role_id != PRESET_ROLE_IDS[PresetRoleSlug.ADMIN]
+            or user.session_generation != self.generation
+            or self.expires_at <= time()
+        ):
+            raise GeminiEnrollmentError("gemini_session_changed")
+
+
+@dataclass(slots=True, repr=False)
+class _Login:
+    operator: Operator
+    choice: GeminiProject
+    model: str
+    state: str
+    expiry: asyncio.TimerHandle
+    code: str | None = None
+    denied: bool = False
+    processing: bool = False
+
+
+def _unknown() -> DashboardNotFoundError:
+    return DashboardNotFoundError("Start a new Gemini sign-in.", code="gemini_flow_expired")
+
+
+def _changed() -> DashboardConflictError:
+    return DashboardConflictError("Review the current Gemini projects.", code="gemini_project_changed")
+
+
+class GeminiPilot:
+    def __init__(
+        self,
+        *,
+        flow: GeminiOwnerFlow,
+        projects_for: Callable[[str], tuple[GeminiProject, ...]],
+        approved: Callable[[str, GeminiCatalogApproval], bool],
+        route: ResolvedUpstreamRoute | None,
+        allow_direct_egress: bool = False,
+    ) -> None:
+        if route is None and allow_direct_egress is not True:
+            raise ValueError("A Gemini egress route is required")
+        self._flow = flow
+        self._projects = projects_for
+        self._approved = approved
+        self._route = route
+        self._direct = allow_direct_egress
+        self._choices: dict[str, tuple[float, dict[str, GeminiProject]]] = {}
+        self._logins: dict[str, _Login] = {}
+
+    async def offered(self, request: Request, principal: DashboardPrincipal, db: AsyncSession) -> bool:
+        try:
+            operator = self._operator(request, principal)
+            await operator.verify(db)
+        except (DashboardPermissionError, GeminiEnrollmentError):
+            return False
+        return True
+
+    def _operator(self, request: Request, principal: DashboardPrincipal) -> Operator:
+        cookie = request.cookies.get(DASHBOARD_SESSION_COOKIE)
+        session = get_dashboard_session_store().get(cookie)
+        if (
+            request.url.scheme != "https"
+            or request.url.netloc != urlsplit(self._flow.callback_uri).netloc
+            or principal.auth_mode != DashboardAuthMode.STANDARD
+            or principal.role_slug != PresetRoleSlug.ADMIN.value
+            or not principal.has(Permission.ACCOUNTS_WRITE)
+            or not principal.has(Permission.CONVERSATIONS_READ)
+            or not cookie
+            or session is None
+            or not session.is_user
+            or not session.user_id
+            or session.user_id != principal.user_id
+            or session.session_generation is None
+            or not session.password_verified
+        ):
+            raise DashboardPermissionError("Sign in as a dashboard administrator.")
+        return Operator(
+            session.user_id, sha256(cookie.encode()).hexdigest(), session.session_generation, session.expires_at
+        )
+
+    async def operator(self, request: Request, principal: DashboardPrincipal) -> Operator:
+        operator = self._operator(request, principal)
+        async with SessionLocal() as db:
+            try:
+                await operator.verify(db)
+            except GeminiEnrollmentError:
+                raise DashboardPermissionError("Dashboard session changed.", code="gemini_session_changed") from None
+        return operator
+
+    def _policy(self, operator: Operator) -> tuple[GeminiProject, ...]:
+        if (
+            shutdown.is_draining()
+            or not shutdown.is_control_plane_task_admission_open()
+            or operator.expires_at <= time()
+        ):
+            return ()
+        try:
+            choices = self._projects(operator.user_id)
+            if len(choices) > 32 or len({p.label.casefold() for p in choices}) != len(choices):
+                return ()
+            ids = {p.project for p in choices}
+            if len(ids) != len(choices) or any(
+                raw in text.casefold() for raw in ids for p in choices for text in (p.label, *p.models)
+            ):
+                return ()
+            return choices
+        except Exception:
+            return ()
+
+    def choices(self, operator: Operator) -> dict[str, GeminiProject]:
+        now = asyncio.get_running_loop().time()
+        self._choices = {key: pair for key, pair in self._choices.items() if pair[0] > now}
+        if len(self._choices) >= 64 and operator.binding not in self._choices:
+            raise DashboardConflictError("Too many pending selections.", code="gemini_owner_busy")
+        options = {secrets.token_urlsafe(32): p for p in self._policy(operator)}
+        self._choices[operator.binding] = (now + 300, options)
+        return options
+
+    def start(self, operator: Operator, ref: str, model: str) -> tuple[str, str]:
+        loop = asyncio.get_running_loop()
+        options = self._choices.get(operator.binding)
+        if options is None or options[0] <= loop.time():
+            raise _changed()
+        choice = options[1].get(ref)
+        if choice is None or choice not in self._policy(operator) or model not in choice.models:
+            raise _changed()
+        if len(self._logins) >= 8 or any(item.operator == operator for item in self._logins.values()):
+            raise DashboardConflictError("Sign-in pending.", code="gemini_owner_busy")
+        link = self._flow.begin(session_binding=operator.binding, project=choice.project)
+        state = parse_qs(urlsplit(link).query)["state"][0]
+        flow_id = secrets.token_urlsafe(32)
+        del self._choices[operator.binding]
+        self._logins[flow_id] = _Login(operator, choice, model, state, loop.call_later(600, self._discard, flow_id))
+        return flow_id, link
+
+    def _discard(self, flow_id: str) -> None:
+        attempt = self._logins.pop(flow_id, None)
+        if attempt is not None:
+            attempt.expiry.cancel()
+            attempt.code = None
+            self._flow.discard(session_binding=attempt.operator.binding, state=attempt.state)
+
+    def close(self) -> None:
+        for flow_id in list(self._logins):
+            self._discard(flow_id)
+        self._choices.clear()
+
+    def _get(self, operator: Operator, flow_id: str) -> _Login:
+        item = self._logins.get(flow_id)
+        if item is None or item.operator != operator or item.expiry.when() <= asyncio.get_running_loop().time():
+            raise _unknown()
+        return item
+
+    def receive(self, operator: Operator, state: str, code: str | None) -> None:
+        for flow_id, item in self._logins.items():
+            if item.state == state and item.operator == operator and not (item.code or item.denied or item.processing):
+                self._get(operator, flow_id)
+                item.code = code
+                item.denied = code is None
+                return
+        raise _unknown()
+
+    def cancel(self, operator: Operator, flow_id: str) -> None:
+        self._get(operator, flow_id)
+        self._discard(flow_id)
+
+    async def poll(self, operator: Operator, flow_id: str) -> tuple[GeminiEnrollment, str] | None:
+        item = self._get(operator, flow_id)
+        if item.processing:
+            raise _unknown()
+        if item.choice not in self._policy(operator):
+            self._discard(flow_id)
+            raise _changed()
+        if item.code is None and not item.denied:
+            return None
+        item.processing = True
+        try:
+            if item.denied:
+                raise GeminiOwnerError("gemini_owner_denied")
+            proof = await self._flow.complete(
+                session_binding=operator.binding,
+                state=item.state,
+                code=item.code,
+                route=self._route,
+                allow_direct_egress=self._direct,
+            )
+            item.code = None
+            scope = GeminiCatalogApproval(proof.subject, proof.project, item.model, None)
+
+            def approval() -> GeminiCatalogApproval | None:
+                if (
+                    self._logins.get(flow_id) is item
+                    and item.choice in self._policy(operator)
+                    and item.expiry.when() > asyncio.get_running_loop().time()
+                    and proof.project == item.choice.project
+                    and self._approved(operator.user_id, scope) is True
+                ):
+                    return scope
+                return None
+
+            async def verify_writer(session: AsyncSession) -> None:
+                await operator.verify(session, lock=True)
+
+            async with SessionLocal() as db:
+                await operator.verify(db)
+            result = await enroll_gemini(
+                proof,
+                model=item.model,
+                reconnect=None,
+                current_approval=approval,
+                session_factory=SessionLocal,
+                encryptor=TokenEncryptor(),
+                route=self._route,
+                allow_direct_egress=self._direct,
+                verify_operator=verify_writer,
+            )
+            return result, item.model
+        finally:
+            self._discard(flow_id)

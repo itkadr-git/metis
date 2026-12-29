@@ -1,0 +1,105 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { DialogFooter } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import type { GeminiProject } from "@/features/provider-accounts/gemini-browser-api";
+import { useGeminiBrowserLogin } from "@/features/provider-accounts/hooks/use-gemini-browser-login";
+
+const selectStyle = "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
+const buttonStyle = "h-auto min-h-9 whitespace-normal";
+
+function Consent({ projects, begin }: {
+  projects: GeminiProject[];
+  begin: (choice: GeminiProject, model: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState("");
+  const [model, setModel] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const choice = projects.find((item) => item.ref === selected);
+  const canSubmit = choice && choice.models.includes(model) && confirmed;
+
+  return (
+    <form className="space-y-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (canSubmit) void begin(choice, model);
+    }}>
+      <div className="space-y-2">
+        <Label htmlFor="gemini-project">{t("providerAccounts.gemini.project")}</Label>
+        <select id="gemini-project" className={selectStyle} value={selected} required onChange={(event) => {
+          setSelected(event.currentTarget.value);
+          setModel("");
+          setConfirmed(false);
+        }}>
+          <option value="">{t("providerAccounts.gemini.chooseProject")}</option>
+          {projects.map(({ ref, label }) => <option key={ref} value={ref}>{label}</option>)}
+        </select>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="gemini-model">{t("providerAccounts.gemini.model")}</Label>
+        <select id="gemini-model" className={selectStyle} disabled={!choice} value={model} required onChange={(event) => {
+          setModel(event.currentTarget.value);
+          setConfirmed(false);
+        }}>
+          <option value="">{t("providerAccounts.gemini.chooseModel")}</option>
+          {choice?.models.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </div>
+      <div role="status" className="space-y-1 rounded-lg border bg-muted/40 p-3 text-sm">
+        {choice && <p className="font-semibold">{t(choice.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}</p>}
+        <p className="text-muted-foreground">{t("providerAccounts.gemini.billing")}</p>
+      </div>
+      <div className="flex items-start gap-2">
+        <Checkbox id="gemini-consent" className="mt-0.5" disabled={!model} checked={confirmed}
+          onCheckedChange={(checked) => setConfirmed(checked === true)} />
+        <Label htmlFor="gemini-consent" className="leading-5">{t("providerAccounts.gemini.consent")}</Label>
+      </div>
+      <DialogFooter>
+        <Button type="submit" className={buttonStyle} disabled={!canSubmit}>{t("providerAccounts.gemini.start")}</Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
+  const { t } = useTranslation();
+  const { state, begin, reset } = useGeminiBrowserLogin();
+  if (state.status === "loading") return <p role="status" className="text-sm">{t("providerAccounts.gemini.loading")}</p>;
+  if (state.status === "ready" && state.projects.length) return <Consent projects={state.projects} begin={begin} />;
+  if (state.status === "ready" || state.status === "failed") {
+    return (
+      <>
+        <p role="alert" className="text-sm text-destructive">{t(state.status === "failed" ? state.message : "providerAccounts.gemini.noProjects")}</p>
+        <Button className={buttonStyle} variant="outline" onClick={reset}>{t("providerAccounts.gemini.retry")}</Button>
+      </>
+    );
+  }
+  if (state.status === "success") {
+    return (
+      <>
+        <div role="status" className="space-y-2 text-sm">
+          <p className="font-medium">{t("providerAccounts.gemini.success")}</p>
+          <p>{t("providerAccounts.gemini.next")}</p>
+        </div>
+        <DialogFooter><Button className={buttonStyle} onClick={onDone}>{t("common.actions.done")}</Button></DialogFooter>
+      </>
+    );
+  }
+  return (
+    <>
+      <div role="status" className="space-y-1 text-sm">
+        {state.status === "pending" && <p className="font-medium break-all">{state.label} · {state.model}</p>}
+        <p>{t(state.status === "starting" ? "providerAccounts.gemini.preparing" : "providerAccounts.gemini.waiting")}</p>
+      </div>
+      {state.status === "pending" && (
+        <Button className={buttonStyle} asChild>
+          <a href={state.link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{t("providerAccounts.gemini.open")}</a>
+        </Button>
+      )}
+      <Button className={buttonStyle} variant="outline" onClick={reset}>{t("providerAccounts.gemini.cancel")}</Button>
+    </>
+  );
+}

@@ -27,8 +27,10 @@ import {
   type ProviderAccountOnboardRequest,
 } from "@/features/provider-accounts/schemas";
 import { CursorOnboardForm } from "./cursor-onboard-form";
+import { GeminiOnboardForm } from "./gemini-onboard-form";
 
 export type ProviderAccountOnboardDialogProps = {
+  geminiOperatorId?: string | null;
   onReset: () => void;
   open: boolean;
   busy: boolean;
@@ -44,9 +46,11 @@ export function ProviderAccountOnboardDialog({
   onOpenChange,
   onOnboard,
   onReset,
+  geminiOperatorId,
 }: ProviderAccountOnboardDialogProps) {
   const { t } = useTranslation();
   const [provider, setProvider] = useState<string>(GROK_PROVIDER_KEY);
+  const isGemini = provider === "gemini";
   const isCursor = provider === CURSOR_PROVIDER_KEY;
   const [cursorBusy, setCursorBusy] = useState(false);
   const [accountKey, setAccountKey] = useState("");
@@ -84,7 +88,7 @@ export function ProviderAccountOnboardDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (dialogBusy) {
+    if (dialogBusy || provider !== GROK_PROVIDER_KEY || !canSubmit) {
       return;
     }
     setSubmitting(true);
@@ -112,10 +116,10 @@ export function ProviderAccountOnboardDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{t("providerAccounts.onboardDialog.title")}</DialogTitle>
-          <DialogDescription>{t(isCursor
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6">
+        <DialogHeader className="pr-7 text-left">
+          <DialogTitle>{t(isGemini ? "providerAccounts.gemini.title" : "providerAccounts.onboardDialog.title")}</DialogTitle>
+          <DialogDescription>{t(isGemini ? "providerAccounts.gemini.intro" : isCursor
             ? "providerAccounts.onboardDialog.cursor.browser.title"
             : "providerAccounts.onboardDialog.description")}</DialogDescription>
         </DialogHeader>
@@ -136,10 +140,17 @@ export function ProviderAccountOnboardDialog({
                   {t(option.labelKey)}
                 </SelectItem>
               ))}
+              {geminiOperatorId && <SelectItem value="gemini">Gemini API</SelectItem>}
             </SelectContent>
           </Select>
         </div>
-        {isCursor ? (
+        {isGemini ? (
+          open && geminiOperatorId ? (
+            <GeminiOnboardForm key={geminiOperatorId} onDone={() => handleOpenChange(false)} />
+          ) : (
+            <p role="alert" className="text-sm text-destructive">{t("providerAccounts.gemini.unavailable")}</p>
+          )
+        ) : isCursor ? (
           <CursorOnboardForm onBusyChange={setCursorBusy} onDone={() => handleOpenChange(false)} />
         ) : (
           <form className="space-y-4" aria-busy={dialogBusy} onSubmit={handleSubmit}>

@@ -1,0 +1,172 @@
+// @vitest-environment-options {"url":"https://metis.example.org/"}
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
+import i18n from "@/i18n";
+import { ADMIN_PERMISSIONS, createSessionUser } from "@/test/mocks/factories";
+import { server } from "@/test/mocks/server";
+
+const base = "/api/provider-accounts/gemini/auth";
+const first = { ref: "a".repeat(43), label: "Первый", billing: "free_tier", models: ["flash", "pro"] };
+const second = { ref: "b".repeat(43), label: "Второй", billing: "paid_api", models: ["flash"] };
+const flowId = "d".repeat(43);
+const parameters = new URLSearchParams({
+  client_id: "fixture.apps.googleusercontent.com", redirect_uri: location.origin + base + "/callback",
+  response_type: "code", scope: "openid email https://www.googleapis.com/auth/generative-language.retriever",
+  access_type: "offline", prompt: "select_account consent", state: "s".repeat(43), nonce: "n".repeat(43),
+  code_challenge: "c".repeat(43), code_challenge_method: "S256",
+});
+const authorizationUrl = `https://accounts.google.com/o/oauth2/v2/auth?${parameters}`;
+const flow = { flowId, authorizationUrl, expiresInSeconds: 600 };
+const userSetup = () => userEvent.setup();
+type User = ReturnType<typeof userSetup>;
+
+beforeEach(async () => {
+  await i18n.changeLanguage("ru");
+  useAuthStore.setState({ initialized: true, authenticated: true, authMode: "standard", role: "admin", user: createSessionUser(),
+    permissions: ADMIN_PERMISSIONS, canWrite: true, mustChangePassword: false, totpEnrollmentRequired: false });
+});
+
+afterEach(async () => {
+  await act(async () => { await i18n.changeLanguage("en"); });
+  act(() => useAuthStore.setState({ user: null, permissions: ADMIN_PERMISSIONS, canWrite: true }));
+});
+
+function mount(offer: unknown = true) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const projects = vi.fn();
+  const cancel = vi.fn();
+  server.use(
+    http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [], geminiOnboarding: offer })),
+    http.get(`${base}/projects`, () => { projects(); return HttpResponse.json({ projects: [first, second] }); }),
+    http.post(`${base}/cancel`, async ({ request }) => { cancel(await request.json()); return HttpResponse.json({ status: "cancelled" }); }),
+  );
+  const view = render(<QueryClientProvider client={client}><ProviderAccountsSection /></QueryClientProvider>);
+  return { client, projects, cancel, ...view };
+}
+
+async function open(user: User) {
+  await screen.findByText("Аккаунтов провайдеров пока нет");
+  await user.click(screen.getByTestId("provider-accounts-add"));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.click(dialog.getByRole("combobox", { name: "Провайдер" }));
+  await screen.findByRole("option", { name: "Cursor" });
+  return dialog;
+}
+
+async function choose(user: User) {
+  const dialog = await open(user);
+  await user.click(screen.getByRole("option", { name: "Gemini API" }));
+  expect(dialog.queryByLabelText("Ключ аккаунта")).toBeNull();
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  const project = await dialog.findByLabelText("Проект Google Cloud");
+  const model = dialog.getByLabelText("Модель");
+  const check = dialog.getByRole("checkbox");
+  const submit = dialog.getByRole("button", { name: "Продолжить с Google" });
+  expect(model).toBeDisabled();
+  expect(submit).toBeDisabled();
+  await user.selectOptions(project, dialog.getByRole("option", { name: "Первый" }));
+  await user.selectOptions(model, "flash");
+  expect(submit).toBeDisabled();
+  await user.click(check);
+  expect(submit).toBeEnabled();
+  return { dialog, project, model, check, submit };
+}
+
+describe("Gemini API project consent", () => {
+  it.each([null, false, "true", 1])("hides the action without explicit server approval (%s)", async (offer) => {
+    const { projects } = mount(offer);
+    await open(userSetup());
+    expect(screen.queryByRole("option", { name: "Gemini API" })).toBeNull();
+    expect(projects).not.toHaveBeenCalled();
+  });
+
+  it("revokes consent when the selection changes and posts only the approved pair", async () => {
+    const user = userSetup();
+    const { client } = mount();
+    const starts = vi.fn();
+    server.use(http.post(`${base}/start`, async ({ request }) => {
+      starts(await request.json());
+      return HttpResponse.json({ error: { code: "gemini_project_changed", message: "private-marker" } }, { status: 409 });
+    }));
+    const { dialog, project, model, check, submit } = await choose(user);
+    expect(dialog.getByText("Бесплатная квота API")).toBeVisible();
+    await user.selectOptions(model, "pro");
+    expect(check).not.toBeChecked();
+    await user.click(check);
+    await user.selectOptions(project, dialog.getByRole("option", { name: "Второй" }));
+    expect(model).toHaveValue("");
+    expect(check).not.toBeChecked();
+    expect(dialog.getByText("Платный тариф API")).toBeVisible();
+    expect(dialog.queryByRole("option", { name: "pro" })).toBeNull();
+    await user.selectOptions(model, "flash");
+    await user.click(check);
+    await user.click(submit);
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Разрешения проекта изменились");
+    expect(document.body.textContent).not.toContain("private-marker");
+    expect(starts).toHaveBeenCalledExactlyOnceWith({ projectRef: second.ref, model: "flash", confirmed: true });
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    await user.click(dialog.getByRole("button", { name: "Обновить список проектов" }));
+    expect(await dialog.findByLabelText("Проект Google Cloud")).toHaveValue("");
+    expect(dialog.getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("displays success only after confirmed enrollment and clears temporary data", async () => {
+    const user = userSetup();
+    const { client, cancel } = mount();
+    const poll = vi.fn();
+    server.use(http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, async ({ request }) => { poll(await request.json()); return HttpResponse.json({ status: "success", model: "flash" }); }));
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    const link = await dialog.findByRole("link", { name: "Открыть Google" });
+    expect(link).toHaveAttribute("href", authorizationUrl);
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(dialog.queryByText(/Учётная запись сохранена/)).toBeNull();
+    expect(await dialog.findByText(/Учётная запись сохранена/, {}, { timeout: 3500 })).toBeVisible();
+    expect(dialog.getByText(/Доступ для клиентских API-ключей/)).toBeVisible();
+    expect(poll).toHaveBeenCalledExactlyOnceWith({ flowId });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).not.toContain(authorizationUrl);
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  it.each([authorizationUrl.replace("accounts.google.com", "accounts.google.com.example.org"),
+    authorizationUrl + "&state=extra", authorizationUrl.replace("S256", "plain"),
+    authorizationUrl.replace("generative-language.retriever", "cloud-platform"),
+    authorizationUrl.replace("%2Fcallback", "%2Fother"),
+  ])("rejects unsafe handoffs", async (unsafe) => {
+    const user = userSetup(); const { cancel } = mount();
+    server.use(http.post(`${base}/start`, () => HttpResponse.json({ ...flow, authorizationUrl: unsafe })));
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    expect(await dialog.findByRole("alert")).toBeVisible();
+    expect(dialog.queryByRole("link")).toBeNull();
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId }));
+  });
+
+  it.each(["close", "permission", "provider"])('discards a late reply on %s', async (action) => {
+    const user = userSetup(); const { cancel } = mount();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const started = vi.fn();
+    server.use(http.post(`${base}/start`, async () => { started(); await pending; return HttpResponse.json(flow); }));
+    const { dialog, submit } = await choose(user);
+    await user.click(submit); await waitFor(() => expect(started).toHaveBeenCalledOnce());
+    if (action === "permission") act(() => useAuthStore.setState({ canWrite: false, permissions: ["conversations:read:all"] }));
+    if (action === "close") await user.keyboard("{Escape}");
+    if (action === "provider") {
+      await user.click(dialog.getByRole("combobox", { name: "Провайдер" }));
+      await user.click(await screen.findByRole("option", { name: "Grok" }));
+      expect(dialog.getByLabelText("Access-токен")).toHaveValue("");
+    }
+    await act(async () => { release(); });
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId }));
+    expect(screen.queryByRole("link", { name: "Открыть Google" })).toBeNull();
+  });
+});

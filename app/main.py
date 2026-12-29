@@ -94,6 +94,7 @@ from app.db.session import (
 from app.modules.account_providers import api as account_providers_api
 from app.modules.account_providers import grok_auth as account_providers_grok_auth
 from app.modules.account_providers.cursor_approval import CursorApprovals
+from app.modules.account_providers.gemini_pilot import GeminiPilot
 from app.modules.accounts import api as accounts_api
 from app.modules.accounts.deletion import build_account_deletion_scheduler
 from app.modules.accounts.repository import AccountsRepository
@@ -1051,6 +1052,8 @@ async def lifespan(app: FastAPI):
         shutdown_state.close_control_plane_task_admission()
         if not drained:
             logger.warning("Drain timeout reached, proceeding with shutdown")
+        if (pilot := getattr(app.state, "gemini_pilot", None)) is not None:
+            pilot.close()
         await app.state.cursor_approvals.close()
         await close_local_autologin_supervisor()
 
@@ -1225,7 +1228,7 @@ async def lifespan(app: FastAPI):
             raise shutdown_cancellation
 
 
-def create_app() -> FastAPI:
+def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
     settings = get_settings()
     configure_memory_monitor(reject_threshold_mb=settings.memory_reject_threshold_mb)
     app = FastAPI(
@@ -1287,6 +1290,11 @@ def create_app() -> FastAPI:
     app.include_router(proxy_api.usage_router)
     app.include_router(audit_api.router)
     app.include_router(accounts_api.router)
+    app.state.gemini_pilot = gemini_pilot
+    if gemini_pilot is not None:
+        from app.modules.account_providers.gemini_pilot_api import pilot_router
+
+        app.include_router(pilot_router(gemini_pilot), dependencies=[Depends(accounts_api.require_preset_admin)])
     app.include_router(
         account_providers_api.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],

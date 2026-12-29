@@ -184,6 +184,16 @@ class GeminiOwnerFlow:
         self._scheduler = scheduler
         self._pending: dict[str, _Attempt] = {}
 
+    @property
+    def callback_uri(self) -> str:
+        return self._config.redirect_uri
+
+    def discard(self, *, session_binding: str, state: str) -> None:
+        key = hash_flow_value(state)
+        attempt = self._pending.get(key)
+        if attempt is not None and hmac.compare_digest(attempt.session_hash, hash_flow_value(session_binding)):
+            del self._pending[key]
+
     def begin(self, *, session_binding: str, project: str, expected_subject: str | None = None) -> str:
         if not valid_gemini_project(project):
             raise GeminiOwnerError("gemini_project_required")

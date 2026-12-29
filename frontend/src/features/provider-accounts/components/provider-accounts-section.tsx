@@ -196,7 +196,14 @@ export function ProviderAccountsSection() {
     },
   });
   const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
-  const accounts = useMemo(() => query.data ?? [], [query.data]);
+  const accounts = useMemo(() => query.data?.accounts ?? [], [query.data]);
+  const adminId = useAuthStore((state) =>
+    state.initialized && state.authenticated && state.authMode === "standard" && state.canWrite &&
+    state.user?.role.kind === "preset" && state.user.role.slug === "admin" &&
+    state.permissions.includes("accounts:write:all") && state.permissions.includes("conversations:read:all") &&
+    !state.mustChangePassword && !state.totpEnrollmentRequired ? state.user.id : null,
+  );
+  const geminiOperatorId = query.isSuccess && query.data?.geminiOnboarding === true ? adminId : null;
   const error =
     getErrorMessageOrNull(query.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
@@ -225,7 +232,7 @@ export function ProviderAccountsSection() {
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1 sm:flex-[1_1_20rem]">
           <h2 className="text-lg font-semibold tracking-tight">{t("providerAccounts.title")}</h2>
-          <p className="text-sm text-muted-foreground">{t("providerAccounts.description")}</p>
+          <p className="text-sm text-muted-foreground">{t(geminiOperatorId ? "providerAccounts.gemini.description" : "providerAccounts.description")}</p>
         </div>
         <div
           data-testid="provider-accounts-toolbar"
@@ -283,7 +290,7 @@ export function ProviderAccountsSection() {
         <EmptyState
           icon={KeyRound}
           title={t("providerAccounts.table.empty")}
-          description={t("providerAccounts.table.emptyDescription")}
+          description={t(geminiOperatorId ? "providerAccounts.gemini.empty" : "providerAccounts.table.emptyDescription")}
         />
       ) : (
         <div data-testid="provider-accounts-table-wrapper" className="min-w-0 overflow-x-auto">
@@ -345,6 +352,7 @@ export function ProviderAccountsSection() {
       )}
 
       <ProviderAccountOnboardDialog
+        geminiOperatorId={geminiOperatorId}
         open={onboardDialog.open}
         busy={onboardMutation.isPending}
         error={getErrorMessageOrNull(onboardMutation.error)}

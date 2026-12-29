@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import {
   applyGrokCatalog,
   deleteProviderAccount,
@@ -66,12 +67,12 @@ export function useGrokCatalogApply() {
 }
 
 export function useProviderAccounts(provider: string | null, enabled: boolean, options: { refreshOnMount?: boolean } = {}) {
+  const operatorId = useAuthStore((state) => state.user?.id ?? null);
   return useQuery({
-    queryKey: [...PROVIDER_ACCOUNT_LIST_KEY, provider],
+    queryKey: [...PROVIDER_ACCOUNT_LIST_KEY, provider, operatorId],
     queryFn: () => listProviderAccounts(provider ?? undefined),
     enabled,
     ...(options.refreshOnMount ? { refetchOnMount: "always" as const } : {}),
-    select: (data) => data.accounts,
   });
 }
 

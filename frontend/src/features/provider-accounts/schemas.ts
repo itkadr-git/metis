@@ -143,6 +143,7 @@ const CursorProviderAccountSchema = ProviderAccountSchema.extend({
 });
 
 export const ProviderAccountsResponseSchema = z.object({
+  geminiOnboarding: z.literal(true).optional().catch(undefined),
   accounts: z.array(z.union([
     CursorProviderAccountSchema,
     ProviderAccountSchema.extend({ provider: z.string().refine((provider) => provider !== CURSOR_PROVIDER_KEY) }),

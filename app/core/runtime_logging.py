@@ -112,6 +112,8 @@ _INVITE_PATH_PRECHECK = "/api/dashboard-auth/invite/"
 # ``query_string`` bytes, encoding intact. A literal-key pattern therefore masks
 # one spelling of a parameter the route accepts in several. Values are never
 # decoded: they are replaced whole, so nothing decoded is ever written back out.
+_GEMINI_CALLBACK = "/api/provider-accounts/gemini/auth/callback"
+_GEMINI_CALLBACK_QUERY = re.compile(r"(/api/provider-accounts/gemini/auth/callback/?)\?[^\s\"]*")
 _OIDC_CALLBACK_PRECHECK = "/api/dashboard-auth/oidc/callback"
 _OIDC_CALLBACK_QUERY_PATTERN = re.compile(re.escape(_OIDC_CALLBACK_PRECHECK) + r"\?([^\s\"'<>]*)")
 #: Kept as groups so the separators survive the rebuild verbatim.
@@ -225,6 +227,8 @@ def redact_rendered_log_text(text: str, *, keyed_secrets: bool = True) -> str:
             # Access logs are INFO: the path secret must be masked even when the
             # keyed pass below is skipped for cost.
             redacted = _map_log_lines(redacted, _redact_invite_path_tokens_on_line)
+        if _GEMINI_CALLBACK in text:
+            redacted = _GEMINI_CALLBACK_QUERY.sub(r"\1?[REDACTED]", redacted)
         if _OIDC_CALLBACK_PRECHECK in text:
             # Same reason, for the query string: the access log renders the
             # whole request line, and this route's is an authorization code.

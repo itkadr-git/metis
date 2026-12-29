@@ -37,7 +37,7 @@ def _redacted_live_trace_path(path: str) -> str | None:
         return "/v1/live/<redacted>"
     if redacted_path := _redacted_backend_live_path(path):
         return redacted_path
-    if path == "/v1/realtime":
+    if path == "/v1/realtime" or path.rstrip("/").endswith("/api/provider-accounts/gemini/auth/callback"):
         return path
     return None
 

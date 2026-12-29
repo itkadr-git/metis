@@ -30,6 +30,15 @@ The [inventory review](https://github.com/itkadr-git/metis/blob/feature/metis-1.
 
 If `POST /api/provider-accounts/onboard` returns HTTP 409 with `gemini_identity_conflict`, check the Gemini account list for the existing email or a [reserved account key](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-reconnect-requires-a-specific-existing-generation). The server reserves `gemini-api-` followed by 32 lowercase hex digits. Resolve ownership with the operator before retrying a manual import.
 
+## Connect one Gemini API account in the pilot
+
+The [pilot dialog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-consent-uses-an-explicit-project-and-model) requires an explicit `create_app(gemini_pilot=...)` assembly. The standard application omits this option. Before live use, a deployment administrator must configure the deployment's own Google web client, approved network route, project labels, billing modes, models and a policy approving the exact Google subject, project and model. Keep the start, callback and polling requests on the same worker. Exclude query strings on `/api/provider-accounts/gemini/auth/callback` from reverse proxy, access and trace logs.
+
+1. Sign in to the HTTPS dashboard as a preset administrator. In **Accounts**, choose **Add provider account** → **Gemini API**.
+2. Select a Google Cloud project and model. Review the declared API billing mode. Google AI subscriptions and API charges are separate. Changing either selection resets consent.
+3. Confirm the catalog check, continue and open Google. Have the approved owner sign in there, then return to the original tab within ten minutes. Refresh the project list if the selection expires or permissions change.
+4. Check the saved account in the provider list. This step reads the model catalog and saves the verified account. Client key assignment and a live generation test are separate steps. If the connection drops during confirmation, check the list before starting over.
+
 ## Provider projects after restore
 
 If an import changes or clears an account's project, refresh its model inventory before using the new project. A legacy backup without a project clears a previously stored project. The [restore contract](../openspec/specs/account-backup-restore/spec.md#requirement-restored-projects-require-their-own-local-model-confirmation) explains when local model confirmations expire.
