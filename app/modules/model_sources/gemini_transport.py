@@ -44,7 +44,7 @@ from app.modules.model_sources.gemini_mapping import (
     valid_gemini_project,
     valid_gemini_slug,
 )
-from app.modules.model_sources.gemini_projection import GeminiResponsesProjector, gemini_rejection
+from app.modules.model_sources.gemini_projection import GeminiResponsesProjector, SettleGeminiUsage, gemini_rejection
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.model_sources.gemini_wire import GeminiWireError, iter_gemini_sse, read_gemini_json
 
@@ -356,7 +356,12 @@ async def _frames(
     holder: SourceUsageHolder,
     clock: Clock,
     deadline: float,
+    settle_usage: SettleGeminiUsage | None,
 ) -> AsyncGenerator[bytes, None]:
+    async def revalidate() -> SourceTerminalFailure | None:
+        failure = await guard.check(lease)
+        return _TIMEOUT if clock.monotonic() >= deadline else failure
+
     idle = source_stream_idle_seconds()
     timeout = SOURCE_FIRST_FRAME_DEADLINE_SECONDS if guard.turn.stream else idle
     async with aclosing(_chunks(response.content, guard.turn.stream)) as chunks:
@@ -378,10 +383,12 @@ async def _frames(
                 final = projector.fail(_UNREACHABLE)
                 break
             if chunk is None:
-                failure = await guard.check(lease)
-                if clock.monotonic() >= deadline:
-                    failure = _TIMEOUT
-                final = projector.fail(failure) if failure else projector.finish()
+                if failure := await revalidate():
+                    final = projector.fail(failure)
+                elif settle_usage is not None:
+                    final = await projector.finish_settled(settle_usage, revalidate)
+                else:
+                    final = projector.finish()
                 break
             timeout = idle
             for frame in projector.feed(chunk):
@@ -420,6 +427,7 @@ async def open_gemini_exchange(
     pool: ProviderServingPool,
     resolve_access: ResolveAccess,
     route: ResolvedUpstreamRoute | None,
+    settle_usage: SettleGeminiUsage | None = None,
     allow_direct_egress: bool = False,
     scheduler: Scheduler = REAL_SCHEDULER,
     clock: Clock = REAL_CLOCK,
@@ -439,7 +447,7 @@ async def open_gemini_exchange(
             raise gemini_error(_TIMEOUT) from None
         holder = SourceUsageHolder()
         projector = GeminiResponsesProjector(history, turn, holder, clock=clock)
-        frames = _frames(response, guard, lease, projector, holder, clock, deadline)
+        frames = _frames(response, guard, lease, projector, holder, clock, deadline, settle_usage)
         stack.push_async_callback(frames.aclose)
         yield GeminiExchange(frames, projector, holder)
     finally:

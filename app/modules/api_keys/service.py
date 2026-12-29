@@ -513,6 +513,7 @@ class ApiKeyUsageReservationData:
     key_id: str
     model: str
     has_applicable_limits: bool = True
+    has_cost_limit: bool = False
 
 
 class ApiKeysService:
@@ -1091,6 +1092,7 @@ class ApiKeysService:
             key_id=key_id,
             model=request_model or "",
             has_applicable_limits=bool(reservation_items),
+            has_cost_limit=any(item.limit_type == LimitType.COST_USD for item in reservation_items),
         )
 
     async def extend_usage_reservation(
@@ -1197,10 +1199,11 @@ class ApiKeysService:
         service_tier: str | None = None,
         cost_microdollars: int | None = None,
         cache_write_input_tokens: int = 0,
-    ) -> None:
+    ) -> bool:
+        """Return whether the reservation was finalized or was already finalized."""
         for attempt in range(_SQLITE_BUSY_RETRY_ATTEMPTS):
             try:
-                await self._settle_usage_reservation(
+                return await self._settle_usage_reservation(
                     reservation_id,
                     model=model,
                     input_tokens=input_tokens,
@@ -1211,7 +1214,6 @@ class ApiKeysService:
                     cache_write_input_tokens=cache_write_input_tokens,
                     cost_microdollars_override=cost_microdollars,
                 )
-                return
             except OperationalError as exc:
                 await self._repository.rollback()
                 if not await should_retry_after_sqlite_lock(

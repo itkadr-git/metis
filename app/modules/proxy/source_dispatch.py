@@ -40,7 +40,7 @@ closes without any terminal the client could complete on, is an ``error``
 and releases. A recognized Grok failure takes precedence over a disconnect
 at the terminal, and its health update follows the key release. The WARN line
 and ``codex_lb_model_source_usage_estimated_total`` track estimate attempts.
-Grok and Cursor logs mark successful estimated settlement in ``usage_origin``
+Grok, Cursor and Gemini API logs mark successful estimated settlement in ``usage_origin``
 while reserving the token counts for provider observations.
 """
 
@@ -54,6 +54,7 @@ from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from fastapi import Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
@@ -63,7 +64,7 @@ from app.core.metrics.prometheus import (
     model_source_timeout_total,
     model_source_usage_estimated_total,
 )
-from app.core.openai.model_registry import SUBSCRIPTION_SOURCE_KINDS
+from app.core.openai.model_registry import NULLABLE_LOG_COST_SOURCE_KINDS
 from app.core.openai.parsing import classify_event_type
 from app.core.request_locality import resolve_request_client_host
 from app.core.types import JsonValue
@@ -284,20 +285,20 @@ def error_message_from_payload(payload: Mapping[str, JsonValue]) -> str | None:
 def source_usage_cost_usd(
     source: ModelSource, model: str, usage: SourceUsage | None, *, for_log: bool = False
 ) -> float | None:
-    """Keep the settlement override separate from a subscription's nullable catalog valuation."""
+    """Keep the settlement override separate from the nullable log valuation."""
 
-    subscription_log = for_log and source.kind in SUBSCRIPTION_SOURCE_KINDS
-    if usage is None or (subscription_log and not usage.output_reported):
+    nullable_log_cost = for_log and source.kind in NULLABLE_LOG_COST_SOURCE_KINDS
+    if usage is None or (nullable_log_cost and not usage.output_reported):
         return None
     cost_usd = source_model_cost_usd(
         source,
         model,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cached_input_tokens=usage.measured_cached_input_tokens if subscription_log else usage.cached_input_tokens,
-        require_complete_rates=subscription_log,
+        cached_input_tokens=usage.measured_cached_input_tokens if nullable_log_cost else usage.cached_input_tokens,
+        require_complete_rates=nullable_log_cost,
     )
-    if subscription_log:
+    if nullable_log_cost:
         return cost_usd
     return 0.0 if cost_usd is None else cost_usd
 
@@ -367,6 +368,7 @@ class SourceDispatch:
     # (streams expose it through the usage holder).
     source_response_id: str | None = None
     settlement_failed: bool = False
+    log_session_factory: Callable[[], AsyncSession] | None = None
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
     grok_tools: GrokToolObservation | None = field(default=None, init=False, repr=False)
@@ -623,7 +625,7 @@ class SourceDispatch:
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
         measured_cache = usage.measured_cached_input_tokens if usage is not None else None
         usage_origin = None
-        if self.source.kind in SUBSCRIPTION_SOURCE_KINDS:
+        if self.source.kind in NULLABLE_LOG_COST_SOURCE_KINDS:
             if self._settled_at_estimate:
                 usage_origin = "estimated"
             elif usage is not None:
@@ -631,7 +633,8 @@ class SourceDispatch:
             else:
                 usage_origin = "unavailable"
         try:
-            async with get_background_session() as session:
+            factory = self.log_session_factory or get_background_session
+            async with factory() as session:
                 await RequestLogsRepository(session).add_log(
                     account_id=None,
                     request_id=source_response_id or proxy_request_id,

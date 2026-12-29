@@ -167,6 +167,12 @@ Each [internal Gemini API source](spec.md#requirement-gemini-api-sources-are-sco
 
 The resolver receives an authenticated key ID. It reloads the assignment and model policy together with the selected project's source and account evidence. Discovery returns only eligible public names and capabilities. The internal path leaves client registration subject to the [release gate](../subscription-release-scope/spec.md).
 
+### Accounting and replay publication
+
+The [project dispatcher](spec.md#requirement-internal-gemini-project-dispatch-owns-settlement-and-signed-continuations) shares the source capacity and key ledger used by other sources. It admits the actual prepared body under the public model. A USD-limited key requires configured input and output prices up front. The ledger uses the source settlement rate (uncached input when no split is known). The [log valuation](spec.md#requirement-gemini-api-usage-is-measured-separately-from-subscriptions) is stricter: differing cache rates require a reported split. An estimate never supplies measured counts. Logs use the project-specific source ID, not the upstream project name.
+
+The projector checks and encodes the final batch before accounting. It holds that batch through settlement and a fresh grant, lease, permission and history check. Only then can it publish the signed step and final output together. If approval changes during settlement, a confirmed charge remains recorded once and the caller receives a failure. The protocol-only transport used in isolation stages evidence without publishing it.
+
 ## Gemini API transport
 
 The internal [project exchange](spec.md#requirement-gemini-api-calls-require-explicit-project-authority) targets the [Gemini API v1beta methods](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta). A trusted access resolver supplies the current key, source and separately approved API project. The account grant must already have a current model observation. The adapter verifies the same owner and model on the serving pool, sends OAuth authorization and `x-goog-user-project` on both calls and checks `models.get` for the expected name and `generateContent` method. Only the generation call confirms actual permission to run that model. A subscription, successful login or catalog response never authorizes project spending.

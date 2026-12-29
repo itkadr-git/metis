@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from uuid import uuid4
 
 from app.core.clock import REAL_CLOCK, Clock
+from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import validate_passthrough_depth
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
@@ -20,7 +22,9 @@ from app.modules.model_sources.forwarding import (
     SourceResponsesCompletion,
     SourceStreamUsageParser,
     SourceTerminalFailure,
+    SourceUsage,
     SourceUsageHolder,
+    _usage_from_responses_payload,
 )
 from app.modules.model_sources.gemini_tools import (
     GEMINI_MAX_PARTS,
@@ -51,6 +55,15 @@ def gemini_rejection(status: int) -> SourceTerminalFailure:
 
 
 type _Event = dict[str, JsonValue]
+type SettleGeminiUsage = Callable[[SourceUsage | None], Awaitable[SourceTerminalFailure | None]]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _FinalBatch:
+    terminal: _Event
+    step: GeminiToolStep | None
+    events: list[_Event]
+    frames: list[bytes]
 
 
 def _error(failure: SourceTerminalFailure) -> _Event:
@@ -169,7 +182,7 @@ class GeminiResponsesProjector:
             "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
         }
 
-    def _emit(self, events: list[_Event]) -> list[bytes]:
+    def _encode(self, events: list[_Event]) -> list[bytes]:
         if not self._sequence:
             events.insert(0, {"type": "response.created", "response": self._response("in_progress", [])})
         frames = []
@@ -179,10 +192,16 @@ class GeminiResponsesProjector:
             if len(frame) > _MAX_EVENT_BYTES:
                 raise GeminiProjectionError()
             frames.append(frame)
-        # A rejected batch must not advance the parser or expose a partial function call.
+        return frames
+
+    def _observe(self, events: list[_Event]) -> None:
         for event in events:
             self._parser.feed_responses_event(event)
         self._sequence += len(events)
+
+    def _emit(self, events: list[_Event]) -> list[bytes]:
+        frames = self._encode(events)
+        self._observe(events)
         return frames
 
     def fail(self, failure: SourceTerminalFailure) -> list[bytes]:
@@ -291,8 +310,8 @@ class GeminiResponsesProjector:
             self._parts.append(part)
         return self._emit(events)
 
-    def finish(self) -> list[bytes]:
-        """Finalize after clean upstream EOF, including any late error or usage frame."""
+    def _prepare_final(self) -> _FinalBatch | list[bytes]:
+        """Validate and encode before settlement, without publishing any successful events."""
         if self._terminal is not None:
             return []
         if self._reason is None:
@@ -318,14 +337,41 @@ class GeminiResponsesProjector:
             for i, item in enumerate(output):
                 events.extend(_item_events(item, i, text_open=i == 0 and bool(self._text)))
             events.append({"type": f"response.{status}", "response": terminal})
-            frames = self._emit(events)
+            return _FinalBatch(terminal, step, events, self._encode(events))
         except (ValueError, TypeError, RecursionError):
             return self.fail(_INVALID)
-        self._terminal = terminal
-        self.tool_step = step
+
+    def _publish(self, batch: _FinalBatch) -> list[bytes]:
+        self._terminal = batch.terminal
+        self.tool_step = batch.step
         self._parts.clear()
         self._text.clear()
-        return frames
+        self._observe(batch.events)
+        return batch.frames
+
+    def finish(self) -> list[bytes]:
+        """Project a protocol-only exchange, leaving replay evidence uncommitted."""
+        batch = self._prepare_final()
+        return self._publish(batch) if isinstance(batch, _FinalBatch) else batch
+
+    async def finish_settled(
+        self,
+        settle: SettleGeminiUsage,
+        revalidate: Callable[[], Awaitable[SourceTerminalFailure | None]],
+    ) -> list[bytes]:
+        batch = self._prepare_final()
+        if not isinstance(batch, _FinalBatch):
+            return batch
+        self._holder.usage = _usage_from_responses_payload(batch.terminal)
+        failure = await settle(self._holder.usage) or await revalidate()
+        if failure is not None:
+            return self.fail(failure)
+        if batch.step is not None:
+            try:
+                self._history.commit(self._turn.scope, batch.step)
+            except ClientPayloadError:
+                return self.fail(_INVALID)
+        return self._publish(batch)
 
     def completion(self) -> SourceResponsesCompletion:
         failure = self._holder.terminal_failure

@@ -7,6 +7,7 @@ from datetime import datetime
 
 import pytest
 from aiohttp import web
+from fastapi import Request
 from sqlalchemy import delete, select, update
 
 from app.core.openai.exceptions import ClientPayloadError
@@ -78,11 +79,15 @@ def _request(stream: bool, v1: bool = False) -> ResponsesRequest:
     return ResponsesRequest.model_validate(payload)
 
 
-def _open(case, project, request):
+def _open(case, project, request, *, downstream=None):
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
     return open_gemini_source(
         project,
         case.history,
         request,
+        downstream=downstream or Request({"type": "http", "headers": []}, receive),
         api_key_id=_KEY,
         session_id="local-session",
         pool=case.pool,

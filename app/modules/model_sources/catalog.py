@@ -5,12 +5,14 @@ from typing import Final
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_API,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
     ReasoningLevel,
     UpstreamModel,
 )
 from app.core.types import JsonValue
+from app.core.usage.pricing import ModelPrice, UsageTokens, exact_cost_microdollars_from_usage
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
@@ -326,6 +328,12 @@ def source_model_cost_usd(
         or (output_tokens > 0 and output_rate is None)
     ):
         return None
+    if source.kind == MODEL_SOURCE_KIND_GEMINI_API:
+        amount = exact_cost_microdollars_from_usage(
+            UsageTokens(input_tokens, output_tokens, cached_input_tokens),
+            ModelPrice(input_rate or 0.0, output_rate or 0.0, cached_rate),
+        )
+        return float(amount / 1_000_000) if amount is not None else None
     return (
         (billable_input / 1_000_000) * (input_rate or 0.0)
         + (cached_input_tokens / 1_000_000) * (cached_rate or 0.0)

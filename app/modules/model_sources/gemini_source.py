@@ -198,7 +198,7 @@ class GeminiProjectSource:
             return ()
         return tuple(snapshot.eligible[name].public for name in sorted(snapshot.eligible))
 
-    async def select(self, key_id: str, model: str, session_id: str) -> tuple[GeminiToolScope, ModelSource]:
+    async def select(self, key_id: str, model: str, session_id: str) -> tuple[GeminiToolScope, GeminiApiAccess]:
         snapshot = await self._snapshot(key_id)
         if snapshot is None or model not in snapshot.eligible:
             raise gemini_error(_UNAVAILABLE)
@@ -211,7 +211,7 @@ class GeminiProjectSource:
             upstream_model=snapshot.eligible[model].upstream,
             session_id=session_id,
         )
-        return scope, access.source
+        return scope, access
 
     async def resolve(self, scope: GeminiToolScope) -> GeminiApiAccess | None:
         if self.owner != scope.owner:

@@ -622,16 +622,26 @@ def _cost_components_microdollars(
     return input_cost, cached_cost, output_cost
 
 
+def exact_cost_microdollars_from_usage(
+    usage: UsageTokens | ResponseUsage | None,
+    price: ModelPrice,
+    *,
+    service_tier: str | None = None,
+) -> Decimal | None:
+    normalized = _normalize_usage(usage)
+    if normalized is None:
+        return None
+    return sum(_cost_components_microdollars(normalized, price, service_tier=service_tier), Decimal(0))
+
+
 def calculate_cost_microdollars_from_usage(
     usage: UsageTokens | ResponseUsage | None,
     price: ModelPrice,
     *,
     service_tier: str | None = None,
 ) -> int | None:
-    normalized = _normalize_usage(usage)
-    if normalized is None:
-        return None
-    return int(sum(_cost_components_microdollars(normalized, price, service_tier=service_tier)))
+    amount = exact_cost_microdollars_from_usage(usage, price, service_tier=service_tier)
+    return int(amount) if amount is not None else None
 
 
 def calculate_cost_breakdown_from_usage(

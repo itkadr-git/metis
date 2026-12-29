@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import cast as typing_cast
 
 from app.core.openai.images import is_supported_image_model
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, SUBSCRIPTION_SOURCE_KINDS
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION, NULLABLE_LOG_COST_SOURCE_KINDS
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CONTROLLED_INTERRUPTION_ERROR_CODE,
@@ -56,7 +56,7 @@ def to_request_log_entry(
 ) -> RequestLogEntry:
     log_like = typing_cast(RequestLogLike, log)
     is_cursor = log.model_source_kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
-    if log.model_source_kind in SUBSCRIPTION_SOURCE_KINDS:
+    if log.model_source_kind in NULLABLE_LOG_COST_SOURCE_KINDS:
         # Older rows could store zero even when no price could be calculated.
         ambiguous_zero = log.usage_origin is None or (is_cursor and log.usage_origin != "provider")
         amount = None if log.cost_usd == 0 and ambiguous_zero else log.cost_usd
