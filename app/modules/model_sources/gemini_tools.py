@@ -20,10 +20,9 @@ from app.db.models import ModelSource
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.catalog import grok_mapping_id, source_model_supports_vision
+from app.modules.model_sources.gemini_mapping import matches_gemini_project, stored_gemini_mapping
 from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_parts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
-from app.modules.model_sources.selection import allowed_source_ids_for_api_key
 
 GEMINI_MAX_PARTS = 4096
 _MAX_OUTPUT_ITEMS = 128
@@ -58,6 +57,18 @@ class GeminiToolScope:
     upstream_model: str
     session_id: str
 
+    @staticmethod
+    def permits(key: ApiKeyData, owner: ServingOwner, source_id: str, public_model: str) -> bool:
+        return (
+            key.is_active
+            and (key.expires_at is None or to_utc_naive(key.expires_at) > utcnow())
+            and key.source_assignment_scope_enabled
+            and source_id in key.assigned_source_ids
+            and (not key.allowed_models or public_model in key.allowed_models)
+            and (not key.enforced_model or key.enforced_model == public_model)
+            and (not key.account_assignment_scope_enabled or owner.account_key in key.assigned_account_ids)
+        )
+
     @classmethod
     def for_key(
         cls,
@@ -69,19 +80,10 @@ class GeminiToolScope:
         upstream_model: str,
         session_id: str,
     ) -> GeminiToolScope:
-        sources = allowed_source_ids_for_api_key(key)
-        if (
-            not key.is_active
-            or (key.expires_at is not None and to_utc_naive(key.expires_at) <= utcnow())
-            or not sources
-            or source_id not in sources
-            or (key.allowed_models and public_model not in key.allowed_models)
-            or (key.enforced_model and key.enforced_model != public_model)
-            or (key.account_assignment_scope_enabled and owner.account_key not in key.assigned_account_ids)
-        ):
+        if not cls.permits(key, owner, source_id, public_model):
             raise _invalid("model")
         assignments = (
-            sorted(sources),
+            sorted(set(key.assigned_source_ids)),
             sorted(set(key.assigned_account_ids)) if key.account_assignment_scope_enabled else None,
             sorted(set(key.allowed_models or [])),
             key.enforced_model,
@@ -90,19 +92,19 @@ class GeminiToolScope:
         return cls(owner, key.id, sha256(access).digest(), source_id, public_model, upstream_model, session_id)
 
     def require_mapping(self, source: ModelSource, *, stream: bool, vision: bool, tools: bool) -> None:
-        row = next((entry for entry in source.models if entry.model == self.public_model and entry.is_enabled), None)
+        rows = [entry for entry in source.models if entry.model == self.public_model]
+        mapping = stored_gemini_mapping(rows[0]) if len(rows) == 1 and rows[0].is_enabled else None
         if (
             self.owner.provider_key != ProviderKey.GEMINI.value
             or not self.owner.provider_project_id
             or source.id != self.source_id
-            or source.kind != "gemini_subscription"
+            or not matches_gemini_project(source, self.owner.provider_project_id)
             or not source.is_enabled
-            or not source.supports_responses
-            or row is None
-            or (stream and not row.supports_streaming)
-            or (tools and not row.supports_tools)
-            or grok_mapping_id(row) != self.upstream_model
-            or (vision and not source_model_supports_vision(source, self.public_model))
+            or mapping is None
+            or mapping.upstream != self.upstream_model
+            or (stream and not mapping.public.streaming)
+            or (tools and not mapping.public.tools)
+            or (vision and not mapping.public.vision)
         ):
             raise ClientPayloadError(
                 "The selected Gemini model is unavailable for this input.",

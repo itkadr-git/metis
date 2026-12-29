@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import base64
 import struct
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
 
 from anyio import to_thread
 from PIL import Image
 
+from app.core.clock import REAL_CLOCK, Clock
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import ResponsesRequest
+from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.core.utils.json_guards import is_json_mapping
 from app.db.models import ModelSource
+from app.modules.account_providers.serving import ProviderServingPool
+from app.modules.model_sources.gemini_source import GeminiProjectSource
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
+from app.modules.model_sources.gemini_transport import GeminiExchange, open_gemini_exchange
 from app.modules.proxy.image_results import verified_raster
 from app.modules.proxy.inline_images import (
     INLINE_IMAGE_MAX_BYTES,
@@ -133,3 +139,31 @@ async def prepare_gemini_request(
     if urls != _image_urls(request):
         raise _invalid()
     return history.prepare(scope, request, verified_images=images)
+
+
+@asynccontextmanager
+async def open_gemini_source(
+    project: GeminiProjectSource,
+    history: GeminiToolHistory,
+    request: ResponsesRequest,
+    *,
+    api_key_id: str,
+    session_id: str,
+    pool: ProviderServingPool,
+    route: ResolvedUpstreamRoute | None,
+    allow_direct_egress: bool = False,
+    clock: Clock = REAL_CLOCK,
+) -> AsyncGenerator[GeminiExchange, None]:
+    scope, source = await project.select(api_key_id, request.model, session_id)
+    turn = await prepare_gemini_request(history, scope, request, source=source)
+    async with open_gemini_exchange(
+        history,
+        turn,
+        pool=pool,
+        resolve_access=lambda: project.resolve(scope),
+        route=route,
+        allow_direct_egress=allow_direct_egress,
+        scheduler=project.scheduler,
+        clock=clock,
+    ) as exchange:
+        yield exchange

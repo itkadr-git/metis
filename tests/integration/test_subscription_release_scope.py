@@ -7,7 +7,8 @@ import pytest
 from httpx import AsyncClient
 
 from app import __version__
-from app.db.models import ModelSource
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
+from app.db.models import ApiKeyModelSourceAssignment, ModelSource
 from app.db.session import SessionLocal
 from app.modules.model_sources.repository import ModelSourcesRepository
 from tests.integration.test_v1_models import _create_model_source
@@ -62,7 +63,7 @@ async def test_only_released_provider_specific_routes_are_exposed(async_client: 
 
 
 @pytest.mark.parametrize(
-    "kind", [*(f"{provider}_subscription" for provider in _FUTURE_PROVIDERS), "copilot_subscription"]
+    "kind", [*(f"{provider}_subscription" for provider in _FUTURE_PROVIDERS), "copilot_subscription", "gemini_api"]
 )
 async def test_source_creation_rejects_future_subscription_kinds(async_client: AsyncClient, kind: str) -> None:
     response = await async_client.post(
@@ -77,6 +78,45 @@ async def test_source_creation_rejects_future_subscription_kinds(async_client: A
     listed = await async_client.get(_SOURCES)
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
+
+
+async def test_internal_gemini_source_is_hidden_from_management(async_client: AsyncClient) -> None:
+    model = "gemini/synthetic"
+    hidden = await _create_model_source(async_client, name="internal", model=model, supports_responses=True)
+    async with SessionLocal() as session:
+        source = await session.get(ModelSource, hidden)
+        assert source is not None
+        source.kind = MODEL_SOURCE_KIND_GEMINI_API
+        await session.commit()
+
+    listed = await async_client.get(_SOURCES)
+    assert listed.status_code == 200
+    assert listed.json()["sources"] == []
+    path = f"{_SOURCES}{hidden}"
+    assert (await async_client.patch(path, json={"name": "renamed"})).status_code == 404
+    assert (await async_client.delete(path)).status_code == 404
+    keys = "/api/api-keys/"
+    key = await async_client.post(keys, json={"name": "existing"})
+    assert key.status_code == 200
+    payload = {"assignedSourceIds": [hidden]}
+    for response in (
+        await async_client.post(keys, json={"name": "new", **payload}),
+        await async_client.patch(f"{keys}{key.json()['id']}", json=payload),
+    ):
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_api_key_payload"
+        assert hidden in response.json()["error"]["message"]
+
+    async with SessionLocal() as session:
+        repository = ModelSourcesRepository(session)
+        assert not await repository.list_sources()
+        assert not await repository.list_enabled_sources()
+        assert await repository.get_by_id(hidden) is None
+        assert not await repository.delete(hidden)
+        assert await repository.find_responses_source_for_model(model) is None
+        assert await repository.find_chat_source_for_model(model) is None
+        source = await session.get(ModelSource, hidden)
+        assert source is not None and source.name == "internal"
 
 
 async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_client: AsyncClient) -> None:
@@ -102,6 +142,13 @@ async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_
         for model in archived.values():
             assert await repository.find_responses_source_for_model(model) is None
             assert await repository.find_chat_source_for_model(model) is None
+    gemini = "gemini/internal"
+    hidden = await _create_model_source(async_client, name="gemini-internal", model=gemini, supports_responses=True)
+    async with SessionLocal() as session:
+        source = await session.get(ModelSource, hidden)
+        assert source is not None
+        source.kind = MODEL_SOURCE_KIND_GEMINI_API
+        await session.commit()
     settings = await async_client.put(
         "/api/settings",
         json={
@@ -115,6 +162,9 @@ async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_
     assigned = [compatible, *archived]
     key = await async_client.post("/api/api-keys/", json={"name": "mixed", "assignedSourceIds": assigned})
     assert key.status_code == 200
+    async with SessionLocal() as session:
+        session.add(ApiKeyModelSourceAssignment(api_key_id=key.json()["id"], source_id=hidden))
+        await session.commit()
     headers = {"Authorization": f"Bearer {key.json()['key']}"}
     paths = ("/api/models", "/v1/models", "/v1/models/", "/v1/models?client_version=1", "/backend-api/codex/models")
     for path in paths:
@@ -125,13 +175,14 @@ async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_
         ids = {row.get("id") or row.get("slug") for row in rows}
         assert visible in ids, path
         assert ids.isdisjoint(archived.values()), path
+        assert gemini not in ids, path
     for model in archived.values():
         detail = await async_client.get(f"/v1/models/{model}", headers=headers)
         assert detail.status_code == 404
         assert detail.json()["error"]["code"] == "model_not_found"
     listed = await async_client.get("/api/api-keys/")
     assert listed.status_code == 200
-    assert set(listed.json()[0]["assignedSourceIds"]) == set(assigned)
+    assert set(listed.json()[0]["assignedSourceIds"]) == {*assigned, hidden}
 
 
 @pytest.mark.parametrize("provider", _FUTURE_PROVIDERS)

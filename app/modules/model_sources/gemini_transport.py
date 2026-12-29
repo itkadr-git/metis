@@ -38,13 +38,17 @@ from app.modules.model_sources.forwarding import (
     SourceUsageHolder,
     source_stream_idle_seconds,
 )
+from app.modules.model_sources.gemini_mapping import (
+    GEMINI_API_BASE,
+    valid_gemini_name,
+    valid_gemini_project,
+    valid_gemini_slug,
+)
 from app.modules.model_sources.gemini_projection import GeminiResponsesProjector, gemini_rejection
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.model_sources.gemini_wire import GeminiWireError, iter_gemini_sse, read_gemini_json
 
-_MODELS = "https://generativelanguage.googleapis.com/v1beta/models"
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}[A-Za-z0-9]|[A-Za-z0-9]")
-_PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+_MODELS = f"{GEMINI_API_BASE}/models"
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]{1,8192}={0,2}")
 _TOTAL_SECONDS = 600.0
 _METADATA_BYTES = 256 * 1024
@@ -95,22 +99,16 @@ def gemini_error(failure: SourceTerminalFailure, status: int | None = None) -> M
 
 def gemini_project(owner: ServingOwner) -> str:
     project = owner.provider_project_id
-    if not project or not _PROJECT.fullmatch(project):
+    if not project or not valid_gemini_project(project):
         raise gemini_error(_PROJECT_REQUIRED)
     if owner.provider_key != ProviderKey.GEMINI.value or not owner.account_key or not owner.generation:
         raise gemini_error(GEMINI_ACCESS_CHANGED)
     return project
 
 
-def _valid_slug(slug: str) -> bool:
-    return _MODEL.fullmatch(slug) is not None and ".." not in slug
-
-
 def _target(scope: GeminiToolScope) -> tuple[str, str]:
     project = gemini_project(scope.owner)
-    if not scope.public_model.startswith("gemini/") or not _valid_slug(scope.public_model.removeprefix("gemini/")):
-        raise gemini_error(GEMINI_ACCESS_CHANGED)
-    if not _valid_slug(scope.upstream_model):
+    if not valid_gemini_name(scope.public_model) or not valid_gemini_slug(scope.upstream_model):
         raise gemini_error(GEMINI_ACCESS_CHANGED)
     return project, f"{_MODELS}/{scope.upstream_model}"
 
@@ -152,6 +150,11 @@ class _Guard:
                 self.history.require_current(self.turn)
         except ClientPayloadError:
             return GEMINI_ACCESS_CHANGED
+        except ModelSourceForwardingError as exc:
+            detail = exc.payload.get("error")
+            if isinstance(detail, dict) and detail.get("code") == GEMINI_API_NOT_APPROVED.code:
+                return GEMINI_API_NOT_APPROVED
+            return GEMINI_LOOKUP_UNAVAILABLE
         except Exception:
             return GEMINI_LOOKUP_UNAVAILABLE
         return None
@@ -227,7 +230,7 @@ def _add_models(page: dict[str, JsonValue], inventory: dict[str, bool], token: s
         if not isinstance(name, str) or not name.startswith("models/"):
             raise gemini_error(_INVALID, 200)
         slug = name.removeprefix("models/")
-        if not _valid_slug(slug) or token in slug or project == slug:
+        if not valid_gemini_slug(slug) or token in slug or project == slug:
             raise gemini_error(_INVALID, 200)
         supported = _supports_generation(item)
         if inventory.setdefault(slug, supported) != supported:

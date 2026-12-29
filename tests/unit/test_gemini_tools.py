@@ -11,13 +11,14 @@ from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import ResponsesRequest
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.model_sources.gemini_mapping import gemini_source_id
 from app.modules.model_sources.gemini_tools import GeminiProjectionError, GeminiToolHistory, GeminiToolScope
 from tests.simulation.virtual_time import VirtualClock
 
 pytestmark = pytest.mark.unit
 
 _OWNER = ServingOwner.from_grant("gemini", "alpha", datetime(2026, 1, 1), b"generation-1", "project")
-_SCOPE = GeminiToolScope(_OWNER, "key", b"access", "src", "gemini/test", "upstream", "thread")
+_SCOPE = GeminiToolScope(_OWNER, "key", b"access", gemini_source_id("project"), "gemini/test", "upstream", "thread")
 _USER = {"role": "user", "content": "weather"}
 _SIGNATURE = "opaque-fixture-A=="
 

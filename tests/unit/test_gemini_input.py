@@ -15,6 +15,7 @@ from app.core.utils.image_privacy import image_safe_error, image_safe_error_even
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
 from app.db.models import ModelSource, ModelSourceModel
 from app.modules.model_sources import gemini_tools
+from app.modules.model_sources.gemini_mapping import GEMINI_API_BASE, gemini_source_id
 from app.modules.model_sources.gemini_tools import GeminiToolHistory
 from app.modules.proxy import gemini_input
 from tests.fixtures.image_frames import raster_frame
@@ -26,7 +27,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 def _source() -> ModelSource:
     return ModelSource(
         id=_SCOPE.source_id,
-        kind="gemini_subscription",
+        kind="gemini_api",
+        base_url=GEMINI_API_BASE,
+        supports_chat_completions=False,
         is_enabled=True,
         supports_responses=True,
         models=[
@@ -145,6 +148,17 @@ async def test_signed_step_binds_exact_media_and_allows_later_images() -> None:
     assert replay.contents[0] == turn.contents[0]
     assert replay.contents[-1] == (await _prepare(changed)).contents[0]
     assert raster_frame(1) not in repr(history) and raster_frame(1) not in repr(stage)
+
+
+async def test_same_mapping_cannot_serve_a_second_project() -> None:
+    from dataclasses import replace
+
+    source = _source()
+    second = replace(_SCOPE.owner, provider_project_id="second-project")
+    assert source.id != gemini_source_id("second-project")
+    _SCOPE.require_mapping(source, stream=True, vision=True, tools=False)
+    with pytest.raises(ClientPayloadError):
+        replace(_SCOPE, owner=second).require_mapping(source, stream=True, vision=True, tools=False)
 
 
 @pytest.mark.parametrize(

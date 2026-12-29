@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
 from app.core.usage.credit_pricing import MAX_CREDIT_UNITS, credit_units_for_usage
 from app.core.utils.time import utcnow
 from app.db.models import (
@@ -257,7 +258,9 @@ class ApiKeysRepository:
     async def list_model_sources_by_ids(self, source_ids: list[str]) -> list[ModelSource]:
         if not source_ids:
             return []
-        result = await self._session.execute(select(ModelSource).where(ModelSource.id.in_(source_ids)))
+        result = await self._session.execute(
+            select(ModelSource).where(ModelSource.id.in_(source_ids), ModelSource.kind != MODEL_SOURCE_KIND_GEMINI_API)
+        )
         return list(result.scalars().all())
 
     async def list_all_accounts(self) -> list[Account]:

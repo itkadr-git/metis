@@ -56,7 +56,7 @@ def _validate_strings(value: JsonValue) -> None:
             _validate_strings(item)
 
 
-def _json_object(text: str) -> dict[str, JsonValue]:
+def parse_gemini_object(text: str) -> dict[str, JsonValue]:
     try:
         obj: object = json.loads(
             text, object_pairs_hook=_unique_object, parse_constant=_reject_constant, parse_float=_finite_float
@@ -85,7 +85,7 @@ async def read_gemini_json(content: aiohttp.StreamReader, *, max_bytes: int = 16
         if len(body) + len(chunk) > max_bytes:
             raise GeminiWireError()
         body.extend(chunk)
-    return _json_object(_utf8(body))
+    return parse_gemini_object(_utf8(body))
 
 
 def _frame_payload(raw: bytearray) -> dict[str, JsonValue] | None:
@@ -111,7 +111,7 @@ def _frame_payload(raw: bytearray) -> dict[str, JsonValue] | None:
         if event is None or event in _KEEPALIVES:
             return None
         raise GeminiWireError()
-    payload = _json_object("\n".join(data))
+    payload = parse_gemini_object("\n".join(data))
     if event == "error":
         error = payload.get("error")
         if not is_json_dict(error) or type(error.get("code")) is not int:

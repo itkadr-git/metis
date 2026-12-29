@@ -22,6 +22,7 @@ from app.modules.account_providers.serving import ProviderServingPool, ServingOw
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.model_sources import gemini_transport as transport
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
+from app.modules.model_sources.gemini_mapping import GEMINI_API_BASE, gemini_source_id
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.model_sources.gemini_transport import GeminiApiAccess, open_gemini_exchange
 from app.modules.proxy.gemini_input import prepare_gemini_request
@@ -102,12 +103,17 @@ async def case(session_factory, encryptor, request: pytest.FixtureRequest) -> As
         created_at=datetime(2026, 1, 1),
         last_used_at=None,
         source_assignment_scope_enabled=True,
-        assigned_source_ids=["src"],
+        assigned_source_ids=[gemini_source_id(_PROJECT)],
         account_assignment_scope_enabled=True,
         assigned_account_ids=[_ACCOUNT],
     )
     scope = GeminiToolScope.for_key(
-        key, owner=owner, source_id="src", public_model=_NAME, upstream_model=_NATIVE, session_id="local-session"
+        key,
+        owner=owner,
+        source_id=gemini_source_id(_PROJECT),
+        public_model=_NAME,
+        upstream_model=_NATIVE,
+        session_id="local-session",
     )
     row = ModelSourceModel(
         model=_NAME,
@@ -117,11 +123,12 @@ async def case(session_factory, encryptor, request: pytest.FixtureRequest) -> As
         raw_metadata_json=json.dumps({"upstream_model": _NATIVE}),
     )
     source = ModelSource(
-        id="src",
-        kind="gemini_subscription",
+        id=scope.source_id,
+        kind="gemini_api",
         is_enabled=True,
         supports_responses=True,
-        base_url="https://example.invalid",
+        supports_chat_completions=False,
+        base_url=GEMINI_API_BASE,
         models=[row],
     )
     result = _Case(

@@ -8,6 +8,7 @@ from sqlalchemy.orm import InstrumentedAttribute, selectinload, with_expression
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_API,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
 )
@@ -64,7 +65,10 @@ class ModelSourcesRepository:
 
     async def list_sources(self) -> list[ModelSource]:
         result = await self._session.execute(
-            select(ModelSource).options(selectinload(ModelSource.models)).order_by(ModelSource.name)
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .where(ModelSource.kind != MODEL_SOURCE_KIND_GEMINI_API)
+            .order_by(ModelSource.name)
         )
         return list(result.scalars().unique().all())
 
@@ -72,7 +76,7 @@ class ModelSourcesRepository:
         result = await self._session.execute(
             select(ModelSource)
             .options(selectinload(ModelSource.models))
-            .where(ModelSource.is_enabled.is_(True))
+            .where(ModelSource.is_enabled.is_(True), ModelSource.kind != MODEL_SOURCE_KIND_GEMINI_API)
             .order_by(ModelSource.name, ModelSource.id)
         )
         return list(result.scalars().unique().all())
@@ -104,7 +108,9 @@ class ModelSourcesRepository:
 
     async def get_by_id(self, source_id: str) -> ModelSource | None:
         result = await self._session.execute(
-            select(ModelSource).options(selectinload(ModelSource.models)).where(ModelSource.id == source_id)
+            select(ModelSource)
+            .options(selectinload(ModelSource.models))
+            .where(ModelSource.id == source_id, ModelSource.kind != MODEL_SOURCE_KIND_GEMINI_API)
         )
         return result.scalar_one_or_none()
 
@@ -279,7 +285,7 @@ class ModelSourcesRepository:
                 selectinload(ModelSource.models),
                 selectinload(ModelSource.api_key_assignments),
             )
-            .where(ModelSource.id == source_id)
+            .where(ModelSource.id == source_id, ModelSource.kind != MODEL_SOURCE_KIND_GEMINI_API)
         )
         row = result.scalar_one_or_none()
         if row is None:

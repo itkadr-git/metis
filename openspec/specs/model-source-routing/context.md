@@ -161,6 +161,12 @@ For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cac
 
 The Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
 
+## Gemini project sources
+
+Each [internal Gemini API source](spec.md#requirement-gemini-api-sources-are-scoped-to-a-single-project) has a project-specific lookup ID and uses the fixed API service. A trusted caller supplies the chosen account grant and obtains separate project approval. Explicit setup uses the account's [observed inventory](../account-providers/spec.md#requirement-gemini-model-observations-belong-to-one-authorized-project-grant) to add missing names or reviewed aliases. An existing alias reserves its native model even when disabled. Stored prices and capability choices survive subsequent setup. New mappings default to streaming text, with tools and vision requiring explicit selection.
+
+The resolver receives an authenticated key ID. It reloads the assignment and model policy together with the selected project's source and account evidence. Discovery returns only eligible public names and capabilities. The internal path leaves client registration subject to the [release gate](../subscription-release-scope/spec.md).
+
 ## Gemini API transport
 
 The internal [project exchange](spec.md#requirement-gemini-api-calls-require-explicit-project-authority) targets the [Gemini API v1beta methods](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta). A trusted access resolver supplies the current key, source and separately approved API project. The account grant must already have a current model observation. The adapter verifies the same owner and model on the serving pool, sends OAuth authorization and `x-goog-user-project` on both calls and checks `models.get` for the expected name and `generateContent` method. Only the generation call confirms actual permission to run that model. A subscription, successful login or catalog response never authorizes project spending.

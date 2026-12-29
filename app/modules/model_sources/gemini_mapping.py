@@ -1,0 +1,80 @@
+"""Identity and exact mapping checks shared by Gemini setup and dispatch."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from hashlib import sha256
+
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
+from app.db.models import ModelSource, ModelSourceModel
+from app.modules.model_sources.gemini_wire import GeminiWireError, parse_gemini_object
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_PREFIX = "gemini/"
+_MODEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?")
+_PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+
+
+def valid_gemini_slug(slug: str) -> bool:
+    return _MODEL.fullmatch(slug) is not None and ".." not in slug
+
+
+def valid_gemini_name(name: str) -> bool:
+    return name.startswith(GEMINI_PREFIX) and valid_gemini_slug(name.removeprefix(GEMINI_PREFIX))
+
+
+def valid_gemini_project(project: str) -> bool:
+    return _PROJECT.fullmatch(project) is not None
+
+
+def gemini_source_id(project: str) -> str:
+    if not valid_gemini_project(project):
+        raise ValueError("Invalid Gemini project.")
+    return "src_gemini_api_" + sha256(project.encode("ascii")).hexdigest()
+
+
+def matches_gemini_project(source: ModelSource, project: str) -> bool:
+    return bool(
+        valid_gemini_project(project)
+        and source.id == gemini_source_id(project)
+        and source.kind == MODEL_SOURCE_KIND_GEMINI_API
+        and source.base_url == GEMINI_API_BASE
+        and source.api_key_encrypted is None
+        and source.supports_responses
+        and not source.supports_chat_completions
+        and not source.supports_audio_transcriptions
+        and not source.supports_embeddings
+        and not source.supports_decisions
+        and not source.supports_systemone
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiModel:
+    name: str
+    streaming: bool = True
+    tools: bool = False
+    vision: bool = False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class GeminiMapping:
+    public: GeminiModel
+    upstream: str
+
+
+def stored_gemini_mapping(row: ModelSourceModel) -> GeminiMapping | None:
+    raw = row.raw_metadata_json
+    if not valid_gemini_name(row.model) or not raw or len(raw) > 1024:
+        return None
+    try:
+        data = parse_gemini_object(raw)
+    except GeminiWireError:
+        return None
+    upstream = data.get("upstream_model")
+    if data.keys() != {"upstream_model"} or not isinstance(upstream, str) or not valid_gemini_slug(upstream):
+        return None
+    return GeminiMapping(
+        GeminiModel(row.model, row.supports_streaming, row.supports_tools, row.supports_vision), upstream
+    )

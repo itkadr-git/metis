@@ -39,6 +39,20 @@ def _failure_status(error: ModelSourceForwardingError) -> str:
     return "catalog_unavailable"
 
 
+async def approved_gemini_project(
+    owner: ServingOwner, resolve_approved_project: ProjectApproval, scheduler: Scheduler
+) -> str:
+    project = gemini_project(owner)
+    try:
+        async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
+            approved = await resolve_approved_project(owner)
+    except Exception:
+        raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE) from None
+    if approved != project:
+        raise gemini_error(GEMINI_API_NOT_APPROVED)
+    return project
+
+
 async def sync_gemini_catalog(
     owner: ServingOwner,
     *,
@@ -49,18 +63,7 @@ async def sync_gemini_catalog(
     allow_direct_egress: bool = False,
     scheduler: Scheduler = REAL_SCHEDULER,
 ) -> tuple[str, ...]:
-    project = gemini_project(owner)
-
-    async def authorize() -> None:
-        try:
-            async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
-                approved = await resolve_approved_project(owner)
-        except Exception:
-            raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE) from None
-        if approved != project:
-            raise gemini_error(GEMINI_API_NOT_APPROVED)
-
-    await authorize()
+    project = await approved_gemini_project(owner, resolve_approved_project, scheduler)
     lease = await acquire_gemini_lease(pool, owner, model=None, scheduler=scheduler)
     attempt = CatalogAttempt(
         lease.account_key,
@@ -70,7 +73,7 @@ async def sync_gemini_catalog(
     )
 
     async def verify() -> None:
-        await authorize()
+        await approved_gemini_project(owner, resolve_approved_project, scheduler)
         try:
             async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
                 current = await pool.lease_is_current(lease)
