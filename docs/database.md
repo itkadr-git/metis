@@ -15,6 +15,8 @@ Backup this directory to preserve your data (database, encryption key, archives)
 
 If an import changes or clears an account's project, refresh its model inventory before using the new project. A legacy backup without a project clears a previously stored project. The [restore contract](../openspec/specs/account-backup-restore/spec.md#requirement-restored-projects-require-their-own-local-model-confirmation) explains when local model confirmations expire.
 
+A version-1 backup that omits the [access expiry](../openspec/specs/account-backup-restore/spec.md#requirement-restored-provider-access-expiry-belongs-to-the-imported-record) clears the previous expiry for that identity. Treat the expiry as unknown. For a Gemini account transferred to a new instance, confirm project access and refresh the model catalog on the destination.
+
 ## Restore failures
 
 When `POST /api/backup/restore` returns HTTP 409, check the error code:

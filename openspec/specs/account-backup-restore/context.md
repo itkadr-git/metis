@@ -2,6 +2,8 @@
 
 A version-1 provider record with an omitted project restores an unassigned project. A project change retires the account's [local model confirmation](../account-providers/spec.md#requirement-provider-model-access-is-scoped-to-the-current-project). Replacing the [Gemini access grant](spec.md#requirement-restored-gemini-grants-require-matching-catalog-evidence) also retires confirmation when the project stays the same. The rollback snapshot keeps the synchronization markers in memory so verification failure can restore them together with the original grant and project when the attempt still matches.
 
+A historical export may also lack an [access expiry](spec.md#requirement-restored-provider-access-expiry-belongs-to-the-imported-record). For example, an expired local credential can be replaced by an older document that records no expiry. The resulting expiry is unknown, just as on insertion into an empty store. An explicit expiry in the document continues to apply. Model observations stay local to the target store; Gemini project approval and discovery are separate from the transfer.
+
 ## Interpreting a failed import
 
 The [rollback outcome contract](spec.md#requirement-dashboard-distinguishes-rollback-failure-from-completed-rollback) separates two conflicts. A restore writes account and configuration changes before verifying them. If verification fails, the service uses local pre-restore values to undo those writes. A second failure during that step can leave some of the imported values in the database.

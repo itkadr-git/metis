@@ -535,6 +535,8 @@ def _provider_inventory_changed(row: ProviderAccount, values: dict[str, Any]) ->
 
 
 def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -> None:
+    if "access_expires_at" not in item:
+        row.access_expires_at = None
     if "provider_project_id" not in item:
         row.provider_project_id = None
     for key, value in item.items():
