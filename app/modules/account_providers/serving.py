@@ -113,6 +113,7 @@ class ServingOwner:
     last_refresh: datetime
     generation: bytes
     provider_project_id: str | None = field(default=None, repr=False)
+    identity_subject: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_grant(
@@ -122,8 +123,11 @@ class ServingOwner:
         refreshed: datetime,
         encrypted_access: bytes,
         provider_project_id: str | None = None,
+        *,
+        identity_subject: str | None = None,
     ) -> ServingOwner:
-        return cls(provider, account, refreshed, sha256(encrypted_access).digest(), provider_project_id)
+        subject = identity_subject if provider == ProviderKey.GEMINI.value else None
+        return cls(provider, account, refreshed, sha256(encrypted_access).digest(), provider_project_id, subject)
 
     @classmethod
     def from_lease(cls, lease: ServingLease) -> ServingOwner:
@@ -133,6 +137,7 @@ class ServingOwner:
             lease.expected_last_refresh,
             lease.expected_access_token_encrypted,
             lease.provider_project_id,
+            identity_subject=lease.expected_identity_subject,
         )
 
     def matches(
@@ -142,12 +147,15 @@ class ServingOwner:
         refreshed: datetime,
         encrypted_access: bytes,
         provider_project_id: str | None = None,
+        *,
+        identity_subject: str | None = None,
     ) -> bool:
         return (
             self.provider_key == provider
             and self.account_key == account
             and self.last_refresh == refreshed
             and self.provider_project_id == provider_project_id
+            and (provider != ProviderKey.GEMINI.value or self.identity_subject == identity_subject)
             and self.generation == sha256(encrypted_access).digest()
         )
 
@@ -175,8 +183,8 @@ class ServingLease:
     The credential and compare-and-set guard fields are excluded from the
     dataclass repr on purpose: `str(lease)` and `repr(lease)` -- and therefore
     any log line or f-string -- render identity only. The guard fields carry
-    the credential generation and project this lease was acquired against.
-    A stale lease cannot overwrite a reimport, project change or operator pause.
+    the original credential generation, project and, for Gemini, Google subject.
+    A stale lease cannot overwrite a reimport, owner change or operator pause.
     """
 
     provider_key: str
@@ -186,6 +194,7 @@ class ServingLease:
     expected_last_refresh: datetime = field(repr=False)
     access_expires_at: datetime | None = field(default=None, repr=False)
     provider_project_id: str | None = field(default=None, repr=False)
+    expected_identity_subject: str | None = field(default=None, repr=False, kw_only=True)
     _claim: object | None = field(default=None, repr=False, compare=False)
     _confirmed_model: str | None = field(default=None, repr=False, compare=False)
     _preference_update: _PreferenceUpdate | None = field(default=None, repr=False, compare=False)
@@ -317,6 +326,7 @@ class ProviderServingPool:
                     row.last_refresh,
                     row.access_token_encrypted,
                     row.provider_project_id,
+                    identity_subject=row.identity_subject,
                 )
             )
             and (selection.provider_project_id is None or selection.provider_project_id == row.provider_project_id)
@@ -380,6 +390,7 @@ class ProviderServingPool:
             expected_last_refresh=row.last_refresh,
             access_expires_at=row.access_expires_at,
             provider_project_id=row.provider_project_id,
+            expected_identity_subject=row.identity_subject if provider_value == ProviderKey.GEMINI.value else None,
             _claim=object() if selection.exclusive else None,
             _confirmed_model=selection.upstream_model,
             _preference_update=update,
@@ -400,6 +411,7 @@ class ProviderServingPool:
                 expected_access_token_encrypted=lease.expected_access_token_encrypted,
                 expected_last_refresh=lease.expected_last_refresh,
                 expected_provider_project_id=lease.provider_project_id,
+                expected_identity_subject=lease.expected_identity_subject,
                 upstream_model=lease._confirmed_model,
                 now=to_utc_naive(self._clock.now()),
             )
@@ -438,6 +450,7 @@ class ProviderServingPool:
                 expected_access_token_encrypted=lease.expected_access_token_encrypted,
                 expected_last_refresh=lease.expected_last_refresh,
                 expected_provider_project_id=lease.provider_project_id,
+                expected_identity_subject=lease.expected_identity_subject,
                 access_token=access_token,
                 refresh_token=refresh_token,
                 access_expires_at=expires_at,
@@ -458,6 +471,7 @@ class ProviderServingPool:
             expected_last_refresh=refreshed_at,
             access_expires_at=expires_at,
             provider_project_id=lease.provider_project_id,
+            expected_identity_subject=lease.expected_identity_subject,
             _claim=object() if lease._claim is not None else None,
             _confirmed_model=lease._confirmed_model,
             _preference_update=lease._preference_update,
@@ -552,8 +566,8 @@ class ProviderServingPool:
 
         The write is the repository's conditional transition: it applies only
         when the stored row is still ACTIVE and still carries the credential
-        ciphertext, project and last-refresh captured at acquire time, so a fresher
-        reimport or an operator pause wins and the stale report is dropped.
+        ciphertext, project, Gemini subject and last-refresh captured at acquire
+        time, so a fresher reimport or an operator pause wins and the stale report is dropped.
         Returns whether the transition applied; `False` is not an error and
         never penalizes the account on this replica.
         """
@@ -569,6 +583,7 @@ class ProviderServingPool:
                     expected_access_token_encrypted=lease.expected_access_token_encrypted,
                     expected_last_refresh=lease.expected_last_refresh,
                     expected_provider_project_id=lease.provider_project_id,
+                    expected_identity_subject=lease.expected_identity_subject,
                 )
             if applied:
                 self._cooldown_until.pop(lease.identity, None)

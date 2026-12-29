@@ -25,7 +25,7 @@ from app.core.crypto import TokenEncryptor
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import ProviderAccount, ProviderAccountModelCapability, ProviderAccountModelSync
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
-from app.modules.account_providers.catalog_repository import invalidate_project_inventory
+from app.modules.account_providers.catalog_repository import grant_subject_matches, invalidate_project_inventory
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
@@ -274,6 +274,7 @@ class ProviderAccountRepository:
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime,
         expected_provider_project_id: str | None,
+        expected_identity_subject: str | None = None,
         upstream_model: str | None,
         now: datetime,
     ) -> bool:
@@ -290,6 +291,7 @@ class ProviderAccountRepository:
             ProviderAccount.last_refresh == expected_last_refresh,
             ProviderAccount.access_token_encrypted == expected_access_token_encrypted,
             ProviderAccount.provider_project_id == expected_provider_project_id,
+            grant_subject_matches(provider, expected_identity_subject),
         )
         lookup = stmt.with_only_columns(ProviderAccount.account_key, maintain_column_froms=True)
         return await self._session.scalar(lookup) is not None
@@ -319,8 +321,9 @@ class ProviderAccountRepository:
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime | None = None,
         expected_provider_project_id: str | None = None,
+        expected_identity_subject: str | None = None,
     ) -> bool:
-        """Mark an active account for sign-in only on its original grant and project."""
+        """Require sign-in only on the original active grant, project and Gemini subject."""
 
         provider_value = self._resolve_provider_key(provider_key)
         stmt = (
@@ -329,6 +332,7 @@ class ProviderAccountRepository:
             .where(ProviderAccount.account_key == account_key)
             .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
             .where(ProviderAccount.provider_project_id == expected_provider_project_id)
+            .where(grant_subject_matches(provider_value, expected_identity_subject))
             .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
         )
         if expected_last_refresh is not None:
@@ -355,6 +359,7 @@ class ProviderAccountRepository:
         expected_access_token_encrypted: bytes,
         expected_last_refresh: datetime,
         expected_provider_project_id: str | None,
+        expected_identity_subject: str | None = None,
         access_token: str,
         refresh_token: str | None,
         access_expires_at: datetime,
@@ -372,6 +377,7 @@ class ProviderAccountRepository:
             .where(ProviderAccount.account_key == account_key)
             .where(ProviderAccount.state == ProviderAccountState.ACTIVE.value)
             .where(ProviderAccount.provider_project_id == expected_provider_project_id)
+            .where(grant_subject_matches(provider_value, expected_identity_subject))
             .where(ProviderAccount.access_token_encrypted == expected_access_token_encrypted)
             .where(ProviderAccount.last_refresh == expected_last_refresh)
             .values(
@@ -401,6 +407,7 @@ class ProviderAccountRepository:
         expected_access_token_encrypted: bytes,
         provider_project_id: str,
         expected_provider_project_id: str | None = None,
+        expected_identity_subject: str | None = None,
     ) -> bool:
         """Change the observed project once, preserving proof on an idempotent retry."""
         provider_value = self._resolve_provider_key(provider_key)
@@ -410,6 +417,7 @@ class ProviderAccountRepository:
             ProviderAccount.provider_key == provider_value,
             ProviderAccount.account_key == account_key,
             ProviderAccount.access_token_encrypted == expected_access_token_encrypted,
+            grant_subject_matches(provider_value, expected_identity_subject),
         )
         if expected_provider_project_id != provider_project_id:
             changed = await self._session.scalar(

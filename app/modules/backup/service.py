@@ -529,7 +529,9 @@ def _provider_inventory_changed(row: ProviderAccount, values: dict[str, Any]) ->
     return row.provider_project_id != values.get("provider_project_id") or (
         row.provider_key == ProviderKey.GEMINI.value
         and (
-            row.access_token_encrypted != values["access_token_encrypted"] or row.last_refresh != values["last_refresh"]
+            row.identity_subject != values.get("identity_subject")
+            or row.access_token_encrypted != values["access_token_encrypted"]
+            or row.last_refresh != values["last_refresh"]
         )
     )
 
@@ -539,6 +541,8 @@ def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -
         row.access_expires_at = None
     if "provider_project_id" not in item:
         row.provider_project_id = None
+    if row.provider_key == ProviderKey.GEMINI.value and "identity_subject" not in item:
+        row.identity_subject = None
     for key, value in item.items():
         if key not in _PROVIDER_ACCOUNT_IDENTITY_COLUMNS:
             setattr(row, key, value)

@@ -1029,6 +1029,22 @@ Gemini enrollment SHALL create a server-generated account key or explicitly reco
 - **WHEN** the owner renews the selected paused grant with a different email
 - **THEN** the same account receives fresh credentials and inventory while it stays paused and ineligible for serving
 
+### Requirement: Gemini grants are bound to the exact stored Google subject
+
+Gemini owner selection, source resolution, lease revalidation, conditional grant writes and catalog publication SHALL compare the stored Google subject captured for the grant, including a null subject. A stale operation MUST NOT acquire the changed record, publish a catalog, change its project or credentials or require a new sign-in. The comparison MUST NOT confer ownership or expose the subject in rendered leases or errors.
+
+#### Scenario: An operation crosses a subject change
+
+- **WHEN** only the stored subject changes after a Gemini lease or catalog attempt was prepared
+- **THEN** the old selection, validation, synchronization and conditional writes fail even without a model filter
+- **AND** a later valid observation for the new subject does not make the old grant usable again
+
+#### Scenario: The subject stays the same
+
+- **WHEN** the current Gemini owner renews credentials or updates a descriptive label
+- **THEN** owner comparisons still match the exact subject and enforce the existing grant and project checks
+- **AND** other providers keep their existing identity rules
+
 ### Requirement: Gemini model observations belong to one authorized project grant
 
 An internal Gemini catalog refresh SHALL require explicit API approval for the selected project and its active, unexpired account grant. It MUST retrieve only bounded model metadata, verify authorization throughout pagination and publish only a complete list of canonical generation model IDs. It MUST NOT expose provider diagnostics, pagination tokens or credentials, enable a public source, or infer permission to generate from discovery.

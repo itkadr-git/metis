@@ -158,6 +158,7 @@ class GeminiProjectSource:
             account.last_refresh,
             account.access_token_encrypted,
             account.provider_project_id,
+            identity_subject=account.identity_subject,
         ):
             return set()
         return await confirmed_provider_models(

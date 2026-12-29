@@ -70,6 +70,7 @@ async def sync_gemini_catalog(
         lease.expected_last_refresh,
         lease.expected_access_token_encrypted,
         provider_project_id=project,
+        identity_subject=lease.expected_identity_subject,
     )
 
     async def verify() -> None:

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils.time import utcnow
 from app.db.models import ProviderAccountModelSync
-from app.modules.account_providers.catalog_repository import replace_capabilities
+from app.modules.account_providers.catalog_repository import ProviderCatalogRepository, replace_capabilities
 from app.modules.account_providers.descriptors import ANTIGRAVITY_PROVIDER, GEMINI_PROVIDER, GROK_PROVIDER, ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.repository import ProviderAccountRepository, confirmed_provider_models
@@ -79,8 +79,9 @@ async def test_first_project_revokes_unscoped_model_until_reconfirmed(session_fa
         pool.release(fresh)
 
 
+@pytest.mark.parametrize("change", ["project", "subject"])
 @pytest.mark.parametrize("operation", ["validate", "owner", "rotate", "reject"])
-async def test_project_change_blocks_stale_lease_without_model(session_factory, encryptor, clock, operation):
+async def test_grant_change_blocks_stale_lease_without_model(session_factory, encryptor, clock, operation, change):
     await _seed(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT)
     pool = _pool(session_factory, encryptor, clock)
     old = await pool.acquire(_GEMINI)
@@ -88,12 +89,18 @@ async def test_project_change_blocks_stale_lease_without_model(session_factory, 
     owner = ServingOwner.from_lease(old)
     async with session_factory() as session:
         repo = ProviderAccountRepository(session, encryptor)
-        assert await repo.set_provider_project_id_if_unchanged(
-            _GEMINI,
-            _ACCOUNT,
-            expected_access_token_encrypted=old.expected_access_token_encrypted,
-            provider_project_id="B",
-        )
+        if change == "subject":
+            row = await repo.get(_GEMINI, _ACCOUNT)
+            assert row is not None
+            row.identity_subject = "different-owner"
+            await session.commit()
+        else:
+            assert await repo.set_provider_project_id_if_unchanged(
+                _GEMINI,
+                _ACCOUNT,
+                expected_access_token_encrypted=old.expected_access_token_encrypted,
+                provider_project_id="B",
+            )
     if operation == "validate":
         assert not await pool.lease_is_current(old)
     elif operation == "owner":
@@ -229,6 +236,66 @@ async def test_project_intersects_model_account_and_preference_scope(session_fac
         ServingSelection(provider_project_id="one", allowed_account_keys=frozenset({"b"})),
     ):
         assert await pool.acquire(_GEMINI, selection=selection) is None
+
+
+async def test_gemini_rotation_keeps_subject_guard(session_factory, encryptor, clock):
+    await _seed(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, provider_project_id="first")
+    async with session_factory() as session:
+        row = await ProviderAccountRepository(session, encryptor).get(_GEMINI, _ACCOUNT)
+        assert row is not None
+        row.identity_subject = "same-owner"
+        await session.commit()
+    pool = _pool(session_factory, encryptor, clock)
+    lease = await pool.acquire(_GEMINI, selection=ServingSelection(exclusive=True))
+    assert lease is not None
+    renewed = await pool.persist_rotation(
+        lease, access_token="renewed", refresh_token=None, access_expires_at=clock.now() + timedelta(hours=1)
+    )
+    assert renewed is not None and await pool.lease_is_current(renewed)
+    assert ServingOwner.from_lease(renewed).identity_subject == "same-owner"
+    assert "same-owner" not in repr(renewed)
+    assert await pool.report_auth_rejected(renewed)
+    assert (
+        await _state_of(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT) is ProviderAccountState.REAUTH_REQUIRED
+    )
+
+
+async def test_gemini_subject_guards_catalog_publication_and_project_stamp(session_factory, encryptor):
+    await _seed(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, provider_project_id="first")
+    async with session_factory() as session:
+        repo = ProviderAccountRepository(session, encryptor)
+        row = await repo.get(_GEMINI, _ACCOUNT)
+        assert row is not None
+        row.identity_subject = "Initial-Subject"
+        await session.commit()
+        pending = CatalogAttempt.from_account(row)
+        assert "Initial-Subject" not in repr(pending)
+        catalog = ProviderCatalogRepository(session, _GEMINI)
+        assert await catalog.begin(pending)
+        await session.commit()
+        row.identity_subject = "initial-subject"
+        await session.commit()
+        assert not await catalog.grant_is_current(pending)
+        assert not await catalog.finish(pending, "configured", [_MODEL])
+        assert not await catalog.begin(pending)
+        await session.commit()
+        assert not await confirmed_provider_models(session, _GEMINI)
+
+        async def stamp(subject: str | None) -> bool:
+            return await repo.set_provider_project_id_if_unchanged(
+                _GEMINI,
+                _ACCOUNT,
+                expected_access_token_encrypted=pending.ciphertext,
+                expected_provider_project_id="first",
+                provider_project_id="second",
+                expected_identity_subject=subject,
+            )
+
+        assert not await stamp(None)
+        assert not await stamp("Initial-Subject")
+        assert await stamp("initial-subject")
+        assert not await stamp("Initial-Subject")
+        assert await stamp("initial-subject")
 
 
 async def test_project_change_supersedes_pending_catalog_observation(session_factory, encryptor):

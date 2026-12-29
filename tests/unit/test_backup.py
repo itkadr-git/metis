@@ -443,6 +443,9 @@ async def test_restore_updates_provider_identity_and_keeps_unlisted_rows(db_setu
         ("access", None),
         ("access", "verify"),
         ("access", "new_attempt"),
+        ("subject", None),
+        ("subject", "verify"),
+        ("subject", "new_attempt"),
         ("refresh_time", None),
         ("refresh_time", "verify"),
     ],
@@ -475,6 +478,7 @@ async def test_restore_project_catalog_evidence(db_setup, monkeypatch, change: s
     replacement = _make_provider_account(
         *identity,
         provider_project_id=project,
+        identity_subject="new-subject" if change == "subject" else account.identity_subject,
         access_token_encrypted=access,
         refresh_token_encrypted=account.refresh_token_encrypted,
         id_token_encrypted=account.id_token_encrypted,
@@ -489,6 +493,9 @@ async def test_restore_project_catalog_evidence(db_setup, monkeypatch, change: s
             restored = await session.get(ProviderAccount, identity)
             assert restored is not None
             assert restored.provider_project_id == ("old" if rolled_back else project)
+            assert restored.identity_subject == (
+                account.identity_subject if rolled_back else replacement.identity_subject
+            )
             assert restored.last_refresh == (stamp if rolled_back else refreshed_at)
             assert restored.access_token_encrypted == (account.access_token_encrypted if rolled_back else access)
             for row in (account, other, unlisted):

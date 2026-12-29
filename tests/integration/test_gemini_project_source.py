@@ -19,6 +19,7 @@ from app.db.models import (
     ApiKeyModelSourceAssignment,
     ModelSource,
     ModelSourceModel,
+    ProviderAccount,
     ProviderAccountModelCapability,
 )
 from app.modules.account_providers.activations import ProviderActivationRepository
@@ -335,6 +336,7 @@ async def test_same_alias_reaches_only_the_selected_project(
         "credential",
         "chat",
         "grant",
+        "subject",
     ],
 )
 async def test_stored_permissions_narrow_discovery_and_dispatch(
@@ -363,6 +365,8 @@ async def test_stored_permissions_narrow_discovery_and_dispatch(
             key.enforced_model = "gemini/not-this-one"
         if reason == "unconfirmed":
             await session.execute(delete(ProviderAccountModelCapability))
+        if reason == "subject":
+            await session.execute(update(ProviderAccount).values(identity_subject="replacement-owner"))
         if reason == "source":
             source.is_enabled = False
         if reason == "model":
@@ -430,13 +434,25 @@ async def test_malformed_mapping_is_private_and_never_adopted(project, session_f
 
 @pytest.mark.parametrize(
     "reason",
-    ["assignment", "approval", "lookup", "model", "inventory", "alias", "tools", "before_final", "final_approval"],
+    [
+        "assignment",
+        "approval",
+        "lookup",
+        "model",
+        "inventory",
+        "alias",
+        "tools",
+        "subject",
+        "before_final",
+        "final_approval",
+        "final_subject",
+    ],
 )
 async def test_stored_access_revoked_after_lookup(case, project, session_factory, monkeypatch, reason):
     source_id = await project.configure((_ALIAS,))
     await _key(session_factory, source_id)
     sent = []
-    final = reason in ("before_final", "final_approval")
+    final = reason in ("before_final", "final_approval", "final_subject")
     if reason == "lookup":
 
         async def broken_after_lookup(owner):
@@ -455,6 +471,8 @@ async def test_stored_access_revoked_after_lookup(case, project, session_factory
                 await session.execute(delete(ApiKeyModelSourceAssignment))
             elif reason in ("approval", "final_approval"):
                 case.access = replace(case.access, approved_api_project=None)
+            elif reason in ("subject", "final_subject"):
+                await session.execute(update(ProviderAccount).values(identity_subject="replacement-owner"))
             elif reason == "inventory":
                 await session.execute(delete(ProviderAccountModelCapability))
             elif reason == "alias":

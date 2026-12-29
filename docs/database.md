@@ -36,6 +36,8 @@ If an import changes or clears an account's project, refresh its model inventory
 
 A version-1 backup that omits the [access expiry](../openspec/specs/account-backup-restore/spec.md#requirement-restored-provider-access-expiry-belongs-to-the-imported-record) clears the previous expiry for that identity. Treat the expiry as unknown. For a Gemini account transferred to a new instance, confirm project access and refresh the model catalog on the destination.
 
+If the [Google subject for Gemini](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-backup-restore/spec.md#requirement-restored-gemini-grants-require-matching-catalog-evidence) changes or disappears, verify the owner and refresh the model catalog. This also applies when an older document omits `identity_subject`. Changing just the email or display name keeps the current catalog confirmation.
+
 ## Restore failures
 
 When `POST /api/backup/restore` returns HTTP 409, check the error code:

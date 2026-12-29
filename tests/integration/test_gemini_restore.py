@@ -36,6 +36,60 @@ async def _metadata() -> tuple[datetime | None, str | None, set[str]]:
         return row.access_expires_at, row.provider_project_id, models
 
 
+@pytest.mark.parametrize("change", ["case", "add", "remove", "omit", "labels"])
+async def test_restore_gemini_subject_controls_catalog_and_lease(async_client: AsyncClient, change: str):
+    encryptor = TokenEncryptor()
+    expiry = utcnow() + timedelta(hours=1)
+    original = None if change == "add" else "Google-Owner"
+    expected = {"case": "google-owner", "add": "New-Owner", "labels": original}.get(change)
+    await _seed(
+        SessionLocal, encryptor, GEMINI_PROVIDER, _ACCOUNT, access_expires_at=expiry, provider_project_id=_PROJECT
+    )
+    async with SessionLocal() as session:
+        row = await session.get(ProviderAccount, _IDENTITY)
+        assert row is not None
+        row.identity_subject = original
+        await _observe(session, ProviderAccountRepository(session, encryptor), ProviderKey.GEMINI, _ACCOUNT, _NATIVE)
+    pool = ProviderServingPool(SessionLocal, encryptor)
+    selection = ServingSelection(upstream_model=_NATIVE, provider_project_id=_PROJECT, exclusive=True)
+    old = await pool.acquire(ProviderKey.GEMINI, selection=selection)
+    assert old is not None and await pool.lease_is_current(old)
+    previous = ServingOwner.from_lease(old)
+    document = await _export_document(async_client)
+    (item,) = document["provider_accounts"]
+    if change == "omit":
+        del item["identity_subject"]
+    elif change == "labels":
+        item.update(email="renamed@example.org", display_name="New label")
+    else:
+        item["identity_subject"] = expected
+    preserved = change == "labels"
+    try:
+        for _ in range(2):
+            response = await async_client.post(RESTORE_URL, json=document)
+            assert response.status_code == 200 and response.json()["providerAccountsUpdated"] == 1
+            assert await _metadata() == (expiry, _PROJECT, {_NATIVE} if preserved else set())
+            assert await pool.lease_is_current(old) is preserved
+        async with SessionLocal() as session:
+            restored = await session.get(ProviderAccount, _IDENTITY)
+            assert restored is not None and restored.identity_subject == expected
+            assert restored.last_refresh == old.expected_last_refresh
+            assert restored.access_token_encrypted == old.expected_access_token_encrypted
+            await _observe(
+                session, ProviderAccountRepository(session, encryptor), ProviderKey.GEMINI, _ACCOUNT, _NATIVE
+            )
+        assert await pool.lease_is_current(old) is preserved
+    finally:
+        pool.release(old)
+    fresh = await pool.acquire(ProviderKey.GEMINI, selection=selection)
+    assert fresh is not None
+    try:
+        assert (ServingOwner.from_lease(fresh) == previous) is preserved
+        assert (expected or "Google-Owner") not in repr(fresh)
+    finally:
+        pool.release(fresh)
+
+
 @pytest.mark.parametrize("rollback", [False, True])
 async def test_legacy_restore_replaces_expiry_and_project(async_client: AsyncClient, monkeypatch, rollback: bool):
     encryptor = TokenEncryptor()
@@ -69,13 +123,17 @@ async def test_legacy_restore_replaces_expiry_and_project(async_client: AsyncCli
             assert await _metadata() == (None, None, set())
 
 
-async def test_gemini_transfer_requires_local_catalog(async_client: AsyncClient, session_factory, monkeypatch):
+@pytest.mark.parametrize("subject", [None, "signed-Google-owner"])
+async def test_gemini_transfer_requires_local_catalog(async_client: AsyncClient, session_factory, monkeypatch, subject):
     encryptor = TokenEncryptor()
     expiry = utcnow() + timedelta(hours=1)
     await _seed(
         session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, access_expires_at=expiry, provider_project_id=_PROJECT
     )
     async with session_factory() as session:
+        source_row = await session.get(ProviderAccount, _IDENTITY)
+        assert source_row is not None
+        source_row.identity_subject = subject
         await _observe(session, ProviderAccountRepository(session, encryptor), ProviderKey.GEMINI, _ACCOUNT, _NATIVE)
         assert await confirmed_provider_models(session, ProviderKey.GEMINI) == {_NATIVE}
     with monkeypatch.context() as source:
@@ -91,7 +149,10 @@ async def test_gemini_transfer_requires_local_catalog(async_client: AsyncClient,
     async with SessionLocal() as session:
         row = await session.get(ProviderAccount, _IDENTITY)
         assert row is not None
-        owner = ServingOwner.from_grant(*_IDENTITY, row.last_refresh, row.access_token_encrypted, _PROJECT)
+        assert row.identity_subject == subject
+        owner = ServingOwner.from_grant(
+            *_IDENTITY, row.last_refresh, row.access_token_encrypted, _PROJECT, identity_subject=row.identity_subject
+        )
 
     approved = None
     calls = []

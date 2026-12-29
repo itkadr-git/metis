@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Select, delete, insert, literal, or_, select, update
+from sqlalchemy import ColumnElement, Select, delete, insert, literal, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,12 @@ from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.states import ProviderAccountState
 
 
+def grant_subject_matches(provider_key: str, expected: str | None) -> ColumnElement[bool]:
+    if provider_key == ProviderKey.GEMINI.value:
+        return ProviderAccount.identity_subject == expected
+    return true()
+
+
 @dataclass(frozen=True, slots=True)
 class CatalogAttempt:
     account_key: str
@@ -26,6 +32,7 @@ class CatalogAttempt:
     ciphertext: bytes = field(repr=False)
     attempt_id: str = field(default_factory=lambda: uuid4().hex)
     provider_project_id: str | None = field(default=None, repr=False)
+    identity_subject: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_account(cls, account: ProviderAccount) -> CatalogAttempt:
@@ -34,6 +41,7 @@ class CatalogAttempt:
             account.last_refresh,
             account.access_token_encrypted,
             provider_project_id=account.provider_project_id,
+            identity_subject=account.identity_subject if account.provider_key == ProviderKey.GEMINI.value else None,
         )
 
 
@@ -51,6 +59,7 @@ class ProviderCatalogRepository:
             ProviderAccount.last_refresh == attempt.last_refresh,
             ProviderAccount.access_token_encrypted == attempt.ciphertext,
             ProviderAccount.provider_project_id == attempt.provider_project_id,
+            grant_subject_matches(self._provider.value, attempt.identity_subject),
             or_(ProviderAccount.access_expires_at.is_(None), ProviderAccount.access_expires_at > utcnow()),
         )
 

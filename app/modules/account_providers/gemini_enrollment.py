@@ -88,6 +88,7 @@ def _check_target(
             current.last_refresh,
             current.access_token_encrypted,
             current.provider_project_id,
+            identity_subject=current.identity_subject,
         )
     ):
         raise GeminiEnrollmentError(_CONFLICT)
@@ -172,7 +173,12 @@ async def enroll_gemini(
             if saved is None or account.created != (reconnect is None):
                 raise GeminiEnrollmentError(_CONFLICT)
             owner = ServingOwner.from_grant(
-                saved.provider_key, key, saved.last_refresh, saved.access_token_encrypted, saved.provider_project_id
+                saved.provider_key,
+                key,
+                saved.last_refresh,
+                saved.access_token_encrypted,
+                saved.provider_project_id,
+                identity_subject=saved.identity_subject,
             )
             await record_imported_inventory(session, _PROVIDER, key, saved.last_refresh, models)
             await session.flush()
