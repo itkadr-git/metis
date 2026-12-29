@@ -16,6 +16,7 @@ export const AutologinAccountSchema = z.object({
     halt: z.boolean().default(false),
     lastAttempt: z.number().nullable().optional(),
     window: z.boolean().default(false),
+    attemptActive: z.boolean().optional(),
     error: z.string().nullable().optional(),
   }),
   queue: z.object({ pos: z.number(), total: z.number() }).nullable().optional(),

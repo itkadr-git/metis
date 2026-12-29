@@ -447,6 +447,9 @@ describe("AutologinPage", () => {
   });
 
   it("filters the account list by the overview chips", async () => {
+    server.use(http.get("/api/autologin/5/screen", () => HttpResponse.json({
+      jpegB64: "AAAA", w: 960, screenW: 1280, screenH: 800, state: "auto_login", ts: 1,
+    })));
     server.use(http.get("/api/autologin", () => HttpResponse.json({
       accounts: [
         {
@@ -500,7 +503,9 @@ describe("AutologinPage", () => {
     await user.click(screen.getByRole("button", { name: "Errors · 1" }));
     expect(screen.getByRole("button", { name: /^acc2/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^acc3/ })).not.toBeInTheDocument();
-    expect(screen.getByText("Wrong password")).toBeInTheDocument();
+    expect(screen.getByText("Account acc2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^acc2/ })).toHaveTextContent("Wrong password");
+    expect(screen.getAllByText("Wrong password")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Retry sign-in" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "All · 5" }));
@@ -556,6 +561,100 @@ describe("AutologinPage", () => {
     expect(await screen.findByRole("button", { name: "Verify with OpenAI" })).toBeEnabled();
     expect(cancel).toHaveBeenCalledOnce();
     expect(onRecover).not.toHaveBeenCalled();
+  });
+
+  it("partitions 224 records and protects a live email wait without a screen", async () => {
+    await i18n.changeLanguage("ru");
+    localStorage.setItem("codex-lb-autologin-account", "1");
+    const accounts = Array.from({ length: 224 }, (_, i) => {
+      const n = i + 1;
+      const state = n <= 154 ? "done" : n <= 169 ? "failed" : n <= 221 ? "parked" : n === 222 ? "need_help" : "idle";
+      return {
+        n, email: `test${n}@example.org`, state,
+        auto: { state, attemptActive: n === 222, window: false, halt: n > 154 && n <= 221,
+          step: n >= 219 && n <= 222 ? "email_code" : null },
+        emailRecoveryAccountId: n >= 220 && n <= 222 ? `pool-${n}` : null,
+      };
+    });
+    const onRecover = vi.fn();
+    const screenRead = vi.fn();
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts, poolReauthCount: 14 })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "manual", onlinesimKeySet: false, onlinesimCountry: "27", links: {},
+      })),
+      http.get("/api/autologin/:n/screen", () => { screenRead(); return HttpResponse.error(); }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><AutologinPage embedded onRecover={onRecover} /></QueryClientProvider>);
+    await screen.findByText("Все · 224");
+    expect(screen.getByText(/Сейчас выполняется: acc222/)).toBeInTheDocument();
+    expect(screen.getByText("Учётка acc222")).toBeInTheDocument();
+    expect(screen.getByText(/нужен повторный вход — 14 · нужен код из письма — 3 \(из них остановлено — 2\)/)).toBeInTheDocument();
+    expect(screen.getByText("Остановлено среди всех записей автовхода: 67")).toBeInTheDocument();
+    for (const label of ["Выполняется · 1", "Требуют действия · 52", "Ошибки · 15", "Завершены · 154", "Без задания · 2"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("Начать / продолжить")).not.toBeInTheDocument();
+    expect(screen.queryByText("Удалить учётку")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Код из письма · 3"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryByText("test219@example.org")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Убрать из пула")).toHaveLength(2);
+    expect(screen.getAllByText("Подтвердить в OpenAI")).toHaveLength(2);
+    expect(screen.getByText("Остановить ожидание")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("К очереди автовхода"));
+    fireEvent.click(screen.getByText("Без задания · 2"));
+    expect(screen.getByText("Учётка acc223")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^acc/ })).toHaveLength(2);
+    fireEvent.click(screen.getByText("acc224"));
+    expect(screen.getByText("Учётка acc224")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("В очереди · 0"));
+    expect(screen.queryByText(/^Учётка acc/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Удалить учётку")).not.toBeInTheDocument();
+    expect(onRecover).not.toHaveBeenCalled();
+    expect(screenRead).not.toHaveBeenCalled();
+  });
+
+  it("does not name a stopped row as first in queue or copy input to another row", async () => {
+    localStorage.setItem("codex-lb-autologin-account", "2");
+    const accounts = ["parked", "idle", "idle", "need_phone", "need_phone"].map((state, index) => ({
+      n: index + 1, state, auto: { state, window: false },
+      queue: index < 3 ? { pos: [1, 3, 2][index], total: 3 } : null,
+    }));
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts })));
+    renderPage();
+    await screen.findByText("Queued · 2");
+    expect(screen.getByText(/First in queue: acc3/)).toBeInTheDocument();
+    expect(screen.getByText("Account acc3")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Queued · 2"));
+    expect(screen.getByText("Account acc3")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("All · 5"));
+    fireEvent.click(screen.getByText("acc4"));
+    const field = () => screen.getByLabelText("Phone number with international country code");
+    fireEvent.change(field(), { target: { value: "sample" } });
+    fireEvent.click(screen.getByText("acc5"));
+    expect(field()).toHaveValue("");
+  });
+
+  it("drops the last screen and its click target when a window closes", async () => {
+    const row = account("need_help");
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts: [row] })),
+      http.get("/api/autologin/7/screen", () => HttpResponse.json({
+        jpegB64: "AAAA", w: 960, screenW: 1280, screenH: 800, state: "need_help", ts: 1,
+      })),
+      http.get("/api/autologin/settings", () => HttpResponse.json({
+        provider: "manual", onlinesimKeySet: false, onlinesimCountry: "27", links: {},
+      })),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><AutologinPage /></QueryClientProvider>);
+    await screen.findByRole("button", { name: "Click the browser screen" });
+    Object.assign(row.auto, { state: "parked", window: false, halt: true });
+    await act(async () => { await client.invalidateQueries({ queryKey: ["autologin", "accounts"] }); });
+    await screen.findByText("Needs action · 1");
+    expect(screen.queryByRole("button", { name: "Click the browser screen" })).not.toBeInTheDocument();
   });
 
   it("shows pool reauth and halted email-code counts separately", async () => {

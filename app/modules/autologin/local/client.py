@@ -213,6 +213,7 @@ class LocalAutologinClient(AutologinClient):
                 "halt": bool(state.get("halt"))
                 or (not active and requires_manual_resume(auto_state, state.get("step"))),
                 "last_attempt": state.get("last_attempt"),
+                "attempt_active": active,
                 "window": (
                     auto_state in _ACTIVE_STATES
                     and active

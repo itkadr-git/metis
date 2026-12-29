@@ -409,6 +409,45 @@ async def test_provider_conflict_rejects_all_lines_before_writing(async_client, 
     assert mixed_records.sms_link_counts()["total"] == 0
 
 
+async def test_email_wait_without_screen_has_same_activity_as_pool(async_client, app_instance, tmp_path, monkeypatch):
+    from app.core.config.settings import get_settings
+    from app.db.models import AccountStatus
+    from app.db.session import SessionLocal
+    from tests.integration.test_dashboard_overview import _make_account
+    from tests.snapshot_helpers import prepare_read_snapshot
+
+    store = LocalAutologinStore(tmp_path / "email-wait", TokenEncryptor(key=Fernet.generate_key()))
+    client = LocalAutologinClient(store)
+    monkeypatch.setitem(app_instance.dependency_overrides, AutologinClient.from_settings, lambda: client)
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    async with SessionLocal() as session:
+        session.add(_make_account("current", "current@example.org", status=AccountStatus.REAUTH_REQUIRED))
+        await session.commit()
+    n = store.create_account("current")
+    store.set_account_email(n, "current@example.org")
+    store.save_state(n, state="need_help", step="email_code")
+    await prepare_read_snapshot("/api/dashboard/overview")
+    response = await async_client.get("/api/dashboard/overview?timeframe=1d")
+    assert response.status_code == 200
+    pool = response.json()["summary"]["pool"]
+    assert pool["autologinRunningAccounts"] == pool["autologinEmailCodeAccounts"] == 1
+    assert pool["autologinAttentionAccounts"] == 0
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 200
+    (row,) = response.json()["accounts"]
+    assert row["emailRecoveryAccountId"] == "current"
+    assert row["auto"]["window"] is False
+    assert row["auto"]["attemptActive"] is True
+
+    store.save_state(n, state="parked", step="email_code")
+    (held,) = (await async_client.get("/api/autologin")).json()["accounts"]
+    assert held["auto"]["attemptActive"] is False
+    assert held["auto"]["halt"] is True
+    assert held["emailRecoveryAccountId"] == "current"
+    assert not store.queue_items()
+
+
 async def test_email_recovery_targets_only_current_unambiguous_pool_accounts(
     async_client, app_instance, tmp_path, monkeypatch
 ) -> None:

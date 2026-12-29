@@ -1,5 +1,11 @@
 # Connection methods and the password queue
 
+## Reading the queue
+
+The [console filters](spec.md#requirement-queue-details-and-totals-agree-with-the-visible-records) count records, including ones without a pending job. A stopped record can still have an old position, so the first queued account comes from the same category as the queued filter. A previous selection is a fallback when the operator reopens the console. The current attempt takes priority and changing filters scopes the detail card to the resulting list.
+
+The [local attempt signal](spec.md#requirement-live-attempts-are-distinct-from-controllable-windows) reports recent worker activity, while the window flag describes screen availability. For example, an email wait can still be active while no screen is available. It then contributes one running record and one current email challenge, but no additional alert. A waiting screen cannot be inferred from a cached image. The [overview](../autologin-relogin/context.md#parked-sign-ins-and-pool-counts) reflects its most recent published snapshot and may lag a live change.
+
 ## Email verification
 
 The [email-code group](spec.md#requirement-operators-decide-each-email-code-recovery) joins the current Codex pool and local sign-in records. A saved account ID takes precedence. An unowned record is matched only when both sides have a unique normalized email and no other record already owns the account. A record with ambiguous ownership stays in the console for investigation.

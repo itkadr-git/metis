@@ -14,6 +14,7 @@ class AutologinState(DashboardModel):
     halt: bool = False
     last_attempt: float | None = None
     window: bool = False
+    attempt_active: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None = None
 
 

@@ -74,7 +74,9 @@ function SmsSettingsForm({ settings }: { settings: AutologinSmsSettings }) {
         </label>
         <p className="text-xs text-muted-foreground">{t("autologin.smsSettings.yescaptchaHint")}</p>
       </div>
-      <Button type="submit" disabled={mutation.isPending}>{t("autologin.smsSettings.save")}</Button>
+      <Button type="submit" className="h-auto min-h-9 max-w-full whitespace-normal" disabled={mutation.isPending}>
+        {t("autologin.smsSettings.save")}
+      </Button>
     </form>
   );
 }

@@ -34,6 +34,7 @@ import {
   submitAutologinPhone,
   submitAutologinSms,
 } from "@/features/autologin/api";
+import { AUTOLOGIN_FILTERS, groupQueue, isRunning, type AutologinFilter } from "@/features/autologin/queue";
 import type { AutologinAccount, AutologinImportResponse } from "@/features/autologin/schemas";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { CursorOnboardForm } from "@/features/provider-accounts/components/cursor-onboard-form";
@@ -67,22 +68,9 @@ function loadSeparators() {
   }
 }
 
-export type AutologinFilter = "running" | "queued" | "attention" | "errors" | "done" | "all";
-const AUTOLOGIN_FILTERS: AutologinFilter[] = ["running", "queued", "attention", "errors", "done", "all"];
-const RUNNING_AUTO_STATES = ["auto_login", "running"];
-const ATTENTION_AUTO_STATES = ["need_phone", "need_sms_code", "need_help", "waiting_owner", "parked"];
+export type { AutologinFilter } from "@/features/autologin/queue";
 
 type Translator = ReturnType<typeof useTranslation>["t"];
-
-function accountCategory(account: AutologinAccount): Exclude<AutologinFilter, "all"> | "idle" {
-  const autoState = account.auto.state;
-  if (account.auto.window || RUNNING_AUTO_STATES.includes(autoState)) return "running";
-  if (ATTENTION_AUTO_STATES.includes(autoState)) return "attention";
-  if (autoState === "failed" || autoState === "rate_limited" || account.auto.halt || Boolean(account.error || account.auto.error)) return "errors";
-  if (account.queue) return "queued";
-  if (account.state === "done" || autoState === "done") return "done";
-  return "idle";
-}
 
 function accountStopReason(account: AutologinAccount, t: Translator): string | null {
   const error = account.auto.error || account.error;
@@ -96,10 +84,10 @@ type RowAction = { key: string; kind: "select" | "retry" };
 
 function accountRowAction(account: AutologinAccount): RowAction | null {
   const autoState = account.auto.state;
-  if (accountCategory(account) === "running") return { key: "autologin.row.openScreen", kind: "select" };
+  if (account.auto.window) return { key: "autologin.row.openScreen", kind: "select" };
   if (autoState === "need_phone") return { key: "autologin.row.enterPhone", kind: "select" };
   if (autoState === "need_sms_code") return { key: "autologin.row.enterCode", kind: "select" };
-  if (autoState === "need_help" || autoState === "waiting_owner") return { key: "autologin.row.open", kind: "select" };
+  if (isRunning(account) || autoState === "need_help" || autoState === "waiting_owner") return { key: "autologin.row.open", kind: "select" };
   if (autoState === "parked") return { key: "autologin.row.resume", kind: "retry" };
   if ((autoState === "failed" || account.auto.halt) && !account.auto.window) return { key: "autologin.row.retry", kind: "retry" };
   return null;
@@ -116,7 +104,8 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
   const [showEmail, setShowEmail] = useState(emailGroup);
   const queryClient = useQueryClient();
   const [savedSeparators] = useState(() => loadSeparators());
-  const [selectedN, setSelectedN] = useState<number | null>(() => {
+  const [selectedN, setSelectedN] = useState<number | null>(null);
+  const [rememberedN] = useState(() => {
     const stored = Number(readPreference(SELECTED_KEY));
     return Number.isInteger(stored) && stored > 0 ? stored : null;
   });
@@ -133,8 +122,8 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
   const [passwordTotpSeparator, setPasswordTotpSeparator] = useState(savedSeparators.passwordTotp ?? "");
   const [keepProfiles, setKeepProfiles] = useState(false);
   const [importResult, setImportResult] = useState<AutologinImportResponse | null>(null);
-  const [phone, setPhone] = useState("");
-  const [sms, setSms] = useState("");
+  const [phoneDraft, setPhoneDraft] = useState<{ n: number; value: string } | null>(null);
+  const [smsDraft, setSmsDraft] = useState<{ n: number; value: string } | null>(null);
   const [filter, setFilter] = useState<AutologinFilter>("all");
 
   const accountsQuery = useQuery({
@@ -145,9 +134,18 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
     refetchIntervalInBackground: false,
   });
   const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
-  const selected = selectedN === null
-    ? accounts.find((account) => account.auto.state !== "idle") ?? accounts[0] ?? null
-    : accounts.find((account) => account.n === selectedN) ?? null;
+  const groups = useMemo(() => groupQueue(accounts), [accounts]);
+  const active = groups.running[0]?.account;
+  const nextQueued = groups.queued[0]?.account;
+  const visibleAccounts = groups[filter];
+  const defaultAccount = filter === "all"
+    ? active ?? nextQueued ?? accounts.find((account) => account.n === rememberedN)
+    : undefined;
+  const selected = visibleAccounts.find(({ account }) => account.n === selectedN)?.account
+    ?? defaultAccount ?? visibleAccounts[0]?.account;
+  const running = selected && isRunning(selected);
+  const phone = phoneDraft && phoneDraft.n === selected?.n ? phoneDraft.value : "";
+  const sms = smsDraft && smsDraft.n === selected?.n ? smsDraft.value : "";
 
   useEffect(() => {
     if (selectedN !== null) {
@@ -163,10 +161,12 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
     }));
   }, [recordSeparator, emailPasswordSeparator, passwordTotpSeparator]);
 
+  const screenAccount = !isCursor && !showEmail && selected?.auto.window ? selected.n : undefined;
   const screenQuery = useQuery({
-    queryKey: ["autologin", "screen", selected?.n],
-    queryFn: () => getAutologinScreen((selected as NonNullable<typeof selected>).n),
-    enabled: !isCursor && !showEmail && selected?.auto.window === true,
+    queryKey: ["autologin", "screen", screenAccount, selected?.auto.lastAttempt],
+    queryFn: () => getAutologinScreen(screenAccount!),
+    enabled: screenAccount !== undefined,
+    gcTime: 0,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
     retry: false,
@@ -225,10 +225,10 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         setSelectedN(null);
       }
       if (input.kind === "phone" || input.kind === "replace") {
-        setPhone("");
+        setPhoneDraft(null);
       }
       if (input.kind === "sms") {
-        setSms("");
+        setSmsDraft(null);
       }
       toast.success(t("autologin.action.sent"));
       await refresh();
@@ -273,33 +273,17 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
     }
   };
 
-  const queued = accounts.filter((account) => account.queue).sort((a, b) => (a.queue?.pos ?? 0) - (b.queue?.pos ?? 0));
-  const categorized = useMemo(
-    () => accounts.map((account) => ({ account, category: accountCategory(account) })),
-    [accounts],
-  );
-  const counts = useMemo(() => {
-    const result = { running: 0, queued: 0, attention: 0, errors: 0, done: 0, idle: 0 };
-    for (const { category } of categorized) {
-      result[category] += 1;
-    }
-    return result;
-  }, [categorized]);
-  const active = categorized.find(({ category }) => category === "running")?.account ?? null;
   const emailAccounts = accounts.filter((account) =>
     account.provider === "openai" && account.auto.step === "email_code" && account.emailRecoveryAccountId,
   );
+  const poolReauthCount = accountsQuery.data?.poolReauthCount;
   const healthCounts = {
-    reauth: accountsQuery.data?.poolReauthCount ?? accounts.filter((account) => account.state === "reauth_required").length,
-    emailHalt: accountsQuery.data?.poolReauthCount === undefined
-      ? accounts.filter((account) => account.auto.halt && account.auto.step === "email_code").length
-      : emailAccounts.filter((account) => account.auto.halt).length,
+    reauth: poolReauthCount ?? accounts.filter((account) => account.state === "reauth_required").length,
+    emailCount: emailAccounts.length,
+    emailHalt: (poolReauthCount === undefined ? accounts : emailAccounts)
+      .filter((account) => account.auto.halt && account.auto.step === "email_code").length,
     halted: accounts.filter((account) => account.auto.halt).length,
   };
-  const nextQueued = queued[0] ?? null;
-  const visibleAccounts = filter === "all"
-    ? accounts
-    : accounts.filter((account) => accountCategory(account) === filter);
   const busy = actionMutation.isPending;
   const heading = embedded ? null : (
     <div>
@@ -315,8 +299,8 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         if (isCursor || value === CURSOR_PROVIDER_KEY) {
           setText("");
           setSmsLinks("");
-          setPhone("");
-          setSms("");
+          setPhoneDraft(null);
+          setSmsDraft(null);
           setImportResult(null);
         }
         setService(value);
@@ -351,7 +335,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
               {emailAccounts.map((account) => {
                 const target = account.emailRecoveryAccountId;
                 if (!target) return null;
-                const waiting = account.auto.window;
+                const waiting = isRunning(account);
                 return (
                   <li key={account.n} className="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-4">
                     <div className="min-w-0 space-y-1">
@@ -406,7 +390,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
 
       <section className="rounded-xl border border-border/60 bg-card p-4 sm:p-5">
         <h2 className="text-sm font-semibold">{t("autologin.summary.title")}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="mt-1 break-all text-xs text-muted-foreground">
           {active
             ? t("autologin.summary.active", { n: active.n, name: active.email || active.label || t("autologin.current.noEmail") })
             : t("autologin.summary.idle")}
@@ -415,7 +399,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         </p>
         <div className="mt-3 flex flex-wrap gap-2 text-xs" role="group" aria-label={t("autologin.filter.label")}>
           {AUTOLOGIN_FILTERS.map((key) => {
-            const count = key === "all" ? accounts.length : counts[key];
+            const count = groups[key].length;
             const pressed = filter === key;
             return (
               <button
@@ -436,8 +420,15 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
           })}
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-muted-foreground">{t("autologin.summary.health", healthCounts)}</p>
-          {onRecover && accountsQuery.data?.poolReauthCount !== undefined && (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            {poolReauthCount === undefined ? <p>{t("autologin.summary.health", healthCounts)}</p> : (
+              <>
+                <p>{t("autologin.summary.pool", healthCounts)}</p>
+                <p>{t("autologin.summary.allHalted", healthCounts)}</p>
+              </>
+            )}
+          </div>
+          {onRecover && poolReauthCount !== undefined && (
             <Button size="sm" variant="outline" onClick={() => setShowEmail(true)}>
               {t("autologin.emailGroup.title")} · {emailAccounts.length}
             </Button>
@@ -445,7 +436,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         </div>
       </section>
 
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <section className="rounded-xl border border-border/60 bg-card p-4 sm:p-5">
           <h2 className="text-sm font-semibold">{t("autologin.import.title")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">{t("autologin.import.description")}</p>
@@ -469,7 +460,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
               />
               <Button
                 type="button"
-                className="mt-2"
+                className="mt-2 h-auto min-h-9 max-w-full whitespace-normal"
                 variant="outline"
                 disabled={!smsLinks.trim() || linksMutation.isPending}
                 onClick={() => linksMutation.mutate(smsLinks)}
@@ -531,52 +522,61 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
             </div>
           ) : null}
 
-          {screenQuery.data ? (
+          {selected?.auto.window && screenQuery.isSuccess ? (
             <button type="button" className="mt-4 block w-full cursor-crosshair rounded-lg border border-border p-0" onClick={clickScreen} disabled={actionMutation.isPending} aria-label={t("autologin.current.click")}>
-              <img className="w-full rounded-lg" src={`data:image/jpeg;base64,${screenQuery.data.jpegB64}`} alt={t("autologin.current.screenAlt", { n: selectedN })} />
+              <img className="w-full rounded-lg" src={`data:image/jpeg;base64,${screenQuery.data.jpegB64}`} alt={t("autologin.current.screenAlt", { n: selected.n })} />
             </button>
-          ) : (
+          ) : selected ? (
             <div className="mt-4 grid min-h-32 place-items-center rounded-lg border border-dashed border-border text-center text-xs text-muted-foreground">
-              {screenQuery.isLoading ? <SpinnerBlock /> : t("autologin.current.noScreen")}
+              {screenQuery.isLoading ? <SpinnerBlock /> : t(running ? "autologin.current.waitingScreen" : "autologin.current.noScreen")}
             </div>
-          )}
+          ) : null}
           {screenQuery.isError && selected?.auto.window ? <AlertMessage className="mt-2" variant="warning">{getErrorMessage(screenQuery.error)}</AlertMessage> : null}
 
           {selected ? (
             <div className="mt-4 space-y-3">
               {selected.auto.state === "need_phone" || selected.auto.state === "need_sms_code" ? (
                 <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); runAction(selected.auto.state === "need_phone" ? "phone" : "replace", phone); }}>
-                  <Input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+26771234567" aria-label={t("autologin.phone.label")} required />
+                  <Input type="tel" value={phone} onChange={(event) => setPhoneDraft({ n: selected.n, value: event.target.value })} placeholder="+26771234567" aria-label={t("autologin.phone.label")} required />
                   <Button type="submit" disabled={busy || !phone.trim()}>{t(selected.auto.state === "need_phone" ? "autologin.phone.submit" : "autologin.phone.replace")}</Button>
                   {selected.auto.state === "need_phone" ? <Button type="button" variant="outline" disabled={busy || !phone.trim()} onClick={() => runAction("replace", phone)}>{t("autologin.phone.replaceSms")}</Button> : null}
                 </form>
               ) : null}
               {selected.auto.state === "need_sms_code" ? (
                 <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); runAction("sms", sms); }}>
-                  <Input inputMode="numeric" pattern="[0-9]{4,10}" value={sms} onChange={(event) => setSms(event.target.value)} placeholder={t("autologin.sms.placeholder")} aria-label={t("autologin.sms.label")} required />
+                  <Input inputMode="numeric" pattern="[0-9]{4,10}" value={sms} onChange={(event) => setSmsDraft({ n: selected.n, value: event.target.value })} placeholder={t("autologin.sms.placeholder")} aria-label={t("autologin.sms.label")} required />
                   <Button type="submit" disabled={busy || !sms.trim()}>{t("autologin.sms.submit")}</Button>
                 </form>
               ) : null}
               <div className="flex flex-wrap gap-2">
-                {!selected.auto.window ? <Button size="sm" onClick={() => runAction("retry")} disabled={busy}><Play className="h-3.5 w-3.5" />{t("autologin.action.retry")}</Button> : null}
-                {selected.auto.window ? <Button size="sm" variant="destructive" onClick={() => runAction("cancel")} disabled={busy}><Square className="h-3.5 w-3.5" />{t("autologin.action.cancel")}</Button> : null}
+                {running ? (
+                  <Button size="sm" variant="destructive" onClick={() => runAction("cancel")} disabled={busy}><Square className="h-3.5 w-3.5" />{t("autologin.action.cancel")}</Button>
+                ) : (
+                  <Button size="sm" onClick={() => runAction("retry")} disabled={busy}><Play className="h-3.5 w-3.5" />{t("autologin.action.retry")}</Button>
+                )}
                 {selected.auto.window ? <Button size="sm" variant="outline" onClick={() => runAction("reload")} disabled={busy}><RefreshCw className="h-3.5 w-3.5" />{t("autologin.action.reload")}</Button> : null}
                 {selected.auto.window ? <Button size="sm" variant="outline" onClick={() => runAction("back")} disabled={busy}><ArrowLeft className="h-3.5 w-3.5" />{t("autologin.action.back")}</Button> : null}
-                <Button size="sm" variant="outline" onClick={() => runAction("refreshSms")} disabled={busy}>{t("autologin.action.refreshSms")}</Button>
-                <Button size="sm" variant="outline" onClick={() => runAction("nextLink")} disabled={busy}>{t("autologin.action.nextLink")}</Button>
-                <Button size="sm" variant="outline" onClick={() => runAction("retrySms")} disabled={busy}>{t("autologin.action.retrySms")}</Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t("autologin.action.deleteConfirm", { n: selected.n }))) {
-                      runAction("delete");
-                    }
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />{t("autologin.action.delete")}
-                </Button>
+                {selected.auto.step !== "email_code" && (
+                  <>
+                    <Button size="sm" variant="outline" onClick={() => runAction("refreshSms")} disabled={busy}>{t("autologin.action.refreshSms")}</Button>
+                    <Button size="sm" variant="outline" onClick={() => runAction("nextLink")} disabled={busy}>{t("autologin.action.nextLink")}</Button>
+                    <Button size="sm" variant="outline" onClick={() => runAction("retrySms")} disabled={busy}>{t("autologin.action.retrySms")}</Button>
+                  </>
+                )}
+                {!(running && selected.auto.step === "email_code") && (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => {
+                      if (window.confirm(t("autologin.action.deleteConfirm", { n: selected.n }))) {
+                        runAction("delete");
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />{t("autologin.action.delete")}
+                  </Button>
+                )}
               </div>
             </div>
           ) : null}
@@ -591,8 +591,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         </div>
         {accountsQuery.isLoading ? <SpinnerBlock /> : (
           <div className="divide-y divide-border/60">
-            {visibleAccounts.map((account) => {
-              const category = accountCategory(account);
+            {visibleAccounts.map(({ account, category }) => {
               const reason = accountStopReason(account, t);
               const action = accountRowAction(account);
               const stateLabel = t(
@@ -602,7 +601,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
               return (
                 <div
                   key={account.n}
-                  className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3", selectedN === account.n && "bg-muted/60")}
+                  className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3", selected?.n === account.n && "bg-muted/60")}
                 >
                   <button
                     type="button"

@@ -752,6 +752,11 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     const confirm = page.getByRole("alertdialog");
     await expect(confirm.getByText("owner@example.org")).toBeVisible();
     await confirm.getByRole("button", { name: "Отмена" }).click();
+    await group.getByRole("button", { name: "К очереди автовхода" }).click();
+    const queue = page.getByTestId("autologin-dialog-scroll");
+    await expect(queue.getByRole("button", { name: "Сохранить настройки провайдера" })).toBeVisible();
+    expect(await queue.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await queue.getByRole("button", { name: "Код из письма · 1" }).click();
     await group.getByRole("button", { name: "Подтвердить в OpenAI" }).click();
     const dialog = page.getByRole("dialog", { name: "Подтвердить в OpenAI" });
     await expect(dialog.getByText("owner@example.org")).toBeVisible();
