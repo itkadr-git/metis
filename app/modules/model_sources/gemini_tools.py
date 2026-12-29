@@ -20,7 +20,7 @@ from app.db.models import ModelSource
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.gemini_mapping import matches_gemini_project, stored_gemini_mapping
+from app.modules.model_sources.gemini_mapping import GeminiImageOperation, matches_gemini_project, stored_gemini_mapping
 from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_parts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 
@@ -103,7 +103,15 @@ class GeminiToolScope:
         access = json.dumps(assignments, separators=(",", ":")).encode("ascii")
         return cls(owner, key.id, sha256(access).digest(), source_id, public_model, upstream_model, session_id)
 
-    def require_mapping(self, source: ModelSource, *, stream: bool, vision: bool, tools: bool) -> None:
+    def require_mapping(
+        self,
+        source: ModelSource,
+        *,
+        stream: bool,
+        vision: bool,
+        tools: bool,
+        image_operation: GeminiImageOperation | None = None,
+    ) -> None:
         rows = [entry for entry in source.models if entry.model == self.public_model]
         mapping = stored_gemini_mapping(rows[0]) if len(rows) == 1 and rows[0].is_enabled else None
         if (
@@ -117,11 +125,14 @@ class GeminiToolScope:
             or (stream and not mapping.public.streaming)
             or (tools and not mapping.public.tools)
             or (vision and not mapping.public.vision)
+            or (image_operation is not None and not mapping.public.permits_image(image_operation))
         ):
             raise ClientPayloadError(
                 "The selected Gemini model is unavailable for this input.",
                 param="model",
-                code="gemini_vision_unsupported" if vision else "gemini_model_unavailable",
+                code="gemini_image_unsupported"
+                if image_operation
+                else ("gemini_vision_unsupported" if vision else "gemini_model_unavailable"),
             )
 
 
@@ -137,6 +148,7 @@ class GeminiToolTurn:
     stream: bool
     vision: bool
     requires_tools: bool
+    image_operation: GeminiImageOperation | None = None
 
     @property
     def json_bytes(self) -> bytes:
@@ -378,6 +390,7 @@ class GeminiToolHistory:
         request: ResponsesRequest,
         *,
         verified_images: Mapping[str, tuple[str, str]] | None = None,
+        image_operation: GeminiImageOperation | None = None,
     ) -> GeminiToolTurn:
         owner = scope.owner
         labels = (
@@ -445,6 +458,17 @@ class GeminiToolHistory:
                     raise _invalid()
                 contents.append(message)
                 prefix.update(raw)
+        if image_operation is not None:
+            if (
+                image_operation not in ("generation", "edit")
+                or len(contents) != 1
+                or fields
+                or request.tools
+                or parents
+                or len(verified_images or {}) != int(image_operation == "edit")
+            ):
+                raise _invalid()
+            fields["generationConfig"] = {"responseModalities": ["IMAGE"]}
         fields["contents"] = contents
         body = _history_bytes(fields)
         if len(body) > _MAX_HISTORY_BYTES:
@@ -458,8 +482,9 @@ class GeminiToolHistory:
             functions=functions,
             parallel=request.parallel_tool_calls is not False,
             stream=request.stream is True,
-            vision=bool(verified_images),
+            vision=bool(verified_images) and image_operation is None,
             requires_tools=bool(request.tools or parents),
+            image_operation=image_operation,
         )
 
     def stage(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Literal
 
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
 from app.db.models import ModelSource, ModelSourceModel
@@ -55,12 +56,20 @@ def matches_gemini_project(source: ModelSource, project: str) -> bool:
     )
 
 
+type GeminiImageOperation = Literal["generation", "edit"]
+
+
 @dataclass(frozen=True, slots=True)
 class GeminiModel:
     name: str
     streaming: bool = True
     tools: bool = False
     vision: bool = False
+    image_generation: bool = False
+    image_edit: bool = False
+
+    def permits_image(self, operation: GeminiImageOperation) -> bool:
+        return (operation == "generation" and self.image_generation) or (operation == "edit" and self.image_edit)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -78,8 +87,17 @@ def stored_gemini_mapping(row: ModelSourceModel) -> GeminiMapping | None:
     except GeminiWireError:
         return None
     upstream = data.get("upstream_model")
-    if data.keys() != {"upstream_model"} or not isinstance(upstream, str) or not valid_gemini_slug(upstream):
+    generation = data.get("image_generation", False)
+    edit = data.get("image_edit", False)
+    if (
+        data.keys() - {"upstream_model", "image_generation", "image_edit"}
+        or not isinstance(upstream, str)
+        or not valid_gemini_slug(upstream)
+        or not isinstance(generation, bool)
+        or not isinstance(edit, bool)
+    ):
         return None
     return GeminiMapping(
-        GeminiModel(row.model, row.supports_streaming, row.supports_tools, row.supports_vision), upstream
+        GeminiModel(row.model, row.supports_streaming, row.supports_tools, row.supports_vision, generation, edit),
+        upstream,
     )

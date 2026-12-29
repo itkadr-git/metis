@@ -1199,8 +1199,11 @@ class ApiKeysService:
         service_tier: str | None = None,
         cost_microdollars: int | None = None,
         cache_write_input_tokens: int = 0,
+        unpriced: bool = False,
     ) -> bool:
-        """Return whether the reservation was finalized or was already finalized."""
+        """Finalize once; explicitly unpriced usage cannot settle a dollar limit."""
+        if unpriced and cost_microdollars is not None:
+            raise ValueError("An unpriced reservation cannot have a price override")
         for attempt in range(_SQLITE_BUSY_RETRY_ATTEMPTS):
             try:
                 return await self._settle_usage_reservation(
@@ -1213,6 +1216,7 @@ class ApiKeysService:
                     status="finalized",
                     cache_write_input_tokens=cache_write_input_tokens,
                     cost_microdollars_override=cost_microdollars,
+                    unpriced=unpriced,
                 )
             except OperationalError as exc:
                 await self._repository.rollback()
@@ -1276,10 +1280,13 @@ class ApiKeysService:
         status: str,
         cost_microdollars_override: int | None = None,
         cache_write_input_tokens: int | None = None,
+        unpriced: bool = False,
     ) -> bool:
         async with sqlite_writer_section():
             reservation = await self._repository.get_usage_reservation(reservation_id)
             while reservation is not None:
+                if unpriced and any(item.limit_type == LimitType.COST_USD for item in reservation.items):
+                    return False
                 source_status = reservation.status
                 if source_status == status:
                     return True
@@ -1305,10 +1312,9 @@ class ApiKeysService:
             effective_input_tokens = input_tokens or 0
             effective_output_tokens = output_tokens or 0
             effective_cached_input_tokens = cached_input_tokens or 0
-            cost_microdollars = (
-                cost_microdollars_override
-                if cost_microdollars_override is not None
-                else _calculate_cost_microdollars(
+            cost_microdollars = cost_microdollars_override
+            if cost_microdollars is None and not unpriced:
+                cost_microdollars = _calculate_cost_microdollars(
                     model,
                     effective_input_tokens,
                     effective_output_tokens,
@@ -1316,7 +1322,6 @@ class ApiKeysService:
                     service_tier,
                     cache_write_input_tokens=cache_write_input_tokens or 0,
                 )
-            )
 
             try:
                 for item in reservation.items:
@@ -1326,7 +1331,7 @@ class ApiKeysService:
                             item.limit_type,
                             input_tokens=effective_input_tokens,
                             output_tokens=effective_output_tokens,
-                            cost_microdollars=cost_microdollars,
+                            cost_microdollars=cost_microdollars or 0,
                             model=reservation.model,
                             cached_input_tokens=effective_cached_input_tokens,
                             service_tier=reservation.credit_service_tier,

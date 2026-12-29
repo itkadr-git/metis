@@ -27,6 +27,7 @@ from app.modules.model_sources.forwarding import (
     SourceUsageHolder,
     _usage_from_responses_payload,
 )
+from app.modules.model_sources.gemini_images import GeminiImageResult, InspectGeminiRaster
 from app.modules.model_sources.gemini_tools import (
     GEMINI_MAX_PARTS,
     GeminiProjectionError,
@@ -182,7 +183,9 @@ class GeminiResponsesProjector:
         usage_holder: SourceUsageHolder,
         *,
         clock: Clock = REAL_CLOCK,
+        inspect_raster: InspectGeminiRaster | None = None,
     ) -> None:
+        self._image = GeminiImageResult(inspect_raster) if turn.image_operation else None
         self._history = history
         self._turn = turn
         self._holder = usage_holder
@@ -244,6 +247,7 @@ class GeminiResponsesProjector:
             return []
         self._terminal = self._response("failed", [], failure)
         self._holder.terminal_failure = failure
+        self._image = None
         self._parts.clear()
         self._text.clear()
         return self._emit([{"type": "response.failed", "response": self._terminal}])
@@ -305,6 +309,9 @@ class GeminiResponsesProjector:
             return self.fail(_INVALID)
 
     def _content(self, parts: JsonValue) -> list[bytes]:
+        if self._image is not None:
+            self._image.feed(parts)
+            return self._emit([])
         if not isinstance(parts, list) or len(self._parts) + len(parts) > GEMINI_MAX_PARTS:
             raise GeminiProjectionError()
         validate_passthrough_depth(parts)
@@ -389,11 +396,41 @@ class GeminiResponsesProjector:
         batch = self._prepare_final()
         return self._publish(batch) if isinstance(batch, _FinalBatch) else batch
 
+    async def _finish_image(
+        self,
+        image: GeminiImageResult,
+        settle: SettleGeminiUsage,
+        revalidate: Callable[[], Awaitable[SourceTerminalFailure | None]],
+    ) -> list[bytes]:
+        if self._reason != "STOP":
+            return self.fail(_TRUNCATED if self._reason is None else _FAILED)
+        terminal = self._response("completed", [])
+        self._holder.usage = _usage_from_responses_payload(terminal)
+        if failure := await settle(self._holder.usage):
+            return self.fail(failure)
+        item = await image.item()
+        if item is None:
+            return self.fail(_INVALID)
+        terminal["output"] = [item]
+        if self._usage is not None:
+            terminal["tool_usage"] = {"image_gen": self._usage}
+        events: list[_Event] = [{"type": "response.completed", "response": terminal}]
+        try:
+            frames = self._encode(events)
+        except GeminiProjectionError:
+            return self.fail(_INVALID)
+        if failure := await revalidate():
+            return self.fail(failure)
+        self._image = None
+        return self._publish(_FinalBatch(terminal, None, events, frames))
+
     async def finish_settled(
         self,
         settle: SettleGeminiUsage,
         revalidate: Callable[[], Awaitable[SourceTerminalFailure | None]],
     ) -> list[bytes]:
+        if self._image is not None:
+            return await self._finish_image(self._image, settle, revalidate)
         batch = self._prepare_final()
         if not isinstance(batch, _FinalBatch):
             return batch

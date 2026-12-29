@@ -21,6 +21,7 @@ from app.core.utils.json_guards import is_json_mapping
 from app.db.models import ModelSource
 from app.modules.account_providers.serving import ProviderServingPool
 from app.modules.model_sources.forwarding import SourceTerminalFailure
+from app.modules.model_sources.gemini_mapping import GeminiImageOperation
 from app.modules.model_sources.gemini_source import GeminiProjectSource
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.model_sources.gemini_transport import (
@@ -34,6 +35,7 @@ from app.modules.model_sources.gemini_transport import (
 from app.modules.model_sources.gemini_vision import GeminiVisionCheck
 from app.modules.proxy.gemini_dispatch import gemini_dispatch, observe_gemini_frames, settle_gemini_usage
 from app.modules.proxy.gemini_label import make_label_request, matches_label
+from app.modules.proxy.gemini_raster import inspect_gemini_raster
 from app.modules.proxy.image_results import verified_raster
 from app.modules.proxy.inline_images import (
     INLINE_IMAGE_MAX_BYTES,
@@ -58,10 +60,23 @@ def _too_large() -> ClientPayloadError:
     return ClientPayloadError("Gemini image input exceeds local limits.", param="input", code="payload_too_large")
 
 
-def _check_mapping(source: ModelSource, scope: GeminiToolScope, request: ResponsesRequest, *, vision: bool) -> None:
+def _check_mapping(
+    source: ModelSource,
+    scope: GeminiToolScope,
+    request: ResponsesRequest,
+    *,
+    vision: bool,
+    image_operation: GeminiImageOperation | None,
+) -> None:
     if request.model != scope.public_model:
         raise ClientPayloadError("The selected Gemini model changed.", param="model", code="gemini_model_unavailable")
-    scope.require_mapping(source, stream=request.stream is True, vision=vision, tools=bool(request.tools))
+    scope.require_mapping(
+        source,
+        stream=request.stream is True,
+        vision=vision and image_operation is None,
+        tools=bool(request.tools),
+        image_operation=image_operation,
+    )
 
 
 def _image_urls(request: ResponsesRequest) -> tuple[str, ...]:
@@ -142,17 +157,24 @@ def _verified_images(urls: tuple[str, ...]) -> Mapping[str, tuple[str, str]]:
 
 
 async def prepare_gemini_request(
-    history: GeminiToolHistory, scope: GeminiToolScope, request: ResponsesRequest, *, source: ModelSource
+    history: GeminiToolHistory,
+    scope: GeminiToolScope,
+    request: ResponsesRequest,
+    *,
+    source: ModelSource,
+    image_operation: GeminiImageOperation | None = None,
 ) -> GeminiToolTurn:
     urls = _image_urls(request)
-    _check_mapping(source, scope, request, vision=bool(urls))
+    if image_operation is not None and len(urls) != int(image_operation == "edit"):
+        raise _invalid()
+    _check_mapping(source, scope, request, vision=bool(urls), image_operation=image_operation)
     if not urls:
-        return history.prepare(scope, request)
+        return history.prepare(scope, request, image_operation=image_operation)
     images = await to_thread.run_sync(_verified_images, urls, limiter=image_worker_limiter())
-    _check_mapping(source, scope, request, vision=True)
+    _check_mapping(source, scope, request, vision=True, image_operation=image_operation)
     if urls != _image_urls(request):
         raise _invalid()
-    return history.prepare(scope, request, verified_images=images)
+    return history.prepare(scope, request, verified_images=images, image_operation=image_operation)
 
 
 @asynccontextmanager
@@ -198,6 +220,8 @@ async def _dispatch_turn(
     allow_direct_egress: bool,
     clock: Clock,
 ) -> AsyncGenerator[GeminiExchange, None]:
+    if turn.image_operation is not None and (check is None or check.key.operation != turn.image_operation):
+        raise gemini_error(GEMINI_ACCESS_CHANGED)
     require_gemini_ready(pool, turn.scope)
     warmup = check is not None and not check.verified
     async with gemini_dispatch(project, downstream, access, request, turn, clock, warmup=warmup) as owner:
@@ -210,7 +234,10 @@ async def _dispatch_turn(
             allow_direct_egress=allow_direct_egress,
             scheduler=project.scheduler,
             clock=clock,
-            settle_usage=lambda usage: settle_gemini_usage(owner, usage, stream=turn.stream),
+            settle_usage=lambda usage: settle_gemini_usage(
+                owner, usage, stream=turn.stream and turn.image_operation is None
+            ),
+            inspect_raster=inspect_gemini_raster if turn.image_operation else None,
             on_route=owner.record_provider_route,
             defer_failure_health=owner.defer_failure_health,
         ) as exchange:

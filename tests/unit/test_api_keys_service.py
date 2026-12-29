@@ -2512,6 +2512,36 @@ async def test_release_usage_reservation_restores_reserved_counter() -> None:
     assert (await repo.get_limits_by_key(created.id))[0].current_value == 4
 
 
+@pytest.mark.asyncio
+async def test_unpriced_usage_cannot_settle_dollar_limit() -> None:
+    repo = _FakeApiKeysRepository()
+    service = ApiKeysService(repo)
+    created = await service.create_key(
+        ApiKeyCreateData(
+            name="unpriced-key",
+            allowed_models=None,
+            expires_at=None,
+            limits=[LimitRuleInput(limit_type="cost_usd", limit_window="weekly", max_value=100_000_000)],
+        )
+    )
+    reservation = await service.enforce_limits_for_request(created.id, request_model="gpt-5.1")
+    assert reservation is not None and reservation.has_cost_limit
+    with pytest.raises(ValueError):
+        await service.finalize_usage_reservation(
+            reservation.reservation_id,
+            model="gpt-5.1",
+            input_tokens=3,
+            output_tokens=1,
+            unpriced=True,
+            cost_microdollars=1,
+        )
+    assert not await service.finalize_usage_reservation(
+        reservation.reservation_id, model="gpt-5.1", input_tokens=3, output_tokens=1, unpriced=True
+    )
+    assert await service.release_usage_reservation(reservation.reservation_id)
+    assert (await repo.get_limits_by_key(created.id))[0].current_value == 0
+
+
 _ANCHORED_BUDGET = ApiKeyRequestUsageBudget(input_tokens=None, output_tokens=None)
 
 

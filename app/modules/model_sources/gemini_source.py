@@ -26,6 +26,7 @@ from app.modules.model_sources.gemini_catalog import ProjectApproval, approved_g
 from app.modules.model_sources.gemini_mapping import (
     GEMINI_API_BASE,
     GEMINI_PREFIX,
+    GeminiImageOperation,
     GeminiMapping,
     GeminiModel,
     gemini_source_id,
@@ -46,6 +47,7 @@ from app.modules.model_sources.gemini_vision import (
     GeminiVisionCheck,
     GeminiVisionIndex,
     GeminiVisionKey,
+    ImageAvailability,
 )
 
 _CONFLICT = SourceTerminalFailure(409, "gemini_source_conflict", "Review the existing Gemini source and mappings.")
@@ -83,7 +85,10 @@ def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[Gemi
             not valid_gemini_name(model.name)
             or not valid_gemini_slug(item.upstream)
             or item.upstream not in confirmed
-            or any(type(flag) is not bool for flag in (model.streaming, model.tools, model.vision))
+            or any(
+                type(flag) is not bool
+                for flag in (model.streaming, model.tools, model.vision, model.image_generation, model.image_edit)
+            )
         ):
             raise gemini_error(_UNAVAILABLE)
         if model.name in names or item.upstream in upstreams:
@@ -95,6 +100,11 @@ def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[Gemi
             continue
         if previous is not None or item.upstream in reserved:
             raise gemini_error(_CONFLICT)
+        metadata: dict[str, str | bool] = {"upstream_model": item.upstream}
+        if model.image_generation:
+            metadata["image_generation"] = True
+        if model.image_edit:
+            metadata["image_edit"] = True
         additions.append(
             ModelSourceModel(
                 model=model.name,
@@ -102,7 +112,7 @@ def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[Gemi
                 supports_streaming=model.streaming,
                 supports_tools=model.tools,
                 supports_vision=model.vision,
-                raw_metadata_json=json.dumps({"upstream_model": item.upstream}, separators=(",", ":")),
+                raw_metadata_json=json.dumps(metadata, separators=(",", ":")),
             )
         )
     source.models.extend(additions)
@@ -205,7 +215,10 @@ class GeminiProjectSource:
                         and GeminiToolScope.permits(key, self.owner, source_id, row.model)
                     }
                     catalog_at = None
-                    if any(item.public.vision for item in eligible.values()):
+                    if any(
+                        item.public.vision or item.public.image_generation or item.public.image_edit
+                        for item in eligible.values()
+                    ):
                         sync = await session.get(
                             ProviderAccountModelSync, (self.owner.provider_key, self.owner.account_key)
                         )
@@ -228,20 +241,34 @@ class GeminiProjectSource:
         for name, mapping in sorted(snapshot.eligible.items()):
             model = mapping.public
             image_input = "disabled"
-            if model.vision and catalog_at is not None:
+            generation: ImageAvailability = "unsupported"
+            edit: ImageAvailability = "unsupported"
+            if catalog_at is not None and (model.vision or model.image_generation or model.image_edit):
                 scope = snapshot.scope(self.owner, name, "")
-                key = GeminiVisionKey.for_mapping(scope, rows[name], catalog_at)
-                image_input = "verified" if self.vision.verified(key) else "check_required"
-            entries.append(GeminiCatalogEntry(name, model.streaming, model.tools, image_input))
+                row = rows[name]
+                if model.vision:
+                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at)
+                    image_input = "verified" if self.vision.verified(key) else "check_required"
+                if model.image_generation:
+                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "generation")
+                    generation = "verified" if self.vision.verified(key) else "check_required"
+                if model.image_edit:
+                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "edit")
+                    edit = "verified" if self.vision.verified(key) else "check_required"
+            entries.append(GeminiCatalogEntry(name, model.streaming, model.tools, image_input, generation, edit))
         return tuple(entries)
 
     @staticmethod
-    def vision_key(scope: GeminiToolScope, access: GeminiApiAccess) -> GeminiVisionKey:
-        scope.require_mapping(access.source, stream=False, vision=True, tools=False)
+    def vision_key(
+        scope: GeminiToolScope, access: GeminiApiAccess, operation: GeminiImageOperation | None = None
+    ) -> GeminiVisionKey:
+        scope.require_mapping(
+            access.source, stream=False, vision=operation is None, tools=False, image_operation=operation
+        )
         if access.catalog_at is None:
             raise gemini_error(_UNAVAILABLE)
         row = next(row for row in access.source.models if row.model == scope.public_model)
-        return GeminiVisionKey.for_mapping(scope, row, access.catalog_at)
+        return GeminiVisionKey.for_mapping(scope, row, access.catalog_at, operation)
 
     async def select(self, key_id: str, model: str, session_id: str) -> tuple[GeminiToolScope, GeminiApiAccess]:
         snapshot = await self._snapshot(key_id)
@@ -264,7 +291,7 @@ class GeminiProjectSource:
             if current != scope or snapshot.access.catalog_at is None:
                 return None
             try:
-                key = self.vision_key(current, snapshot.access)
+                key = self.vision_key(current, snapshot.access, vision_check.key.operation)
             except ClientPayloadError:
                 return None
             if self.vision.current(key) is not vision_check:

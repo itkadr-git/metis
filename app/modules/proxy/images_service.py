@@ -15,7 +15,7 @@ import binascii
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Collection, Mapping
 from dataclasses import dataclass
 from typing import Final, cast
 
@@ -576,7 +576,7 @@ async def translate_responses_stream_to_images_stream(
     *,
     captured: dict[str, object] | None = None,
     is_edit: bool = False,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Convert a Responses SSE event stream into an OpenAI Images SSE stream.
 
     Deliver decodable previews immediately. A terminal response confirms the

@@ -1,4 +1,4 @@
-"""Replica-local evidence for image input on one authorized Gemini mapping."""
+"""Replica-local evidence for individual image operations on one authorized Gemini mapping."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from typing import Literal
 
 from app.core.clock import REAL_CLOCK, Clock
 from app.db.models import ModelSourceModel
+from app.modules.model_sources.gemini_mapping import GeminiImageOperation
 from app.modules.model_sources.gemini_tools import GeminiToolScope
+
+type ImageAvailability = Literal["unsupported", "check_required", "verified"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,8 +22,8 @@ class GeminiCatalogEntry:
     streaming: bool
     tools: bool
     image_input: Literal["disabled", "check_required", "verified"]
-    image_generation: Literal["unsupported"] = "unsupported"
-    image_edit: Literal["unsupported"] = "unsupported"
+    image_generation: ImageAvailability = "unsupported"
+    image_edit: ImageAvailability = "unsupported"
     partial_images: Literal["unsupported"] = "unsupported"
 
     @property
@@ -34,10 +37,17 @@ class GeminiVisionKey:
     catalog_at: datetime
     mapping_id: int
     mapping_updated_at: datetime
+    operation: GeminiImageOperation | None = None
 
     @classmethod
-    def for_mapping(cls, scope: GeminiToolScope, row: ModelSourceModel, catalog_at: datetime) -> GeminiVisionKey:
-        return cls(replace(scope, session_id=""), catalog_at, row.id, row.updated_at)
+    def for_mapping(
+        cls,
+        scope: GeminiToolScope,
+        row: ModelSourceModel,
+        catalog_at: datetime,
+        operation: GeminiImageOperation | None = None,
+    ) -> GeminiVisionKey:
+        return cls(replace(scope, session_id=""), catalog_at, row.id, row.updated_at, operation)
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)

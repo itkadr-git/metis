@@ -372,6 +372,7 @@ class SourceDispatch:
     log_session_factory: Callable[[], AsyncSession] | None = None
     log_conversation_ref: str | None = None
     log_request_kind: RequestKind = RequestKind.NORMAL
+    use_catalog_rates: bool = True
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
     tool_observation: GrokToolObservation | GeminiPrefixObservation | None = field(default=None, init=False, repr=False)
@@ -514,7 +515,9 @@ class SourceDispatch:
                     source=self.source,
                     model=self.model,
                     usage=usage,
-                    cost_usd_override=source_usage_cost_usd(self.source, self.model, usage),
+                    cost_usd_override=source_usage_cost_usd(self.source, self.model, usage)
+                    if self.use_catalog_rates
+                    else None,
                 ),
                 scheduler=self.scheduler,
             )
@@ -660,7 +663,9 @@ class SourceDispatch:
                     cached_input_tokens=measured_cache,
                     cache_reported=measured_cache is not None,
                     reasoning_tokens=usage.reasoning_tokens if usage is not None else None,
-                    cost_usd=source_usage_cost_usd(self.source, self.model, usage, for_log=True),
+                    cost_usd=source_usage_cost_usd(self.source, self.model, usage, for_log=True)
+                    if self.use_catalog_rates
+                    else None,
                     latency_ms=timings.latency_ms if timings is not None else None,
                     latency_first_token_ms=timings.latency_first_token_ms if timings is not None else None,
                     status=status,

@@ -111,7 +111,9 @@ async def gemini_dispatch(
     budget = estimate_api_key_request_usage(request, upstream_payload=body)
     conversation = turn.scope.conversation_ref()
     try:
-        observation = None if warmup else GEMINI_PREFIXES.stage(body, key=conversation, clock=clock)
+        observation = (
+            None if warmup or turn.image_operation else GEMINI_PREFIXES.stage(body, key=conversation, clock=clock)
+        )
     except Exception:
         logging.getLogger(__name__).warning("gemini_prefix_observation_unavailable")
         observation = None
@@ -150,7 +152,7 @@ async def gemini_dispatch(
         cost_usd_override: float | None = None,
     ) -> bool:
         confirmed = False
-        if usage is not None and cost_usd_override is not None:
+        if usage is not None and (cost_usd_override is not None or turn.image_operation is not None):
             try:
                 async with project.session_factory() as session:
                     confirmed = await ApiKeysService(ApiKeysRepository(session)).finalize_usage_reservation(
@@ -159,7 +161,10 @@ async def gemini_dispatch(
                         input_tokens=usage.input_tokens,
                         output_tokens=usage.output_tokens,
                         cached_input_tokens=usage.cached_input_tokens,
-                        cost_microdollars=calculate_cost_microdollars_from_usage(
+                        unpriced=turn.image_operation is not None,
+                        cost_microdollars=None
+                        if turn.image_operation
+                        else calculate_cost_microdollars_from_usage(
                             UsageTokens(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens), price
                         ),
                     )
@@ -190,6 +195,7 @@ async def gemini_dispatch(
             log_session_factory=project.session_factory,
             log_conversation_ref=conversation,
             log_request_kind=RequestKind.WARMUP if warmup else RequestKind.NORMAL,
+            use_catalog_rates=turn.image_operation is None,
         )
         owner.tool_observation = observation
         owner.reservation, cancellation = await _await_result_deferring_cancellation(
@@ -204,6 +210,8 @@ async def gemini_dispatch(
         if cancellation is not None:
             raise cancellation
         if owner.reservation is not None and owner.reservation.has_cost_limit:
+            if turn.image_operation:
+                raise gemini_error(_UNPRICED)
             rates = (row.input_per_1m, row.output_per_1m, price.cached_input_per_1m or 0)
             if any(rate is None or not math.isfinite(rate) or rate < 0 for rate in rates):
                 raise gemini_error(_UNPRICED)

@@ -42,6 +42,7 @@ from app.modules.model_sources.forwarding import (
     SourceUsageHolder,
     source_stream_idle_seconds,
 )
+from app.modules.model_sources.gemini_images import InspectGeminiRaster
 from app.modules.model_sources.gemini_mapping import (
     GEMINI_API_BASE,
     valid_gemini_name,
@@ -181,7 +182,11 @@ class _Guard:
                 if current != scope:
                     return GEMINI_ACCESS_CHANGED
                 scope.require_mapping(
-                    access.source, stream=self.turn.stream, vision=self.turn.vision, tools=self.turn.requires_tools
+                    access.source,
+                    stream=self.turn.stream,
+                    vision=self.turn.vision,
+                    tools=self.turn.requires_tools,
+                    image_operation=self.turn.image_operation,
                 )
                 self.history.require_current(self.turn)
         except ClientPayloadError:
@@ -525,11 +530,14 @@ async def open_gemini_exchange(
     on_route: Callable[[ServingRoute], None] | None = None,
     defer_failure_health: DeferFailureHealth | None = None,
     settle_usage: SettleGeminiUsage | None = None,
+    inspect_raster: InspectGeminiRaster | None = None,
     allow_direct_egress: bool = False,
     scheduler: Scheduler = REAL_SCHEDULER,
     clock: Clock = REAL_CLOCK,
 ) -> AsyncGenerator[GeminiExchange, None]:
     project, url = _target(turn.scope)
+    if turn.image_operation is not None and (inspect_raster is None or settle_usage is None):
+        raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE)
     guard = _Guard(history, turn, resolve_access, pool, scheduler)
     if failure := await guard.check():
         raise gemini_error(failure)
@@ -552,7 +560,7 @@ async def open_gemini_exchange(
             raise
         except TimeoutError:
             raise gemini_error(_TIMEOUT) from None
-        projector = GeminiResponsesProjector(history, turn, holder, clock=clock)
+        projector = GeminiResponsesProjector(history, turn, holder, clock=clock, inspect_raster=inspect_raster)
         frames = _frames(response, guard, lease, projector, holder, clock, deadline, settle_usage)
         stack.push_async_callback(frames.aclose)
         yield GeminiExchange(frames, projector, holder)
