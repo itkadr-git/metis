@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import cast
 
 from app.core.types import JsonValue
+from app.db.models import ModelSourceModel
 from app.modules.model_sources.forwarding import source_token_count
 from app.modules.model_sources.gemini_usage import gemini_responses_usage
 
@@ -85,6 +87,11 @@ class GeminiImageRates:
     @property
     def _cached_rate(self) -> float:
         return self.input_per_1m if self.cached_input_per_1m is None else self.cached_input_per_1m
+
+
+def gemini_text_priced(row: ModelSourceModel) -> bool:
+    rates = (row.input_per_1m, row.output_per_1m, row.cached_input_per_1m or 0)
+    return all(rate is not None and math.isfinite(rate) and rate >= 0 for rate in rates)
 
 
 def parse_image_rates(value: JsonValue) -> GeminiImageRates | None:

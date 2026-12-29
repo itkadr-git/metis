@@ -410,6 +410,12 @@ class ApiKeyData:
     assigned_source_ids: list[str] = field(default_factory=list)
     pooled_credits: "PooledCreditData | None" = None
 
+    def has_cost_limit_for(self, model: str) -> bool:
+        return any(
+            limit.limit_type == LimitType.COST_USD and _limit_applies_for_request(limit, request_model=model)
+            for limit in self.limits
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ApiKeyCreatedData(ApiKeyData):
@@ -1946,7 +1952,7 @@ def _rate_limit_exceeded_error(limit: ApiKeyLimit) -> ApiKeyRateLimitExceededErr
     )
 
 
-def _limit_applies_for_request(limit: ApiKeyLimit, *, request_model: str | None) -> bool:
+def _limit_applies_for_request(limit: ApiKeyLimit | LimitRuleData, *, request_model: str | None) -> bool:
     if limit.model_filter is None:
         return True
     if request_model is None:

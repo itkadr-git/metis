@@ -165,6 +165,7 @@ from app.core.openai.images import (
 )
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+    MODEL_SOURCE_KIND_GEMINI_API,
     MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
     UpstreamModel,
     get_model_registry,
@@ -4507,8 +4508,18 @@ def _to_model_list_item(
                     "supports_tool_use": model.supports_parallel_tool_calls,
                     "modalities": {"input": list(model.input_modalities), "output": ["text"]},
                 }
-                if model.source_kind in (MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION)
+                if model.source_kind
+                in (
+                    MODEL_SOURCE_KIND_GROK_SUBSCRIPTION,
+                    MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
+                    MODEL_SOURCE_KIND_GEMINI_API,
+                )
                 else {"api_types": ["chat_completions"]}
+            ),
+            **(
+                {"supports_image_in": _v1_supports_vision(model)}
+                if model.source_kind == MODEL_SOURCE_KIND_GEMINI_API
+                else {}
             ),
             "capabilities": _v1_model_capabilities(model, context_window=context_window),
             "context_length": context_window,
@@ -4715,6 +4726,14 @@ def _v1_model_capabilities(model: UpstreamModel, *, context_window: int) -> dict
         "supports_vision": _v1_supports_vision(model),
         "supports_tool_use": model.supports_parallel_tool_calls,
         "supports_streaming": supports_streaming,
+        **(
+            {
+                flag: model.raw.get(flag) is True
+                for flag in ("supports_image_generation", "supports_image_edit", "supports_partial_images")
+            }
+            if model.source_kind == MODEL_SOURCE_KIND_GEMINI_API
+            else {}
+        ),
         "input_modalities": list(model.input_modalities),
         "output_modalities": ["text"],
     }

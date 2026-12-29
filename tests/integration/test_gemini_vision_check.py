@@ -307,7 +307,9 @@ async def test_duplicate_check_does_not_replace_pending_or_leak_to_another_key(
             first = group.create_task(_check(case, project))
             try:
                 await asyncio.wait_for(started.wait(), 5)
-                assert not (await project.discover(_KEY))[0].vision
+                (entry,) = await project.discover(_KEY)
+                assert not entry.vision and entry.image_input == "checking"
+                assert "идёт" in entry.unavailable_reason("image_input")
                 with pytest.raises(ModelSourceForwardingError) as duplicate:
                     await _check(case, project)
                 assert _code(duplicate.value) == "gemini_vision_check_busy"

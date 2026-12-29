@@ -35,7 +35,7 @@ from app.modules.model_sources.gemini_mapping import (
     valid_gemini_name,
     valid_gemini_slug,
 )
-from app.modules.model_sources.gemini_pricing import GeminiImageRates
+from app.modules.model_sources.gemini_pricing import GeminiImageRates, gemini_text_priced
 from app.modules.model_sources.gemini_tools import GeminiToolScope
 from app.modules.model_sources.gemini_transport import (
     GEMINI_LOOKUP_UNAVAILABLE,
@@ -49,6 +49,7 @@ from app.modules.model_sources.gemini_vision import (
     GeminiVisionIndex,
     GeminiVisionKey,
     ImageAvailability,
+    ImageInputAvailability,
 )
 
 _CONFLICT = SourceTerminalFailure(409, "gemini_source_conflict", "Review the existing Gemini source and mappings.")
@@ -245,22 +246,37 @@ class GeminiProjectSource:
         entries: list[GeminiCatalogEntry] = []
         for name, mapping in sorted(snapshot.eligible.items()):
             model = mapping.public
-            image_input = "disabled"
+            row = rows[name]
+            needs_price = snapshot.access.key.has_cost_limit_for(name)
+            text_allowed = not needs_price or gemini_text_priced(row)
+            output_allowed = not needs_price or mapping.image_rates is not None
+            image_input: ImageInputAvailability = "disabled"
             generation: ImageAvailability = "unsupported"
             edit: ImageAvailability = "unsupported"
             if catalog_at is not None and (model.vision or model.image_generation or model.image_edit):
                 scope = snapshot.scope(self.owner, name, "")
-                row = rows[name]
                 if model.vision:
                     key = GeminiVisionKey.for_mapping(scope, row, catalog_at)
-                    image_input = "verified" if self.vision.verified(key) else "check_required"
+                    image_input = self.vision.state(key) if text_allowed else "pricing_unavailable"
                 if model.image_generation:
                     key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "generation", mapping.image_rates)
-                    generation = "verified" if self.vision.verified(key) else "check_required"
+                    generation = self.vision.state(key) if output_allowed else "pricing_unavailable"
                 if model.image_edit:
                     key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "edit", mapping.image_rates)
-                    edit = "verified" if self.vision.verified(key) else "check_required"
-            entries.append(GeminiCatalogEntry(name, model.streaming, model.tools, image_input, generation, edit))
+                    edit = self.vision.state(key) if output_allowed else "pricing_unavailable"
+            entries.append(
+                GeminiCatalogEntry(
+                    name,
+                    model.streaming,
+                    model.tools,
+                    image_input,
+                    generation,
+                    edit,
+                    responses="available" if text_allowed else "pricing_unavailable",
+                    context_window=row.context_window,
+                    max_output_tokens=row.max_output_tokens,
+                )
+            )
         return tuple(entries)
 
     @staticmethod

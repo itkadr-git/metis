@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION,
@@ -15,6 +15,9 @@ from app.core.types import JsonValue
 from app.core.usage.pricing import ModelPrice, UsageTokens, exact_cost_microdollars_from_usage
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
+
+if TYPE_CHECKING:
+    from app.modules.model_sources.gemini_source import GeminiProjectSource
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
 
@@ -79,7 +82,59 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
     raw.pop("supports_compaction", None)
     if source.kind == MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION:
         raw.pop(GROK_UPSTREAM_MODEL_METADATA_KEY, None)
-    context_window = source_model.context_window or DEFAULT_SOURCE_CONTEXT_WINDOW
+    return _source_catalog_model(
+        name=source_model.model,
+        display_name=source_model.display_name or source_model.model,
+        context_window=source_model.context_window or DEFAULT_SOURCE_CONTEXT_WINDOW,
+        max_output_tokens=source_model.max_output_tokens,
+        streaming=source_model.supports_streaming,
+        vision=source_model.supports_vision,
+        tools=source_model.supports_tools,
+        kind=source.kind,
+        source_id=source.id,
+        raw=raw,
+    )
+
+
+async def list_gemini_catalog_models(project: GeminiProjectSource, key_id: str) -> list[UpstreamModel]:
+    """Project one approved inventory for internal Responses clients, without forwarding row metadata."""
+    return [
+        _source_catalog_model(
+            name=entry.name,
+            display_name=entry.name,
+            context_window=entry.context_window or DEFAULT_SOURCE_CONTEXT_WINDOW,
+            max_output_tokens=entry.max_output_tokens,
+            streaming=entry.streaming,
+            vision=entry.vision,
+            tools=entry.tools,
+            kind=MODEL_SOURCE_KIND_GEMINI_API,
+            source_id=None,
+            raw={
+                "supports_image_generation": entry.image_generation == "verified",
+                "supports_image_edit": entry.image_edit == "verified",
+                "supports_partial_images": False,
+            },
+        )
+        for entry in await project.discover(key_id)
+        if entry.responses == "available"
+        and (entry.context_window is None or entry.context_window > 0)
+        and (entry.max_output_tokens is None or entry.max_output_tokens > 0)
+    ]
+
+
+def _source_catalog_model(
+    *,
+    name: str,
+    display_name: str,
+    context_window: int,
+    max_output_tokens: int | None,
+    streaming: bool,
+    vision: bool,
+    tools: bool,
+    kind: str,
+    source_id: str | None,
+    raw: dict[str, JsonValue],
+) -> UpstreamModel:
     raw.setdefault("visibility", "list")
     raw.setdefault("shell_type", "shell_command")
     raw.setdefault("max_context_window", context_window)
@@ -89,16 +144,15 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
     raw.setdefault("supports_search_tool", False)
     raw.setdefault("use_responses_lite", False)
     raw.setdefault("experimental_supported_tools", [])
-    if source_model.max_output_tokens is not None:
-        raw["max_output_tokens"] = source_model.max_output_tokens
-    raw["supports_streaming"] = source_model.supports_streaming
+    if max_output_tokens is not None:
+        raw["max_output_tokens"] = max_output_tokens
+    raw["supports_streaming"] = streaming
     # source_kind/source_id stay on the UpstreamModel fields only: raw is
     # copied into client-visible payloads (codex models "extra"), and internal
     # source identifiers must not leak to proxy clients.
     raw["model_provider"] = "codex-lb"
 
-    input_modalities = ("text", "image") if source_model.supports_vision else ("text",)
-    display_name = source_model.display_name or source_model.model
+    input_modalities = ("text", "image") if vision else ("text",)
     # The dashboard's single Reasoning switch is the master gate: it is the
     # only reasoning control an operator has in the UI, so a model with it off
     # must not advertise efforts it will never be allowed to use. Keeping the
@@ -112,7 +166,7 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
     )
     base_instructions = raw.get("base_instructions")
     return UpstreamModel(
-        slug=source_model.model,
+        slug=name,
         display_name=display_name,
         description=display_name,
         base_instructions=base_instructions if isinstance(base_instructions, str) else "",
@@ -124,13 +178,13 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
         support_verbosity=False,
         default_verbosity=None,
         prefer_websockets=False,
-        supports_parallel_tool_calls=source_model.supports_tools,
+        supports_parallel_tool_calls=tools,
         supported_in_api=True,
         minimal_client_version=None,
         priority=0,
         available_in_plans=frozenset(),
-        source_kind=source.kind,
-        source_id=source.id,
+        source_kind=kind,
+        source_id=source_id,
         raw=raw,
     )
 

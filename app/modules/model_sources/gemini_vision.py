@@ -14,7 +14,9 @@ from app.modules.model_sources.gemini_mapping import GeminiImageOperation
 from app.modules.model_sources.gemini_pricing import GeminiImageRates
 from app.modules.model_sources.gemini_tools import GeminiToolScope
 
-type ImageAvailability = Literal["unsupported", "check_required", "verified"]
+type ProbeState = Literal["check_required", "checking", "verified", "pricing_unavailable"]
+type ImageAvailability = Literal["unsupported"] | ProbeState
+type ImageInputAvailability = Literal["disabled"] | ProbeState
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,14 +24,42 @@ class GeminiCatalogEntry:
     name: str
     streaming: bool
     tools: bool
-    image_input: Literal["disabled", "check_required", "verified"]
+    image_input: ImageInputAvailability
     image_generation: ImageAvailability = "unsupported"
     image_edit: ImageAvailability = "unsupported"
     partial_images: Literal["unsupported"] = "unsupported"
+    responses: Literal["available", "pricing_unavailable"] = "available"
+    context_window: int | None = None
+    max_output_tokens: int | None = None
 
     @property
     def vision(self) -> bool:
         return self.image_input == "verified"
+
+    def unavailable_reason(
+        self, action: Literal["responses", "image_input", "image_generation", "image_edit", "partial_images"]
+    ) -> str | None:
+        if action == "partial_images":
+            return "Gemini возвращает только готовое изображение, без промежуточных кадров."
+        state = {
+            "responses": self.responses,
+            "image_input": self.image_input,
+            "image_generation": self.image_generation,
+            "image_edit": self.image_edit,
+        }[action]
+        if state in ("verified", "available"):
+            return None
+        if state == "pricing_unavailable":
+            if action in ("responses", "image_input"):
+                return "Для ключа с денежным лимитом укажите тарифы на входные и выходные токены модели."
+            return "Для ключа с денежным лимитом укажите тарифы на работу с изображениями."
+        if state == "disabled":
+            return "Распознавание изображений отключено в настройках модели."
+        if state == "unsupported":
+            return "Для этой модели операция не включена."
+        if state == "checking":
+            return "Проверка уже идёт. Дождитесь результата."
+        return "Сначала запустите проверку этой операции для выбранной модели и ключа."
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -86,6 +116,12 @@ class GeminiVisionIndex:
             del self._checks[key]
             return None
         return check
+
+    def state(self, key: GeminiVisionKey) -> Literal["check_required", "checking", "verified"]:
+        check = self.current(key)
+        if check is None:
+            return "check_required"
+        return "verified" if check.verified else "checking"
 
     def verified(self, key: GeminiVisionKey) -> GeminiVisionCheck | None:
         check = self.current(key)

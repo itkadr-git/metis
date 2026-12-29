@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -30,6 +29,7 @@ from app.modules.model_sources.forwarding import (
     SourceTerminalFailure,
     SourceUsage,
 )
+from app.modules.model_sources.gemini_pricing import gemini_text_priced
 from app.modules.model_sources.gemini_source import GeminiProjectSource
 from app.modules.model_sources.gemini_tools import GeminiToolTurn
 from app.modules.model_sources.gemini_transport import (
@@ -221,13 +221,9 @@ async def gemini_dispatch(
         if cancellation is not None:
             raise cancellation
         if owner.reservation is not None and owner.reservation.has_cost_limit:
-            if turn.image_operation:
-                if turn.image_rates is None:
-                    raise gemini_error(_UNPRICED)
-            else:
-                rates = (row.input_per_1m, row.output_per_1m, price.cached_input_per_1m or 0)
-                if any(rate is None or not math.isfinite(rate) or rate < 0 for rate in rates):
-                    raise gemini_error(_UNPRICED)
+            priced = turn.image_rates is not None if turn.image_operation else gemini_text_priced(row)
+            if not priced:
+                raise gemini_error(_UNPRICED)
         if await downstream.is_disconnected():
             raise ClientDisconnect()
         yield owner

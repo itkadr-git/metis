@@ -176,7 +176,8 @@ async def test_future_sources_stay_out_of_catalogs_even_for_assigned_keys(async_
         assert visible in ids, path
         assert ids.isdisjoint(archived.values()), path
         assert gemini not in ids, path
-    for model in archived.values():
+        assert all(row.get("slug") != gemini for row in body.get("models", [])), path
+    for model in (*archived.values(), gemini):
         detail = await async_client.get(f"/v1/models/{model}", headers=headers)
         assert detail.status_code == 404
         assert detail.json()["error"]["code"] == "model_not_found"

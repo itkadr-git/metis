@@ -191,7 +191,13 @@ The [internal project path](spec.md#requirement-gemini-dispatch-applies-provider
 
 A stored vision flag permits an [explicit image reading check](spec.md#requirement-gemini-image-reading-requires-scoped-verification). `check_gemini_vision` uses a fresh synthetic PNG and ordinary project approval, limits and settlement. Every admitted check is a warmup; normal traffic reports and conversation prefix comparisons exclude it. A completed answer that misreads the label still uses the client's budget. The probe returns only the outcome or a sanitized error.
 
-The internal catalog distinguishes `disabled`, `check_required` and `verified` image input. Evidence expires after 30 minutes by default, is bounded to 2048 entries per replica and follows the exact grant, project, client access, mapping and successful inventory observation, across sessions. A restart, fresh catalog observation or eviction requires an explicit new check. Discovery never triggers it. The adapter reports generation and editing separately. Partial frames are unsupported.
+Evidence expires after 30 minutes by default, is bounded to 2048 entries per replica and follows the exact grant, project, client access, mapping and successful inventory observation, across sessions. A restart, fresh catalog observation or eviction requires an explicit new check. Discovery never triggers it.
+
+### Internal client catalog
+
+The [operation view](spec.md#requirement-gemini-catalog-views-respect-each-operations-prerequisites) distinguishes disabled input, unsupported output, `check_required`, `checking`, `verified` and `pricing_unavailable`. The action's Russian explanation comes from `unavailable_reason`. For example, enabling a USD limit on `gemini/example` after a successful generation check suppresses generation if the mapping has only text rates. Text and verified reading can still work. Limits on other aliases do not apply. This is a local capability snapshot; actual limits, permissions and provider capacity are checked during dispatch.
+
+`list_gemini_catalog_models` builds an internal Responses view for one project and key. It uses the [existing catalog serializers](../model-catalog-compat/spec.md), including positive context budgets and the streaming-only native list. Managed clients read `protocol: "response"`, `limit.context`, `supports_tool_use` and `modalities.input`. The image-input flag `supports_image_in` follows the same scoped check. `supports_image_generation` and `supports_image_edit` describe the separate Images adapter. The Responses output remains text, with no hosted image tool or previews. The [release gate](../subscription-release-scope/spec.md) keeps project discovery separate from public registration.
 
 ## Gemini image output
 
