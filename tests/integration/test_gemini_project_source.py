@@ -30,6 +30,7 @@ from app.modules.model_sources import gemini_transport as transport
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
 from app.modules.model_sources.gemini_mapping import GEMINI_API_BASE, GeminiMapping, GeminiModel, gemini_source_id
 from app.modules.model_sources.gemini_source import GeminiProjectSource
+from app.modules.model_sources.gemini_vision import GeminiCatalogEntry
 from app.modules.proxy.gemini_input import open_gemini_source
 from tests.integration.model_source_helpers import stub_source_upstreams
 from tests.integration.test_gemini_transport import _ACCOUNT, _NAME, _NATIVE, _PROJECT, _USAGE, _code
@@ -44,6 +45,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _KEY = "local-key"
 _PUBLIC = GeminiModel(_NAME, tools=True, vision=True)
 _ALIAS = GeminiMapping(_PUBLIC, _NATIVE)
+_UNVERIFIED = GeminiCatalogEntry(_NAME, streaming=True, tools=True, image_input="check_required")
 
 
 @pytest.fixture
@@ -114,7 +116,7 @@ async def test_setup_preserves_operator_choices_and_does_not_assign(case, projec
         await ApiKeysRepository(session).replace_source_assignments(_KEY, [source_id])
     assert await project.configure() == source_id
     assert await project.configure((_ALIAS,)) == source_id
-    assert await project.discover(_KEY) == (GeminiModel("gemini/native-2"),)
+    assert await project.discover(_KEY) == (GeminiCatalogEntry("gemini/native-2", True, False, "disabled"),)
     async with session_factory() as session:
         saved = await session.get(ModelSource, source_id)
         assert saved is not None
@@ -168,7 +170,7 @@ async def test_default_mapping_requires_explicit_tool_support(case, project, ses
     source_id = await project.configure()
     await _key(session_factory, source_id)
     name = f"gemini/{_NATIVE}"
-    assert await project.discover(_KEY) == (GeminiModel(name),)
+    assert await project.discover(_KEY) == (GeminiCatalogEntry(name, True, False, "disabled"),)
 
     def forbidden(*args, **kwargs):
         pytest.fail("unsupported tool request reached HTTP")
@@ -206,7 +208,7 @@ async def test_same_alias_reaches_only_the_selected_project(
     second_id = await second.configure((GeminiMapping(_PUBLIC, "other-model"),))
     assert first_id != second_id
     await _key(session_factory, first_id)
-    assert await project.discover(_KEY) == (_PUBLIC,) and await second.discover(_KEY) == ()
+    assert await project.discover(_KEY) == (_UNVERIFIED,) and await second.discover(_KEY) == ()
     with pytest.raises(ModelSourceForwardingError):
         await second.select(_KEY, _NAME, "local-session")
     async with session_factory() as session:
@@ -237,7 +239,7 @@ async def test_same_alias_reaches_only_the_selected_project(
             (project, _PROJECT, ACCESS, _NATIVE),
             (second, other_project, "local-second", "other-model"),
         ]:
-            assert await selected.discover(_KEY) == (_PUBLIC,)
+            assert await selected.discover(_KEY) == (_UNVERIFIED,)
             async with _open(case, selected, _request(stream, v1)) as exchange:
                 frames = [frame async for frame in exchange.frames]
                 for private in (native, expected_project, expected_token, first_id, second_id, "upstream_model"):
@@ -275,7 +277,7 @@ async def test_stored_permissions_narrow_discovery_and_dispatch(
 ):
     source_id = await project.configure((_ALIAS,))
     await _key(session_factory, source_id)
-    assert await project.discover(_KEY) == (_PUBLIC,)
+    assert await project.discover(_KEY) == (_UNVERIFIED,)
     async with session_factory() as session:
         key = await session.get(ApiKey, _KEY)
         source = await session.get(ModelSource, source_id)

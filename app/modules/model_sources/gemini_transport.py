@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from math import ceil
 from typing import TYPE_CHECKING, Any
 
@@ -88,6 +89,7 @@ class GeminiApiAccess:
     key: ApiKeyData
     source: ModelSource
     approved_api_project: str | None
+    catalog_at: datetime | None = None
 
 
 type ResolveAccess = Callable[[], Awaitable[GeminiApiAccess | None]]

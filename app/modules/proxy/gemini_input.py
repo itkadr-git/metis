@@ -6,6 +6,8 @@ import base64
 import struct
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing, asynccontextmanager
+from typing import Literal
+from uuid import uuid4
 
 from anyio import to_thread
 from fastapi import Request
@@ -18,10 +20,20 @@ from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.core.utils.json_guards import is_json_mapping
 from app.db.models import ModelSource
 from app.modules.account_providers.serving import ProviderServingPool
+from app.modules.model_sources.forwarding import SourceTerminalFailure
 from app.modules.model_sources.gemini_source import GeminiProjectSource
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
-from app.modules.model_sources.gemini_transport import GeminiExchange, open_gemini_exchange, require_gemini_ready
+from app.modules.model_sources.gemini_transport import (
+    GEMINI_ACCESS_CHANGED,
+    GeminiApiAccess,
+    GeminiExchange,
+    gemini_error,
+    open_gemini_exchange,
+    require_gemini_ready,
+)
+from app.modules.model_sources.gemini_vision import GeminiVisionCheck
 from app.modules.proxy.gemini_dispatch import gemini_dispatch, observe_gemini_frames, settle_gemini_usage
+from app.modules.proxy.gemini_label import make_label_request, matches_label
 from app.modules.proxy.image_results import verified_raster
 from app.modules.proxy.inline_images import (
     INLINE_IMAGE_MAX_BYTES,
@@ -159,13 +171,41 @@ async def open_gemini_source(
 ) -> AsyncGenerator[GeminiExchange, None]:
     scope, access = await project.select(api_key_id, request.model, session_id)
     turn = await prepare_gemini_request(history, scope, request, source=access.source)
-    require_gemini_ready(pool, scope)
-    async with gemini_dispatch(project, downstream, access, request, turn, clock) as owner:
+    check = None
+    if turn.vision:
+        check = project.vision.verified(project.vision_key(scope, access))
+        if check is None:
+            raise ClientPayloadError(
+                "Verify image reading for this Gemini model first.", param="model", code="gemini_vision_check_required"
+            )
+    async with _dispatch_turn(
+        project, history, request, downstream, access, turn, check, pool, route, allow_direct_egress, clock
+    ) as exchange:
+        yield exchange
+
+
+@asynccontextmanager
+async def _dispatch_turn(
+    project: GeminiProjectSource,
+    history: GeminiToolHistory,
+    request: ResponsesRequest,
+    downstream: Request,
+    access: GeminiApiAccess,
+    turn: GeminiToolTurn,
+    check: GeminiVisionCheck | None,
+    pool: ProviderServingPool,
+    route: ResolvedUpstreamRoute | None,
+    allow_direct_egress: bool,
+    clock: Clock,
+) -> AsyncGenerator[GeminiExchange, None]:
+    require_gemini_ready(pool, turn.scope)
+    warmup = check is not None and not check.verified
+    async with gemini_dispatch(project, downstream, access, request, turn, clock, warmup=warmup) as owner:
         async with open_gemini_exchange(
             history,
             turn,
             pool=pool,
-            resolve_access=lambda: project.resolve(scope),
+            resolve_access=lambda: project.resolve(turn.scope, vision_check=check),
             route=route,
             allow_direct_egress=allow_direct_egress,
             scheduler=project.scheduler,
@@ -176,3 +216,44 @@ async def open_gemini_source(
         ) as exchange:
             async with aclosing(observe_gemini_frames(owner, exchange, stream=turn.stream)) as frames:
                 yield GeminiExchange(frames, exchange.projector, exchange.usage_holder)
+
+
+async def check_gemini_vision(
+    project: GeminiProjectSource,
+    model: str,
+    *,
+    downstream: Request,
+    api_key_id: str,
+    pool: ProviderServingPool,
+    route: ResolvedUpstreamRoute | None,
+    stream: bool = False,
+    allow_direct_egress: bool = False,
+    clock: Clock = REAL_CLOCK,
+) -> Literal["verified", "mismatch", "incomplete"]:
+    scope, access = await project.select(api_key_id, model, uuid4().hex)
+    key = project.vision_key(scope, access)
+    require_gemini_ready(pool, scope)
+    history = GeminiToolHistory(clock=clock)
+    request, expected = await make_label_request(model, stream=stream)
+    turn = await prepare_gemini_request(history, scope, request, source=access.source)
+    if not turn.vision:
+        raise gemini_error(GEMINI_ACCESS_CHANGED)
+    attempt = project.vision.begin(key)
+    if attempt is None:
+        raise gemini_error(SourceTerminalFailure(409, "gemini_vision_check_busy", "An image check is running."))
+    try:
+        async with _dispatch_turn(
+            project, history, request, downstream, access, turn, attempt, pool, route, allow_direct_egress, clock
+        ) as exchange:
+            async for _ in exchange.frames:
+                pass
+            payload = exchange.projector.completion().payload
+        if payload["status"] != "completed":
+            return "incomplete"
+        if not matches_label(payload, expected):
+            return "mismatch"
+        if await project.resolve(scope, vision_check=attempt) is None or not project.vision.confirm(attempt):
+            raise gemini_error(GEMINI_ACCESS_CHANGED)
+        return "verified"
+    finally:
+        project.vision.discard(attempt)

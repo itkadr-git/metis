@@ -189,6 +189,10 @@ The [internal project path](spec.md#requirement-gemini-dispatch-applies-provider
 
 ## Gemini image input
 
+A stored vision flag permits an [explicit image reading check](spec.md#requirement-gemini-image-reading-requires-scoped-verification). `check_gemini_vision` uses a fresh synthetic PNG and ordinary project approval, limits and settlement. Every admitted check is a warmup; normal traffic reports and conversation prefix comparisons exclude it. A completed answer that misreads the label still uses the client's budget. The probe returns only the outcome or a sanitized error.
+
+The internal catalog distinguishes `disabled`, `check_required` and `verified` image input. Evidence expires after 30 minutes by default, is bounded to 2048 entries per replica and follows the exact grant, project, client access, mapping and successful inventory observation, across sessions. A restart, fresh catalog observation or eviction requires an explicit new check. Discovery never triggers it. The adapter reports generation, editing and partial image output independently as `unsupported`.
+
 The internal [Gemini image adapter](spec.md#requirement-gemini-input-images-are-verified-and-scoped) checks the selected source and its vision mapping on both sides of decoding. It accepts inline user images at default detail, keeps PNG, JPEG and WebP bytes and converts GIF frame zero to PNG with the shared bounded decoder. It sends `inlineData` blobs in the original message order. Input media participates in the signed prefix, so a change to an earlier image requires a fresh tool exchange. A later image can be appended normally. Vision is an input capability, independent of image generation and editing.
 
 ## Gemini request translation

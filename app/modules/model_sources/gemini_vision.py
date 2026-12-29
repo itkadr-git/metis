@@ -1,0 +1,92 @@
+"""Replica-local evidence for image input on one authorized Gemini mapping."""
+
+from __future__ import annotations
+
+import math
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Literal
+
+from app.core.clock import REAL_CLOCK, Clock
+from app.db.models import ModelSourceModel
+from app.modules.model_sources.gemini_tools import GeminiToolScope
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiCatalogEntry:
+    name: str
+    streaming: bool
+    tools: bool
+    image_input: Literal["disabled", "check_required", "verified"]
+    image_generation: Literal["unsupported"] = "unsupported"
+    image_edit: Literal["unsupported"] = "unsupported"
+    partial_images: Literal["unsupported"] = "unsupported"
+
+    @property
+    def vision(self) -> bool:
+        return self.image_input == "verified"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class GeminiVisionKey:
+    scope: GeminiToolScope
+    catalog_at: datetime
+    mapping_id: int
+    mapping_updated_at: datetime
+
+    @classmethod
+    def for_mapping(cls, scope: GeminiToolScope, row: ModelSourceModel, catalog_at: datetime) -> GeminiVisionKey:
+        return cls(replace(scope, session_id=""), catalog_at, row.id, row.updated_at)
+
+
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
+class GeminiVisionCheck:
+    key: GeminiVisionKey
+    expires: float
+    verified: bool = False
+
+
+class GeminiVisionIndex:
+    def __init__(self, *, clock: Clock = REAL_CLOCK, ttl_seconds: float = 1800, capacity: int = 2048) -> None:
+        if capacity <= 0 or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ValueError("Gemini vision checks require positive bounds")
+        self._clock = clock
+        self._ttl_seconds = ttl_seconds
+        self._capacity = capacity
+        self._checks: OrderedDict[GeminiVisionKey, GeminiVisionCheck] = OrderedDict()
+
+    def begin(self, key: GeminiVisionKey) -> GeminiVisionCheck | None:
+        current = self.current(key)
+        if current is not None and not current.verified:
+            return None
+        attempt = GeminiVisionCheck(key, self._clock.monotonic() + self._ttl_seconds)
+        self._checks[key] = attempt
+        self._checks.move_to_end(key)
+        if len(self._checks) > self._capacity:
+            self._checks.popitem(last=False)
+        return attempt
+
+    def current(self, key: GeminiVisionKey) -> GeminiVisionCheck | None:
+        check = self._checks.get(key)
+        if check is not None and self._clock.monotonic() >= check.expires:
+            del self._checks[key]
+            return None
+        return check
+
+    def verified(self, key: GeminiVisionKey) -> GeminiVisionCheck | None:
+        check = self.current(key)
+        return check if check is not None and check.verified else None
+
+    def discard(self, attempt: GeminiVisionCheck) -> None:
+        if self._checks.get(attempt.key) is attempt:
+            del self._checks[attempt.key]
+
+    def confirm(self, attempt: GeminiVisionCheck) -> bool:
+        if attempt.verified or self.current(attempt.key) is not attempt:
+            return False
+        self._checks[attempt.key] = replace(attempt, verified=True)
+        return True
+
+
+GEMINI_VISION = GeminiVisionIndex()

@@ -13,8 +13,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import REAL_SCHEDULER, Scheduler
+from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
-from app.db.models import ModelSource, ModelSourceModel, ProviderAccount
+from app.db.models import ModelSource, ModelSourceModel, ProviderAccount, ProviderAccountModelSync
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import confirmed_provider_models
 from app.modules.account_providers.serving import ServingOwner
@@ -38,6 +39,13 @@ from app.modules.model_sources.gemini_transport import (
     GEMINI_LOOKUP_UNAVAILABLE,
     GeminiApiAccess,
     gemini_error,
+)
+from app.modules.model_sources.gemini_vision import (
+    GEMINI_VISION,
+    GeminiCatalogEntry,
+    GeminiVisionCheck,
+    GeminiVisionIndex,
+    GeminiVisionKey,
 )
 
 _CONFLICT = SourceTerminalFailure(409, "gemini_source_conflict", "Review the existing Gemini source and mappings.")
@@ -105,6 +113,16 @@ class _Snapshot:
     access: GeminiApiAccess
     eligible: dict[str, GeminiMapping]
 
+    def scope(self, owner: ServingOwner, model: str, session_id: str) -> GeminiToolScope:
+        return GeminiToolScope.for_key(
+            self.access.key,
+            owner=owner,
+            source_id=self.access.source.id,
+            public_model=model,
+            upstream_model=self.eligible[model].upstream,
+            session_id=session_id,
+        )
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class GeminiProjectSource:
@@ -112,6 +130,7 @@ class GeminiProjectSource:
     session_factory: Callable[[], AsyncSession]
     resolve_approved_project: ProjectApproval
     scheduler: Scheduler = REAL_SCHEDULER
+    vision: GeminiVisionIndex = GEMINI_VISION
 
     async def _inventory(self, session: AsyncSession, project: str, *, lock: bool = False) -> set[str]:
         account = await session.get(
@@ -185,35 +204,54 @@ class GeminiProjectSource:
                         and configured[row.model].upstream in confirmed
                         and GeminiToolScope.permits(key, self.owner, source_id, row.model)
                     }
+                    catalog_at = None
+                    if any(item.public.vision for item in eligible.values()):
+                        sync = await session.get(
+                            ProviderAccountModelSync, (self.owner.provider_key, self.owner.account_key)
+                        )
+                        if sync is not None and sync.grant_refreshed_at == self.owner.last_refresh:
+                            catalog_at = sync.last_success_at
                     session.expunge_all()
-                    return _Snapshot(GeminiApiAccess(key, source, project), eligible)
+                    return _Snapshot(GeminiApiAccess(key, source, project, catalog_at), eligible)
         except ApiKeyInvalidError:
             return None
         except (SQLAlchemyError, TimeoutError, ValueError, RecursionError):
             raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE) from None
 
-    async def discover(self, key_id: str) -> tuple[GeminiModel, ...]:
+    async def discover(self, key_id: str) -> tuple[GeminiCatalogEntry, ...]:
         snapshot = await self._snapshot(key_id)
         if snapshot is None:
             return ()
-        return tuple(snapshot.eligible[name].public for name in sorted(snapshot.eligible))
+        rows = {row.model: row for row in snapshot.access.source.models}
+        catalog_at = snapshot.access.catalog_at
+        entries: list[GeminiCatalogEntry] = []
+        for name, mapping in sorted(snapshot.eligible.items()):
+            model = mapping.public
+            image_input = "disabled"
+            if model.vision and catalog_at is not None:
+                scope = snapshot.scope(self.owner, name, "")
+                key = GeminiVisionKey.for_mapping(scope, rows[name], catalog_at)
+                image_input = "verified" if self.vision.verified(key) else "check_required"
+            entries.append(GeminiCatalogEntry(name, model.streaming, model.tools, image_input))
+        return tuple(entries)
+
+    @staticmethod
+    def vision_key(scope: GeminiToolScope, access: GeminiApiAccess) -> GeminiVisionKey:
+        scope.require_mapping(access.source, stream=False, vision=True, tools=False)
+        if access.catalog_at is None:
+            raise gemini_error(_UNAVAILABLE)
+        row = next(row for row in access.source.models if row.model == scope.public_model)
+        return GeminiVisionKey.for_mapping(scope, row, access.catalog_at)
 
     async def select(self, key_id: str, model: str, session_id: str) -> tuple[GeminiToolScope, GeminiApiAccess]:
         snapshot = await self._snapshot(key_id)
         if snapshot is None or model not in snapshot.eligible:
             raise gemini_error(_UNAVAILABLE)
-        access = snapshot.access
-        scope = GeminiToolScope.for_key(
-            access.key,
-            owner=self.owner,
-            source_id=access.source.id,
-            public_model=model,
-            upstream_model=snapshot.eligible[model].upstream,
-            session_id=session_id,
-        )
-        return scope, access
+        return snapshot.scope(self.owner, model, session_id), snapshot.access
 
-    async def resolve(self, scope: GeminiToolScope) -> GeminiApiAccess | None:
+    async def resolve(
+        self, scope: GeminiToolScope, *, vision_check: GeminiVisionCheck | None = None
+    ) -> GeminiApiAccess | None:
         if self.owner != scope.owner:
             return None
         snapshot = await self._snapshot(scope.api_key_id)
@@ -221,4 +259,14 @@ class GeminiProjectSource:
             return None
         if snapshot.eligible[scope.public_model].upstream != scope.upstream_model:
             return None
+        if vision_check is not None:
+            current = snapshot.scope(self.owner, scope.public_model, scope.session_id)
+            if current != scope or snapshot.access.catalog_at is None:
+                return None
+            try:
+                key = self.vision_key(current, snapshot.access)
+            except ClientPayloadError:
+                return None
+            if self.vision.current(key) is not vision_check:
+                return None
         return snapshot.access

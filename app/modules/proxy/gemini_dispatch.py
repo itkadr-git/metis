@@ -14,7 +14,7 @@ from app.core.clock import Clock
 from app.core.openai.requests import ResponsesRequest
 from app.core.usage.pricing import ModelPrice, UsageTokens, calculate_cost_microdollars_from_usage
 from app.core.utils.shared_future import _await_cleanup_deferring_cancellation, _await_result_deferring_cancellation
-from app.db.models import ModelSource
+from app.db.models import ModelSource, RequestKind
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import (
     ApiKeyInvalidError,
@@ -103,13 +103,15 @@ async def gemini_dispatch(
     request: ResponsesRequest,
     turn: GeminiToolTurn,
     clock: Clock,
+    *,
+    warmup: bool = False,
 ) -> AsyncGenerator[SourceDispatch, None]:
     model = turn.scope.public_model
     body = turn.body
     budget = estimate_api_key_request_usage(request, upstream_payload=body)
     conversation = turn.scope.conversation_ref()
     try:
-        observation = GEMINI_PREFIXES.stage(body, key=conversation, clock=clock)
+        observation = None if warmup else GEMINI_PREFIXES.stage(body, key=conversation, clock=clock)
     except Exception:
         logging.getLogger(__name__).warning("gemini_prefix_observation_unavailable")
         observation = None
@@ -187,6 +189,7 @@ async def gemini_dispatch(
             upstream_transport="gemini_api_http",
             log_session_factory=project.session_factory,
             log_conversation_ref=conversation,
+            log_request_kind=RequestKind.WARMUP if warmup else RequestKind.NORMAL,
         )
         owner.tool_observation = observation
         owner.reservation, cancellation = await _await_result_deferring_cancellation(

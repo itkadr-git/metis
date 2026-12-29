@@ -75,7 +75,7 @@ from app.core.utils.shared_future import (
     _await_task_deferring_cancellation,
 )
 from app.core.utils.sse import _SSE_LINE_BOUNDARY, parse_sse_data_json
-from app.db.models import ModelSource
+from app.db.models import ModelSource, RequestKind
 from app.db.session import get_background_session
 from app.modules.account_providers.serving import ServingRoute
 from app.modules.api_keys.service import (
@@ -371,6 +371,7 @@ class SourceDispatch:
     settlement_failed: bool = False
     log_session_factory: Callable[[], AsyncSession] | None = None
     log_conversation_ref: str | None = None
+    log_request_kind: RequestKind = RequestKind.NORMAL
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
     tool_observation: GrokToolObservation | GeminiPrefixObservation | None = field(default=None, init=False, repr=False)
@@ -645,6 +646,7 @@ class SourceDispatch:
                     account_id=None,
                     request_id=source_response_id or proxy_request_id,
                     archive_request_id=proxy_request_id,
+                    request_kind=self.log_request_kind.value,
                     model_source_id=self.source.id,
                     model_source_kind=self.source.kind,
                     provider_account_ref=self._provider_route.account_ref if self._provider_route else None,
