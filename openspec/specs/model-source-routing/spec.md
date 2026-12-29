@@ -1030,6 +1030,21 @@ The signed Gemini function adapter SHALL project only complete successful steps 
 - **THEN** the adapter refuses the history locally before forwarding and discloses no provider state
 - **AND** duplicate, orphan, incomplete, interleaved or unrepresentable calls and results are refused before forwarding
 
+### Requirement: Gemini tool results preserve effective client text
+
+Gemini replay SHALL accept a string or an explicit array of up to 4096 exact `input_text` parts per function result. It SHALL concatenate text in order without separators, including an empty array as empty text. The effective text SHALL participate in later history checks. Other shapes MUST fail locally without losing any part silently or weakening ownership, ordering or history limits.
+
+#### Scenario: Equivalent result on a later turn
+
+- **WHEN** a client returns parallel results as text parts in reverse call order and later echoes equivalent strings
+- **THEN** native results keep the original call order, exact text and signatures, and both encodings give the same continuation
+- **AND** changing the effective text invalidates the later signed step
+
+#### Scenario: Unsupported part in a result
+
+- **WHEN** a result is absent, malformed, contains media or extra fields, or exceeds the part or byte budget
+- **THEN** the request fails before provider I/O or quota reservation and does not invalidate a valid prior step
+
 ### Requirement: Signed Gemini replay checks effective ordered functions
 
 A Gemini function result SHALL remain replayable when only client wrapper defaults or member order change and the ordered native declarations are byte-identical. Modified effective declarations, including reordered schema members, MUST invalidate the signed prefix before upstream I/O. Tool choice on the next step SHALL remain independent.

@@ -303,6 +303,24 @@ def _matches(item: JsonValue, expected: Mapping[str, JsonValue]) -> bool:
     return {"status": "completed", "id": expected["id"], **item} == expected
 
 
+def _result_text(output: JsonValue, index: int) -> str:
+    if isinstance(output, str):
+        return output
+    if not isinstance(output, list) or len(output) > GEMINI_MAX_PARTS:
+        raise _invalid(f"input[{index}].output")
+    texts: list[str] = []
+    for position, part in enumerate(output):
+        if (
+            not is_json_mapping(part)
+            or part.keys() != {"type", "text"}
+            or part["type"] != "input_text"
+            or not isinstance(text := part["text"], str)
+        ):
+            raise _invalid(f"input[{index}].output[{position}]")
+        texts.append(text)
+    return "".join(texts)
+
+
 def _replay(
     binding: _Binding, items: list[JsonValue], index: int
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue], int]:
@@ -334,10 +352,9 @@ def _replay(
             or not isinstance(call_id := result.get("call_id"), str)
             or call_id not in calls
             or call_id in results
-            or not isinstance(output := result.get("output"), str)
         ):
             raise _invalid(f"input[{index}]")
-        results[call_id] = output
+        results[call_id] = _result_text(result.get("output"), index)
         index += 1
     responses: list[JsonValue] = []
     for call_id, call in calls.items():

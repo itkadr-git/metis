@@ -11,6 +11,7 @@ from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import ResponsesRequest
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.model_sources import gemini_tools
 from app.modules.model_sources.gemini_mapping import gemini_source_id
 from app.modules.model_sources.gemini_tools import GeminiProjectionError, GeminiToolHistory, GeminiToolScope
 from tests.simulation.virtual_time import VirtualClock
@@ -198,6 +199,54 @@ def test_only_whole_unmodified_batches_may_be_replayed() -> None:
         with pytest.raises(ClientPayloadError):
             history.prepare(_SCOPE, _request(a, b, ra, rb, **override))
     history.prepare(_SCOPE, _request(a, b, rb, ra))
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        None,
+        {},
+        0,
+        ["text"],
+        [{"type": "input_text"}],
+        [{"type": "input_text", "text": False}],
+        [{"type": "input_text", "text": "a", "extra": "private"}],
+        [{"type": "output_text", "text": "a"}],
+        [{"type": "input_text", "text": "a"}, {"type": "input_file", "file_id": "private"}],
+        [{"type": "input_text", "text": "\ud800"}],
+        pytest.param([{"type": "input_text", "text": ""}] * (gemini_tools.GEMINI_MAX_PARTS + 1), id="part-limit"),
+    ],
+)
+def test_unsupported_tool_result_does_not_consume_history(output: Any) -> None:
+    history = GeminiToolHistory()
+    (call,) = _issue(history)
+    with pytest.raises(ClientPayloadError) as caught:
+        history.prepare(_SCOPE, _request(call, _result(call) | {"output": output}))
+    assert caught.value.code == "invalid_tool_call_history"
+    assert "private" not in str(caught.value)
+    history.prepare(_SCOPE, _request(call, _result(call)))
+
+
+def test_tool_result_parts_share_the_effective_history_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    history = GeminiToolHistory()
+    (a,) = _issue(history)
+    result = _result(a, " 2\nБ ")
+    equivalent = result | {"output": [{"type": "input_text", "text": text} for text in (" 2", "", "\nБ ")]}
+    first = history.prepare(_SCOPE, _request(a, equivalent))
+    assert first.json_bytes == history.prepare(_SCOPE, _request(a, result)).json_bytes
+    step = history.stage(first, _event(_part()))
+    history.commit(_SCOPE, step)
+    (b,) = json.loads(json.dumps(step.output))
+    empty = _result(b, "")
+    follow = history.prepare(_SCOPE, _request(a, result, b, empty))
+    for parts in ([], [{"type": "input_text", "text": ""}] * gemini_tools.GEMINI_MAX_PARTS):
+        replay = history.prepare(_SCOPE, _request(a, equivalent, b, empty | {"output": parts}))
+        assert replay.json_bytes == follow.json_bytes
+    with pytest.raises(ClientPayloadError):
+        history.prepare(_SCOPE, _request(a, _result(a, "2\nБ"), b, empty))
+    monkeypatch.setattr(gemini_tools, "_MAX_HISTORY_BYTES", len(first.json_bytes) - 1)
+    with pytest.raises(ClientPayloadError):
+        history.prepare(_SCOPE, _request(a, equivalent))
 
 
 def test_scope_tracks_current_source_and_key_policy() -> None:
