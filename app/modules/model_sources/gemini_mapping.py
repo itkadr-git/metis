@@ -9,6 +9,7 @@ from typing import Literal
 
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
 from app.db.models import ModelSource, ModelSourceModel
+from app.modules.model_sources.gemini_pricing import GeminiImageRates, parse_image_rates
 from app.modules.model_sources.gemini_wire import GeminiWireError, parse_gemini_object
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -76,6 +77,7 @@ class GeminiModel:
 class GeminiMapping:
     public: GeminiModel
     upstream: str
+    image_rates: GeminiImageRates | None = None
 
 
 def stored_gemini_mapping(row: ModelSourceModel) -> GeminiMapping | None:
@@ -89,8 +91,10 @@ def stored_gemini_mapping(row: ModelSourceModel) -> GeminiMapping | None:
     upstream = data.get("upstream_model")
     generation = data.get("image_generation", False)
     edit = data.get("image_edit", False)
+    rates = parse_image_rates(data.get("image_rates"))
     if (
-        data.keys() - {"upstream_model", "image_generation", "image_edit"}
+        data.keys() - {"upstream_model", "image_generation", "image_edit", "image_rates"}
+        or ("image_rates" in data and (rates is None or not (generation or edit)))
         or not isinstance(upstream, str)
         or not valid_gemini_slug(upstream)
         or not isinstance(generation, bool)
@@ -100,4 +104,5 @@ def stored_gemini_mapping(row: ModelSourceModel) -> GeminiMapping | None:
     return GeminiMapping(
         GeminiModel(row.model, row.supports_streaming, row.supports_tools, row.supports_vision, generation, edit),
         upstream,
+        image_rates=rates,
     )

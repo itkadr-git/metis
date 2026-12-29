@@ -6,6 +6,8 @@ import logging
 import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from decimal import Decimal
 
 from fastapi import Request
 from starlette.requests import ClientDisconnect
@@ -53,10 +55,14 @@ _SETTLEMENT = SourceTerminalFailure(502, ERROR_USAGE_SETTLEMENT_FAILED, "Gemini 
 
 
 async def settle_gemini_usage(
-    owner: SourceDispatch, usage: SourceUsage | None, *, stream: bool
+    owner: SourceDispatch, usage: SourceUsage | None, *, stream: bool, image_cost: Decimal | None = None
 ) -> SourceTerminalFailure | None:
     if not stream and usage is None and owner.reservation is not None:
         return _MISSING
+    if not owner.use_catalog_rates:
+        if image_cost is None and owner.reservation is not None and owner.reservation.has_cost_limit:
+            return _UNPRICED
+        owner.measured_cost_microdollars = image_cost
     if await owner.request.is_disconnected():
         raise ClientDisconnect()
     cancellation = await _await_cleanup_deferring_cancellation(
@@ -109,6 +115,8 @@ async def gemini_dispatch(
     model = turn.scope.public_model
     body = turn.body
     budget = estimate_api_key_request_usage(request, upstream_payload=body)
+    if turn.image_operation is not None and turn.image_rates is not None:
+        budget = replace(budget, reserve_microdollars=turn.image_rates.reserve_microdollars)
     conversation = turn.scope.conversation_ref()
     try:
         observation = (
@@ -154,6 +162,13 @@ async def gemini_dispatch(
         confirmed = False
         if usage is not None and (cost_usd_override is not None or turn.image_operation is not None):
             try:
+                if turn.image_operation is not None:
+                    amount = owner.measured_cost_microdollars
+                    debit = int(amount) if amount is not None else None
+                else:
+                    debit = calculate_cost_microdollars_from_usage(
+                        UsageTokens(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens), price
+                    )
                 async with project.session_factory() as session:
                     confirmed = await ApiKeysService(ApiKeysRepository(session)).finalize_usage_reservation(
                         reservation.reservation_id,
@@ -161,12 +176,8 @@ async def gemini_dispatch(
                         input_tokens=usage.input_tokens,
                         output_tokens=usage.output_tokens,
                         cached_input_tokens=usage.cached_input_tokens,
-                        unpriced=turn.image_operation is not None,
-                        cost_microdollars=None
-                        if turn.image_operation
-                        else calculate_cost_microdollars_from_usage(
-                            UsageTokens(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens), price
-                        ),
+                        unpriced=turn.image_operation is not None and debit is None,
+                        cost_microdollars=debit,
                     )
             except Exception:
                 raise RuntimeError("Gemini usage settlement failed") from None
@@ -211,10 +222,12 @@ async def gemini_dispatch(
             raise cancellation
         if owner.reservation is not None and owner.reservation.has_cost_limit:
             if turn.image_operation:
-                raise gemini_error(_UNPRICED)
-            rates = (row.input_per_1m, row.output_per_1m, price.cached_input_per_1m or 0)
-            if any(rate is None or not math.isfinite(rate) or rate < 0 for rate in rates):
-                raise gemini_error(_UNPRICED)
+                if turn.image_rates is None:
+                    raise gemini_error(_UNPRICED)
+            else:
+                rates = (row.input_per_1m, row.output_per_1m, price.cached_input_per_1m or 0)
+                if any(rate is None or not math.isfinite(rate) or rate < 0 for rate in rates):
+                    raise gemini_error(_UNPRICED)
         if await downstream.is_disconnected():
             raise ClientDisconnect()
         yield owner

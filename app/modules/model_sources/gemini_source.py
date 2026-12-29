@@ -35,6 +35,7 @@ from app.modules.model_sources.gemini_mapping import (
     valid_gemini_name,
     valid_gemini_slug,
 )
+from app.modules.model_sources.gemini_pricing import GeminiImageRates
 from app.modules.model_sources.gemini_tools import GeminiToolScope
 from app.modules.model_sources.gemini_transport import (
     GEMINI_LOOKUP_UNAVAILABLE,
@@ -100,7 +101,11 @@ def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[Gemi
             continue
         if previous is not None or item.upstream in reserved:
             raise gemini_error(_CONFLICT)
-        metadata: dict[str, str | bool] = {"upstream_model": item.upstream}
+        metadata: dict[str, str | bool | dict[str, int | float]] = {"upstream_model": item.upstream}
+        if item.image_rates is not None:
+            if not isinstance(item.image_rates, GeminiImageRates) or not (model.image_generation or model.image_edit):
+                raise gemini_error(_UNAVAILABLE)
+            metadata["image_rates"] = item.image_rates.metadata()
         if model.image_generation:
             metadata["image_generation"] = True
         if model.image_edit:
@@ -250,10 +255,10 @@ class GeminiProjectSource:
                     key = GeminiVisionKey.for_mapping(scope, row, catalog_at)
                     image_input = "verified" if self.vision.verified(key) else "check_required"
                 if model.image_generation:
-                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "generation")
+                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "generation", mapping.image_rates)
                     generation = "verified" if self.vision.verified(key) else "check_required"
                 if model.image_edit:
-                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "edit")
+                    key = GeminiVisionKey.for_mapping(scope, row, catalog_at, "edit", mapping.image_rates)
                     edit = "verified" if self.vision.verified(key) else "check_required"
             entries.append(GeminiCatalogEntry(name, model.streaming, model.tools, image_input, generation, edit))
         return tuple(entries)
@@ -262,13 +267,15 @@ class GeminiProjectSource:
     def vision_key(
         scope: GeminiToolScope, access: GeminiApiAccess, operation: GeminiImageOperation | None = None
     ) -> GeminiVisionKey:
-        scope.require_mapping(
+        mapping = scope.require_mapping(
             access.source, stream=False, vision=operation is None, tools=False, image_operation=operation
         )
         if access.catalog_at is None:
             raise gemini_error(_UNAVAILABLE)
         row = next(row for row in access.source.models if row.model == scope.public_model)
-        return GeminiVisionKey.for_mapping(scope, row, access.catalog_at, operation)
+        return GeminiVisionKey.for_mapping(
+            scope, row, access.catalog_at, operation, mapping.image_rates if operation is not None else None
+        )
 
     async def select(self, key_id: str, model: str, session_id: str) -> tuple[GeminiToolScope, GeminiApiAccess]:
         snapshot = await self._snapshot(key_id)

@@ -1783,6 +1783,45 @@ def test_api_key_request_usage_budget_rejects_non_integer_tokens() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("estimate", [0, 123, 20_000, -1, True, 1.5, 2**63])
+async def test_source_cost_budget_is_bounded_and_only_applied_to_dollars(estimate: Any) -> None:
+    repo = _FakeApiKeysRepository()
+    service = ApiKeysService(repo)
+    created = await service.create_key(
+        ApiKeyCreateData(
+            name="source-rate-key",
+            allowed_models=None,
+            expires_at=None,
+            limits=[
+                LimitRuleInput(limit_type="cost_usd", limit_window="weekly", max_value=10_000),
+                LimitRuleInput(limit_type="total_tokens", limit_window="weekly", max_value=50_000),
+            ],
+        )
+    )
+    calls: list[tuple[int, int]] = []
+
+    def reserve(inputs: int, outputs: int) -> int:
+        calls.append((inputs, outputs))
+        return estimate
+
+    budget = ApiKeyRequestUsageBudget(input_tokens=20_000, reserve_microdollars=reserve)
+    admission = service.enforce_limits_for_request(
+        created.id, request_model="gemini/example", request_usage_budget=budget
+    )
+    if type(estimate) is not int or not 0 <= estimate <= 2**63 - 1:
+        with pytest.raises(ValueError, match="reservation cost"):
+            await admission
+        assert all(limit.current_value == 0 for limit in await repo.get_limits_by_key(created.id))
+    else:
+        reservation = await admission
+        assert reservation is not None
+        values = {item.limit_type: item.current_value for item in await repo.get_limits_by_key(created.id)}
+        assert values == {LimitType.COST_USD: min(estimate, 10_000), LimitType.TOTAL_TOKENS: 10_240}
+        assert await service.release_usage_reservation(reservation.reservation_id)
+    assert calls == [(8192, 2048)]
+
+
+@pytest.mark.asyncio
 async def test_enforce_limits_default_budget_allows_eight_priority_lanes_under_five_dollars() -> None:
     repo = _FakeApiKeysRepository()
     service = ApiKeysService(repo)

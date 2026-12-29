@@ -6,6 +6,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import uuid4
 
 from app.core.clock import REAL_CLOCK, Clock
@@ -91,7 +92,7 @@ def gemini_rejection(status: int, error: JsonValue = None) -> SourceTerminalFail
 
 
 type _Event = dict[str, JsonValue]
-type SettleGeminiUsage = Callable[[SourceUsage | None], Awaitable[SourceTerminalFailure | None]]
+type SettleGeminiUsage = Callable[[SourceUsage | None, Decimal | None], Awaitable[SourceTerminalFailure | None]]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -201,6 +202,7 @@ class GeminiResponsesProjector:
         self._has_calls = False
         self._reason: str | None = None
         self._usage: _Event | None = None
+        self._image_cost: Decimal | None = None
         self._terminal: _Event | None = None
         self.tool_step: GeminiToolStep | None = None
 
@@ -288,6 +290,8 @@ class GeminiResponsesProjector:
                 final_snapshot = self._reason is not None or (candidate is not None and "finishReason" in candidate)
                 if final_snapshot and self._usage is None:
                     raise GeminiProjectionError()
+                if self._image is not None and final_snapshot and self._turn.image_rates is not None:
+                    self._image_cost = self._turn.image_rates.cost_microdollars(metadata)
             if candidate is None:
                 return self._emit([])
             if _blocked(candidate):
@@ -406,7 +410,7 @@ class GeminiResponsesProjector:
             return self.fail(_TRUNCATED if self._reason is None else _FAILED)
         terminal = self._response("completed", [])
         self._holder.usage = _usage_from_responses_payload(terminal)
-        if failure := await settle(self._holder.usage):
+        if failure := await settle(self._holder.usage, self._image_cost):
             return self.fail(failure)
         item = await image.item()
         if item is None:
@@ -435,7 +439,7 @@ class GeminiResponsesProjector:
         if not isinstance(batch, _FinalBatch):
             return batch
         self._holder.usage = _usage_from_responses_payload(batch.terminal)
-        failure = await settle(self._holder.usage) or await revalidate()
+        failure = await settle(self._holder.usage, None) or await revalidate()
         if failure is not None:
             return self.fail(failure)
         if batch.step is not None:

@@ -20,7 +20,13 @@ from app.db.models import ModelSource
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
-from app.modules.model_sources.gemini_mapping import GeminiImageOperation, matches_gemini_project, stored_gemini_mapping
+from app.modules.model_sources.gemini_mapping import (
+    GeminiImageOperation,
+    GeminiMapping,
+    matches_gemini_project,
+    stored_gemini_mapping,
+)
+from app.modules.model_sources.gemini_pricing import GeminiImageRates
 from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_parts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 
@@ -111,7 +117,7 @@ class GeminiToolScope:
         vision: bool,
         tools: bool,
         image_operation: GeminiImageOperation | None = None,
-    ) -> None:
+    ) -> GeminiMapping:
         rows = [entry for entry in source.models if entry.model == self.public_model]
         mapping = stored_gemini_mapping(rows[0]) if len(rows) == 1 and rows[0].is_enabled else None
         if (
@@ -134,6 +140,7 @@ class GeminiToolScope:
                 if image_operation
                 else ("gemini_vision_unsupported" if vision else "gemini_model_unavailable"),
             )
+        return mapping
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -149,6 +156,7 @@ class GeminiToolTurn:
     vision: bool
     requires_tools: bool
     image_operation: GeminiImageOperation | None = None
+    image_rates: GeminiImageRates | None = None
 
     @property
     def json_bytes(self) -> bytes:

@@ -50,6 +50,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from fastapi import Request
@@ -373,6 +374,7 @@ class SourceDispatch:
     log_conversation_ref: str | None = None
     log_request_kind: RequestKind = RequestKind.NORMAL
     use_catalog_rates: bool = True
+    measured_cost_microdollars: Decimal | None = field(default=None, init=False, repr=False)
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
     tool_observation: GrokToolObservation | GeminiPrefixObservation | None = field(default=None, init=False, repr=False)
@@ -608,6 +610,13 @@ class SourceDispatch:
                 logger.warning("source_tool_observation_failed")
         _inc(model_source_dispatch_total, kind=DISPATCH_KIND, status=status)
 
+    def _logged_cost(self, usage: SourceUsage | None) -> float | None:
+        if self.use_catalog_rates:
+            return source_usage_cost_usd(self.source, self.model, usage, for_log=True)
+        if self.measured_cost_microdollars is None:
+            return None
+        return float(self.measured_cost_microdollars / 1_000_000)
+
     async def write_row(
         self,
         *,
@@ -663,9 +672,7 @@ class SourceDispatch:
                     cached_input_tokens=measured_cache,
                     cache_reported=measured_cache is not None,
                     reasoning_tokens=usage.reasoning_tokens if usage is not None else None,
-                    cost_usd=source_usage_cost_usd(self.source, self.model, usage, for_log=True)
-                    if self.use_catalog_rates
-                    else None,
+                    cost_usd=self._logged_cost(usage),
                     latency_ms=timings.latency_ms if timings is not None else None,
                     latency_first_token_ms=timings.latency_first_token_ms if timings is not None else None,
                     status=status,

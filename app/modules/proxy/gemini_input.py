@@ -6,6 +6,7 @@ import base64
 import struct
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import replace
 from typing import Literal
 from uuid import uuid4
 
@@ -220,8 +221,10 @@ async def _dispatch_turn(
     allow_direct_egress: bool,
     clock: Clock,
 ) -> AsyncGenerator[GeminiExchange, None]:
-    if turn.image_operation is not None and (check is None or check.key.operation != turn.image_operation):
-        raise gemini_error(GEMINI_ACCESS_CHANGED)
+    if turn.image_operation is not None:
+        if check is None or check.key.operation != turn.image_operation:
+            raise gemini_error(GEMINI_ACCESS_CHANGED)
+        turn = replace(turn, image_rates=check.key.image_rates)
     require_gemini_ready(pool, turn.scope)
     warmup = check is not None and not check.verified
     async with gemini_dispatch(project, downstream, access, request, turn, clock, warmup=warmup) as owner:
@@ -234,8 +237,8 @@ async def _dispatch_turn(
             allow_direct_egress=allow_direct_egress,
             scheduler=project.scheduler,
             clock=clock,
-            settle_usage=lambda usage: settle_gemini_usage(
-                owner, usage, stream=turn.stream and turn.image_operation is None
+            settle_usage=lambda usage, image_cost: settle_gemini_usage(
+                owner, usage, stream=turn.stream and turn.image_operation is None, image_cost=image_cost
             ),
             inspect_raster=inspect_gemini_raster if turn.image_operation else None,
             on_route=owner.record_provider_route,

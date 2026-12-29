@@ -4,6 +4,7 @@ import json
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -276,6 +277,7 @@ def _ensure_optional_int_token_budget(field_name: str, value: int | None) -> Non
 class ApiKeyRequestUsageBudget:
     input_tokens: int | None = None
     output_tokens: int | None = None
+    reserve_microdollars: Callable[[int, int], int] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _ensure_optional_int_token_budget("input_tokens", self.input_tokens)
@@ -1989,6 +1991,7 @@ def _normalize_request_usage_budget(budget: ApiKeyRequestUsageBudget | None) -> 
             budget.output_tokens,
             default=API_KEY_USAGE_RESERVATION_DEFAULT_OUTPUT_TOKENS,
         ),
+        reserve_microdollars=budget.reserve_microdollars,
     )
 
 
@@ -2014,6 +2017,11 @@ def _reserve_budget_for_limit_type(
     if limit_type == LimitType.OUTPUT_TOKENS:
         return output_tokens
     if limit_type == LimitType.COST_USD:
+        if request_usage_budget.reserve_microdollars is not None:
+            estimate = request_usage_budget.reserve_microdollars(input_tokens, output_tokens)
+            if type(estimate) is not int or not 0 <= estimate <= 2**63 - 1:
+                raise ValueError("Invalid source reservation cost")
+            return estimate
         return _reserve_cost_budget_microdollars(
             request_model,
             request_service_tier,

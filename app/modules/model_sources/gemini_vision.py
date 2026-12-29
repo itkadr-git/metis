@@ -11,6 +11,7 @@ from typing import Literal
 from app.core.clock import REAL_CLOCK, Clock
 from app.db.models import ModelSourceModel
 from app.modules.model_sources.gemini_mapping import GeminiImageOperation
+from app.modules.model_sources.gemini_pricing import GeminiImageRates
 from app.modules.model_sources.gemini_tools import GeminiToolScope
 
 type ImageAvailability = Literal["unsupported", "check_required", "verified"]
@@ -38,6 +39,7 @@ class GeminiVisionKey:
     mapping_id: int
     mapping_updated_at: datetime
     operation: GeminiImageOperation | None = None
+    image_rates: GeminiImageRates | None = None
 
     @classmethod
     def for_mapping(
@@ -46,8 +48,9 @@ class GeminiVisionKey:
         row: ModelSourceModel,
         catalog_at: datetime,
         operation: GeminiImageOperation | None = None,
+        image_rates: GeminiImageRates | None = None,
     ) -> GeminiVisionKey:
-        return cls(replace(scope, session_id=""), catalog_at, row.id, row.updated_at, operation)
+        return cls(replace(scope, session_id=""), catalog_at, row.id, row.updated_at, operation, image_rates)
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
