@@ -71,6 +71,27 @@ def test_scope_and_expiry_prevent_late_completions_overwriting_evidence(caplog):
     ]
 
 
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_short_append_requires_the_entire_previous_history(caplog, count):
+    caplog.set_level(logging.INFO, logger=_LOG)
+    index = GeminiPrefixIndex()
+    clock = VirtualClock()
+    items: list[JsonValue] = [{"role": "user", "parts": [{"text": str(i)}]} for i in range(count + 1)]
+    boundary: JsonValue = {"role": "user", "parts": [{"text": "x" * (1024 * 1024 + 1)}]}
+    cases: tuple[tuple[str, list[JsonValue], list[JsonValue], str], ...] = (
+        ("complete", items[:-1], items, "overlap"),
+        ("trimmed", [items[-1], *items[:-1]], items, "reset"),
+        ("previous-tail", [boundary, *items[:-1]], items, "reset"),
+        ("current-tail", items[:-1], [boundary, *items], "reset"),
+        ("both-tails", [boundary, *items[:-1]], [boundary, *items], "reset"),
+    )
+    for key, before, after, expected in cases:
+        _complete(index.stage({"contents": before}, key=key, clock=clock))
+        _complete(index.stage({"contents": after}, key=key, clock=clock))
+        assert _labels(caplog)[-2:] == ["history=first schema=first", f"history={expected} schema=unchanged"]
+    assert all("cached_tokens=0" in line for line in caplog.messages)
+
+
 def test_unavailable_window_and_effective_instructions_do_not_invent_overlap(caplog):
     caplog.set_level(logging.INFO, logger=_LOG)
     index = GeminiPrefixIndex()

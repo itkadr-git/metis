@@ -28,6 +28,7 @@ def _declarations(body: JsonObject) -> list[JsonValue]:
 @dataclass(frozen=True, slots=True, repr=False)
 class _Baseline:
     history: ThreadWindow | None
+    complete_history: bool
     tools: ToolFingerprints
     expires: float
 
@@ -53,7 +54,12 @@ class GeminiPrefixObservation:
         elif previous.history is None:
             history = "unknown"
         else:
-            history = "overlap" if window.continues(previous.history) else "reset"
+            full_prefix = (
+                previous.complete_history
+                and self.current.complete_history
+                and window.digests.startswith(previous.history.digests)
+            )
+            history = "overlap" if full_prefix or window.continues(previous.history) else "reset"
         cached = usage.measured_cached_input_tokens if usage else None
         logger.info(
             "gemini_prefix history=%s schema=%s input_tokens=%s cached_tokens=%s",
@@ -85,9 +91,12 @@ class GeminiPrefixIndex:
         domain = thread_anchor_domain(
             owner_row_id=key, model_class="metis:gemini:history:v1", instructions=instructions
         )
-        window = build_thread_window(body.get("contents"), domain=domain)
+        contents = body.get("contents")
+        window = build_thread_window(contents, domain=domain)
+        complete_history = window is not None and isinstance(contents, list) and window.item_count == len(contents)
         tools = ToolFingerprints.capture(_declarations(body), previous.tools if previous else None)
-        return GeminiPrefixObservation(self, key, clock, previous, _Baseline(window, tools, now + self._ttl_seconds))
+        current = _Baseline(window, complete_history, tools, now + self._ttl_seconds)
+        return GeminiPrefixObservation(self, key, clock, previous, current)
 
     def publish(self, observation: GeminiPrefixObservation) -> bool:
         previous = observation.previous

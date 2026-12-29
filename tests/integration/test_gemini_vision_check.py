@@ -180,6 +180,99 @@ async def test_exact_check_enables_image_only_and_isolates_warmup(
     await case.assert_free()
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("v1", [False, True])
+async def test_short_image_history_appends_and_replacement(
+    case, project, session_factory, monkeypatch, caplog, label, stream, v1
+):
+    await _key(session_factory, await project.configure((_ALIAS,)))
+    await _limit(session_factory)
+    log_name = "app.modules.proxy.gemini_prefix"
+    caplog.set_level(logging.INFO, logger=log_name)
+    with _label("R7") as first, _label("P4") as second:
+        originals = {"R7": _encode(first, "PNG"), "P4": _encode(second, "PNG")}
+    series = [
+        (["R7"], "first", None),
+        (["R7"], "overlap", 800),
+        (["R7", "P4"], "overlap", 0),
+        (["P4"], "reset", 100),
+    ]
+    observed = []
+
+    async def provider(request):
+        if request.method == "GET":
+            return web.json_response(_METADATA)
+        contents = (await request.json())["contents"]
+        images = [
+            b64decode(p["inlineData"]["data"], validate=True)
+            for msg in contents
+            for p in msg["parts"]
+            if "inlineData" in p
+        ]
+        if not observed:
+            assert images == [b64decode(gemini_label._render_label(label).split(",", 1)[1])]
+            observed.append("warmup")
+            return _answer(label, stream)
+        names, _, cached = series[len(observed) - 1]
+        assert images == [originals[name] for name in names]
+        observed.append(names[-1])
+        event = _event({"text": names[-1]})
+        usage = {"promptTokenCount": 1000, "candidatesTokenCount": 4}
+        if cached is not None:
+            usage["cachedContentTokenCount"] = cached
+        trailer = {"usageMetadata": usage}
+        if stream:
+            return web.Response(
+                text=format_sse_event(event) + format_sse_event(trailer), content_type="text/event-stream"
+            )
+        return web.json_response(event | trailer)
+
+    def image(name):
+        part = {"type": "input_image", "image_url": _data_url("png", originals[name]), "detail": "auto"}
+        return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Read"}, part]}
+
+    async def submit(*items):
+        body = {"model": _NAME, "input": list(items), "instructions": "", "stream": stream}
+        request = (
+            V1ResponsesRequest.model_validate(body).to_responses_request()
+            if v1
+            else ResponsesRequest.model_validate(body)
+        )
+        answer = await _send(case, project, request)
+        return {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": answer, "annotations": []}],
+        }
+
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
+        assert await _check(case, project, stream=stream) == "verified"
+        original, replacement = image("R7"), image("P4")
+        question = {"role": "user", "content": "Which label?"}
+        reply = await submit(original)
+        follow = await submit(original, reply, question)
+        assert reply == follow and reply["content"][0]["text"] == "R7"
+        appended = await submit(original, reply, question, follow, replacement)
+        replaced = await submit(replacement, reply, question)
+        assert appended == replaced and replaced["content"][0]["text"] == "P4"
+    assert observed == ["warmup", "R7", "R7", "P4", "P4"]
+    traces = [record.getMessage() for record in caplog.records if record.name == log_name]
+    assert [line.split()[1] for line in traces] == [f"history={state}" for _, state, _ in series]
+    assert [line.split()[-1] for line in traces] == [
+        "cached_tokens=unknown",
+        "cached_tokens=800",
+        "cached_tokens=0",
+        "cached_tokens=100",
+    ]
+    assert all(value not in caplog.text for value in ("data:image", "Which label?", "R7", "P4"))
+    async with session_factory() as session:
+        rows = list(await session.scalars(select(RequestLog).where(_normal_traffic_clause()).order_by(RequestLog.id)))
+        assert len({row.conversation_id for row in rows}) == 1 and rows[0].conversation_id
+        assert [row.cached_input_tokens for row in rows] == [None, 800, 0, 100]
+        assert list(await session.scalars(select(ApiKeyUsageReservation.status))) == ["finalized"] * 5
+
+
 @pytest.mark.parametrize("outcome", ["mismatch", "incomplete", "late", "settlement", "denied", "refresh"])
 async def test_bad_check_cannot_advertise_support(case, project, session_factory, monkeypatch, caplog, label, outcome):
     sid = await project.configure((_ALIAS,))
