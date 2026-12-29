@@ -26,17 +26,31 @@ _PRIVATE = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referre
 _REF = r"^[A-Za-z0-9_-]{43}$"
 
 
-class _Selection(DashboardModel, extra="forbid", validate_by_name=False):
-    project_ref: str = Field(pattern=_REF, repr=False)
-    model: str = Field(min_length=1, max_length=128)
+class _Consent(DashboardModel, extra="forbid", validate_by_name=False):
     confirmed: Literal[True]
 
     @field_validator("confirmed", mode="before")
     @classmethod
     def explicit_consent(cls, value: object) -> object:
         if value is not True:
-            raise ValueError("Explicit catalog consent required")
+            raise ValueError("Explicit consent required")
         return value
+
+
+class _Selection(_Consent):
+    project_ref: str = Field(pattern=_REF, repr=False)
+    model: str = Field(min_length=1, max_length=128)
+
+
+class _Confirm(_Consent):
+    ref: str = Field(pattern=_REF, repr=False)
+
+
+class _Preview(DashboardModel):
+    ref: str = Field(repr=False)
+    label: str
+    billing: Literal["free_tier", "paid_api"]
+    model: str
 
 
 class _Claim(DashboardModel, extra="forbid", validate_by_name=False):
@@ -131,6 +145,31 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
             details={"provider": "gemini", "created": enrollment.created},
         )
         return {"status": "success", "model": model}
+
+    @router.post("/source/preview")
+    async def preview(payload: _Claim, actor: Operator = Depends(operator)) -> _Preview:
+        ref, choice, model = pilot.preview_source(actor, payload.flow_id)
+        return _Preview(ref=ref, label=choice.label, billing=choice.billing, model=model)
+
+    @router.post("/source/confirm")
+    async def confirm(
+        payload: _Confirm,
+        request: Request,
+        actor: Operator = Depends(operator),
+        principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    ) -> dict[str, str]:
+        try:
+            source_id, model = await pilot.prepare_source(actor, payload.ref)
+        except GeminiEnrollmentError as exc:
+            raise DashboardConflictError("Gemini source preparation failed.", code=str(exc)) from None
+        AuditService.log_async(
+            "gemini_project_source_prepared",
+            actor_ip=request.client.host if request.client else None,
+            actor=AuditActor.from_principal(principal),
+            target=AuditTarget("model_source", source_id),
+            details={"provider": "gemini"},
+        )
+        return {"status": "prepared", "model": model}
 
     @router.post("/cancel")
     async def cancel(payload: _Claim, actor: Operator = Depends(operator)) -> dict[str, str]:

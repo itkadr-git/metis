@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import REAL_SCHEDULER, Scheduler
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
-from app.db.models import ModelSource, ModelSourceModel, ProviderAccount, ProviderAccountModelSync
+from app.db.models import (
+    ApiKeyModelSourceAssignment,
+    ModelSource,
+    ModelSourceModel,
+    ProviderAccount,
+    ProviderAccountModelSync,
+)
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import confirmed_provider_models
 from app.modules.account_providers.serving import ServingOwner
@@ -54,7 +60,25 @@ from app.modules.model_sources.gemini_vision import (
 
 _CONFLICT = SourceTerminalFailure(409, "gemini_source_conflict", "Review the existing Gemini source and mappings.")
 _UNAVAILABLE = SourceTerminalFailure(403, "gemini_model_unavailable", "Gemini model access is unavailable.")
-_DISABLED = SourceTerminalFailure(409, "gemini_source_disabled", "The Gemini source is disabled.")
+_DISABLED = SourceTerminalFailure(409, "gemini_source_disabled", "The Gemini source or mapping is disabled.")
+_ASSIGNED = SourceTerminalFailure(409, "gemini_source_assigned", "Review existing Gemini client assignments.")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Preparation:
+    mapping: GeminiMapping
+    verify_operator: Callable[[AsyncSession], Awaitable[None]]
+
+    async def check(self, session: AsyncSession, source: ModelSource, *, adding: bool) -> None:
+        if not adding:
+            if not any(row.model == self.mapping.public.name and row.is_enabled for row in source.models):
+                raise gemini_error(_DISABLED)
+            return
+        assigned = select(ApiKeyModelSourceAssignment.source_id).where(
+            ApiKeyModelSourceAssignment.source_id == source.id
+        )
+        if await session.scalar(select(assigned.exists())):
+            raise gemini_error(_ASSIGNED)
 
 
 def _mappings(source: ModelSource) -> dict[str, GeminiMapping]:
@@ -69,7 +93,9 @@ def _mappings(source: ModelSource) -> dict[str, GeminiMapping]:
     return by_name
 
 
-def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[GeminiMapping, ...] | None) -> None:
+def _missing(
+    source: ModelSource, confirmed: set[str], requested: tuple[GeminiMapping, ...] | None
+) -> list[ModelSourceModel]:
     existing = _mappings(source)
     reserved = {item.upstream for item in existing.values()}
     if requested is None:
@@ -121,7 +147,7 @@ def _add_missing(source: ModelSource, confirmed: set[str], requested: tuple[Gemi
                 raw_metadata_json=json.dumps(metadata, separators=(",", ":")),
             )
         )
-    source.models.extend(additions)
+    return additions
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -148,11 +174,18 @@ class GeminiProjectSource:
     scheduler: Scheduler = REAL_SCHEDULER
     vision: GeminiVisionIndex = GEMINI_VISION
 
-    async def _inventory(self, session: AsyncSession, project: str, *, lock: bool = False) -> set[str]:
+    async def _inventory(
+        self, session: AsyncSession, project: str, *, lock: bool = False, require_expiry: bool = False
+    ) -> set[str]:
         account = await session.get(
-            ProviderAccount, (ProviderKey.GEMINI.value, self.owner.account_key), with_for_update=lock
+            ProviderAccount,
+            (ProviderKey.GEMINI.value, self.owner.account_key),
+            with_for_update=lock,
+            populate_existing=lock,
         )
-        if account is None or not self.owner.matches(
+        if account is None or (require_expiry and account.access_expires_at is None):
+            return set()
+        if not self.owner.matches(
             account.provider_key,
             account.account_key,
             account.last_refresh,
@@ -166,6 +199,13 @@ class GeminiProjectSource:
         )
 
     async def configure(self, mappings: tuple[GeminiMapping, ...] | None = None) -> str:
+        return await self._configure(mappings, None)
+
+    async def prepare_model(self, model: str, *, verify_operator: Callable[[AsyncSession], Awaitable[None]]) -> str:
+        mapping = GeminiMapping(GeminiModel(GEMINI_PREFIX + model), model)
+        return await self._configure((mapping,), _Preparation(mapping, verify_operator))
+
+    async def _configure(self, mappings: tuple[GeminiMapping, ...] | None, preparation: _Preparation | None) -> str:
         project = await approved_gemini_project(self.owner, self.resolve_approved_project, self.scheduler)
         source_id = gemini_source_id(project)
         try:
@@ -195,7 +235,17 @@ class GeminiProjectSource:
                         raise gemini_error(_CONFLICT)
                     if not source.is_enabled:
                         raise gemini_error(_DISABLED)
-                    _add_missing(source, confirmed, mappings)
+                    additions = _missing(source, confirmed, mappings)
+                    if preparation is not None:
+                        await preparation.check(session, source, adding=bool(additions))
+                    source.models.extend(additions)
+                    await session.flush()
+                    if preparation is not None:
+                        await preparation.verify_operator(session)
+                        current = await self._inventory(session, project, lock=True, require_expiry=True)
+                        if preparation.mapping.upstream not in current:
+                            raise gemini_error(_UNAVAILABLE)
+                    await approved_gemini_project(self.owner, self.resolve_approved_project, self.scheduler)
         except (SQLAlchemyError, TimeoutError):
             raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE) from None
         return source_id
@@ -232,7 +282,9 @@ class GeminiProjectSource:
                         if sync is not None and sync.grant_refreshed_at == self.owner.last_refresh:
                             catalog_at = sync.last_success_at
                     session.expunge_all()
-                    return _Snapshot(GeminiApiAccess(key, source, project, catalog_at), eligible)
+                if eligible:
+                    await approved_gemini_project(self.owner, self.resolve_approved_project, self.scheduler)
+                return _Snapshot(GeminiApiAccess(key, source, project, catalog_at), eligible)
         except ApiKeyInvalidError:
             return None
         except (SQLAlchemyError, TimeoutError, ValueError, RecursionError):

@@ -58,6 +58,15 @@ The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a privat
 3. Confirm the catalog check, continue and open Google. Have the approved owner sign in there, then return to the original tab within ten minutes. Refresh the project list if the selection expires or permissions change.
 4. Check the saved account in the provider list. This step reads the model catalog and saves the verified account. Client key assignment and a live generation test are separate steps. If the connection drops during confirmation, check the list before starting over.
 
+### Prepare the selected Gemini source in the private pilot
+
+After a successful poll, an HTTPS dashboard client on the same worker can request [separate source preparation](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-gemini-pilot-source-preparation-requires-a-separate-confirmation). Use the same signed-in administrator session within five minutes. Keep both references in memory and out of logs. The following requests use the `/api/provider-accounts/gemini/auth` prefix.
+
+1. `POST /source/preview` with the original poll body `{"flowId":"<flow reference>"}`. Review `label`, `billing` and the public `model` (`gemini/<slug>`). Each preview replaces the previous confirmation `ref`.
+2. Only after explicit confirmation, `POST /source/confirm` with `{"ref":"<preview reference>","confirmed":true}`. A successful response contains `status: prepared` and the public `model`. A new mapping supports streaming text. This local action makes no Google requests and grants no client or billing access.
+
+For `gemini_source_assigned`, review the existing client assignments before expanding the source. For `gemini_source_disabled` or `gemini_source_conflict`, review the existing mapping and its operator settings. For `gemini_model_unavailable` or `gemini_api_not_approved`, check the stored grant, project permit and inventory. After a refused confirmation, obtain a fresh preview if the offer is current. A new sign-in, worker restart or `gemini_source_offer_expired` requires reviewing the saved account separately. Do not repeat enrollment to recover a missing confirmation.
+
 ### Troubleshoot Gemini enrollment
 
 Use the [recovery message](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-enrollment-failures-identify-the-recovery-action) to choose the next step. Refreshing the project list clears the previous selection and consent.

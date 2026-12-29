@@ -1,4 +1,4 @@
-"""Per-worker Gemini API enrollment for an explicitly composed dashboard pilot."""
+"""Worker-local Gemini API enrollment and separate source preparation for the dashboard pilot."""
 
 from __future__ import annotations
 
@@ -30,8 +30,11 @@ from app.modules.account_providers.gemini_enrollment import (
     GeminiEnrollmentError,
     enroll_gemini,
 )
+from app.modules.account_providers.serving import ServingOwner
 from app.modules.dashboard_auth.service import DASHBOARD_SESSION_COOKIE, get_dashboard_session_store
-from app.modules.model_sources.gemini_mapping import valid_gemini_project, valid_gemini_slug
+from app.modules.model_sources.forwarding import ModelSourceForwardingError
+from app.modules.model_sources.gemini_mapping import GEMINI_PREFIX, valid_gemini_project, valid_gemini_slug
+from app.modules.model_sources.gemini_source import GeminiProjectSource
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -83,6 +86,22 @@ class Operator:
 
 
 @dataclass(slots=True, repr=False)
+class _SourceOffer:
+    operator: Operator
+    flow_id: str
+    owner: ServingOwner
+    choice: GeminiProject
+    model: str
+    expiry: asyncio.TimerHandle
+    ref: str | None = None
+    processing: bool = False
+
+    @property
+    def public_model(self) -> str:
+        return GEMINI_PREFIX + self.model
+
+
+@dataclass(slots=True, repr=False)
 class _Login:
     operator: Operator
     choice: GeminiProject
@@ -93,6 +112,10 @@ class _Login:
     code: str | None = None
     denied: bool = False
     processing: bool = False
+
+
+def _expired_offer() -> DashboardNotFoundError:
+    return DashboardNotFoundError("Review the saved Gemini account.", code="gemini_source_offer_expired")
 
 
 def _unknown() -> DashboardNotFoundError:
@@ -128,6 +151,7 @@ class GeminiPilot:
         self._direct = allow_direct_egress
         self._choices: dict[str, tuple[float, dict[str, GeminiProject]]] = {}
         self._logins: dict[str, _Login] = {}
+        self._offers: dict[str, _SourceOffer] = {}
 
     async def offered(self, request: Request, principal: DashboardPrincipal, db: AsyncSession) -> bool:
         try:
@@ -225,7 +249,11 @@ class GeminiPilot:
             raise _changed()
         if choice not in self._policy(operator):
             raise _changed()
-        if len(self._logins) >= 8 or any(item.operator == operator for item in self._logins.values()):
+        if (
+            len(self._logins) >= 8
+            or any(item.operator == operator for item in self._logins.values())
+            or (len(self._offers) + len(self._logins) >= 64 and operator.binding not in self._offers)
+        ):
             raise DashboardConflictError("Sign-in pending.", code="gemini_owner_busy")
         link = self._flow.begin(
             session_binding=operator.binding, project=choice.project, expected_subject=self._subject
@@ -233,6 +261,7 @@ class GeminiPilot:
         state = parse_qs(urlsplit(link).query)["state"][0]
         flow_id = secrets.token_urlsafe(32)
         del self._choices[operator.binding]
+        self._discard_offer(operator.binding)
         expiry = loop.call_later(600, self._discard, flow_id)
         self._logins[flow_id] = _Login(operator, choice, model, state, expiry, route)
         return flow_id, link
@@ -247,7 +276,88 @@ class GeminiPilot:
     def close(self) -> None:
         for flow_id in list(self._logins):
             self._discard(flow_id)
+        for binding in list(self._offers):
+            self._discard_offer(binding)
         self._choices.clear()
+
+    def _discard_offer(self, binding: str) -> None:
+        offer = self._offers.pop(binding, None)
+        if offer is not None:
+            offer.expiry.cancel()
+
+    def _offer(self, operator: Operator) -> _SourceOffer:
+        offer = self._offers.get(operator.binding)
+        if (
+            offer is None
+            or offer.operator != operator
+            or offer.processing
+            or offer.expiry.when() <= asyncio.get_running_loop().time()
+        ):
+            raise _expired_offer()
+        return offer
+
+    def _source_approved(self, offer: _SourceOffer) -> bool:
+        owner = offer.owner
+        actor = offer.operator
+        if (
+            self._offers.get(actor.binding) is not offer
+            or offer.expiry.when() <= asyncio.get_running_loop().time()
+            or not owner.identity_subject
+            or owner.provider_project_id != offer.choice.project
+            or offer.choice not in self._policy(actor)
+            or offer.model not in offer.choice.models
+        ):
+            return False
+        scope = GeminiCatalogApproval(owner.identity_subject, offer.choice.project, offer.model, None)
+        try:
+            return self._approved(actor.user_id, scope) is True
+        except Exception:
+            return False
+
+    def preview_source(self, operator: Operator, flow_id: str) -> tuple[str, GeminiProject, str]:
+        offer = self._offer(operator)
+        if offer.flow_id != flow_id:
+            raise _expired_offer()
+        if not self._source_approved(offer):
+            raise _changed()
+        offer.ref = secrets.token_urlsafe(32)
+        return offer.ref, offer.choice, offer.public_model
+
+    async def prepare_source(self, operator: Operator, ref: str) -> tuple[str, str]:
+        offer = self._offer(operator)
+        if offer.ref is None or not secrets.compare_digest(offer.ref, ref):
+            raise _expired_offer()
+        offer.ref = None
+        offer.processing = True
+
+        async def approved(owner: ServingOwner) -> str | None:
+            if owner == offer.owner and self._source_approved(offer):
+                return offer.choice.project
+            return None
+
+        async def verify(session: AsyncSession) -> None:
+            await operator.verify(session, lock=True)
+
+        try:
+            project = GeminiProjectSource(offer.owner, SessionLocal, approved)
+            source_id = await project.prepare_model(offer.model, verify_operator=verify)
+        except ModelSourceForwardingError as exc:
+            error = exc.payload.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            if code not in (
+                "gemini_source_assigned",
+                "gemini_source_disabled",
+                "gemini_source_conflict",
+                "gemini_api_not_approved",
+                "gemini_model_unavailable",
+            ):
+                code = "gemini_source_unavailable"
+            raise GeminiEnrollmentError(code) from None
+        finally:
+            offer.processing = False
+        if self._offers.get(operator.binding) is offer:
+            self._discard_offer(operator.binding)
+        return source_id, offer.public_model
 
     def _get(self, operator: Operator, flow_id: str) -> _Login:
         item = self._logins.get(flow_id)
@@ -336,6 +446,12 @@ class GeminiPilot:
                 verify_operator=verify_writer,
                 verify_page_access=verify_access,
             )
+            if self._logins.get(flow_id) is item:
+                self._discard_offer(operator.binding)
+                expiry = asyncio.get_running_loop().call_later(300, self._discard_offer, operator.binding)
+                self._offers[operator.binding] = _SourceOffer(
+                    operator, flow_id, result.owner, item.choice, item.model, expiry
+                )
             return result, item.model
         finally:
             self._discard(flow_id)
