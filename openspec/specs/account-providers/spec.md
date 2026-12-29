@@ -318,7 +318,7 @@ unknown-provider error.
 
 ### Requirement: Serving selection is deterministic, fair, and replica-local
 
-Selection and health state SHALL be replica-local: the pool's rotation and cooldown tables SHALL live in its memory, keyed by the (provider, account key) identity, and SHALL never be written to the store. Selection SHALL follow least-recently-served order under the injected clock, with a per-selection ordinal and account-key fallback making it deterministic. The stored `last_refresh` timestamp SHALL NOT be used as a usage signal.
+Rotation and health SHALL stay in replica memory, keyed by provider and account except for shared Gemini quota pauses keyed by project and native model. Selection SHALL follow least-recently-served order under the injected clock, with a per-selection ordinal and account-key fallback making it deterministic. The stored `last_refresh` timestamp SHALL NOT be used as a usage signal.
 
 #### Scenario: Consecutive selections rotate fairly
 
@@ -342,13 +342,7 @@ Selection and health state SHALL be replica-local: the pool's rotation and coold
 
 ### Requirement: Failure cooldowns are per-account, bounded, and expire
 
-A reported transient, rate-limit, or quota failure SHALL cool down only the
-reported identity on this replica. The first failure SHALL apply the failure
-kind's weighted base delay, each further failure without an intervening
-success SHALL multiply the delay by the backoff factor, and the delay SHALL
-be capped at a maximum. An expired cooldown SHALL restore eligibility under
-the injected clock, and cooldowns of one provider SHALL never affect another
-provider's record for the same account key.
+Except for shared Gemini model limits, failures SHALL cool only the reported provider account. The first delay SHALL use the weighted base, grow with consecutive failures under the backoff factor, and respect positive retry hints within the maximum. Expiry SHALL restore eligibility under the injected clock. A cooldown MUST NOT affect another provider's record for the same account key.
 
 #### Scenario: A reported failure cools only its identity
 
@@ -370,6 +364,22 @@ provider's record for the same account key.
 - **GIVEN** an account cooling down for its applied delay
 - **WHEN** the injected clock advances past the cooldown
 - **THEN** the account is selected again
+
+### Requirement: Gemini model quota pauses are shared within a project
+
+For Gemini model leases the pool SHALL apply rate and quota backoff to the project and native model on this replica. A blocked scope MUST be ineligible across accounts. A transient failure SHALL use the affected account's existing backoff. Delays SHALL use the pool clock, weights, backoff and cap. Success MUST NOT cancel another in-flight request's active project pause. Expiry MUST preserve manual pauses and grant requirements.
+
+#### Scenario: Another grant shares the quota
+
+- **WHEN** a selected Gemini model receives a rate or quota failure
+- **THEN** another account in the same project cannot acquire that model during the pause
+- **AND** a different project, a different model and other providers retain independent eligibility
+
+#### Scenario: Recovery and ownership
+
+- **WHEN** the affected account reports a transient failure
+- **THEN** a fresh eligible selection can use another free account in the same project but a required owner remains exclusive
+- **AND** advancing the clock restores only otherwise eligible accounts
 
 ### Requirement: Success and release never penalize an account
 

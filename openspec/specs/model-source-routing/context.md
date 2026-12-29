@@ -183,6 +183,10 @@ The internal [project exchange](spec.md#requirement-gemini-api-calls-require-exp
 
 The caller resolves egress before opening the exchange, consumes frames under its context manager and owns settlement and signed-step publication. The [bounded response](spec.md#requirement-gemini-transport-shares-one-bounded-outcome) uses `generateContent` for JSON and `streamGenerateContent?alt=sse` for SSE. The request has no provider session ID. Source registration and account onboarding follow the [release scope](../subscription-release-scope/spec.md).
 
+### Provider backoff
+
+The [internal project path](spec.md#requirement-gemini-dispatch-applies-provider-backoff-after-reservation-release) checks pressure before reserving client usage and again before sending model lookup and generation requests. Rate limits and structured quota failures apply across the selected project and native model. A server error applies to the selected account. Numeric HTTP `Retry-After` can lengthen the local delay up to the pool cap. The delay is a local retry policy; the provider controls the actual reset. Provider failure handling keeps the lease until the reservation release is confirmed and the original grant is rechecked. A new task can select an eligible owner; a signed continuation requires its original owner.
+
 ## Gemini image input
 
 The internal [Gemini image adapter](spec.md#requirement-gemini-input-images-are-verified-and-scoped) checks the selected source and its vision mapping on both sides of decoding. It accepts inline user images at default detail, keeps PNG, JPEG and WebP bytes and converts GIF frame zero to PNG with the shared bounded decoder. It sends `inlineData` blobs in the original message order. Input media participates in the signed prefix, so a change to an earlier image requires a fresh tool exchange. A later image can be appended normally. Vision is an input capability, independent of image generation and editing.

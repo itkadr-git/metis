@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from math import ceil
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from aiohttp_socks import ProxyConnectionError, ProxyError, ProxyTimeoutError
@@ -45,9 +47,17 @@ from app.modules.model_sources.gemini_mapping import (
     valid_gemini_project,
     valid_gemini_slug,
 )
-from app.modules.model_sources.gemini_projection import GeminiResponsesProjector, SettleGeminiUsage, gemini_rejection
+from app.modules.model_sources.gemini_projection import (
+    GeminiPressure,
+    GeminiResponsesProjector,
+    SettleGeminiUsage,
+    gemini_rejection,
+)
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.model_sources.gemini_wire import GeminiWireError, iter_gemini_sse, read_gemini_json
+
+if TYPE_CHECKING:
+    from app.modules.model_sources.grok_serving import DeferFailureHealth
 
 _MODELS = f"{GEMINI_API_BASE}/models"
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]{1,8192}={0,2}")
@@ -90,12 +100,35 @@ class GeminiExchange:
     usage_holder: SourceUsageHolder
 
 
-def gemini_error(failure: SourceTerminalFailure, status: int | None = None) -> ModelSourceForwardingError:
-    return ModelSourceForwardingError(
-        status_code=failure.status_code,
-        payload={"error": {"type": "upstream_error", "code": failure.code, "message": failure.message}},
-        upstream_status_code=status,
-    )
+class _GeminiError(ModelSourceForwardingError):
+    def __init__(self, failure: SourceTerminalFailure, status: int | None, retry_after: int | None) -> None:
+        super().__init__(
+            status_code=failure.status_code,
+            payload={"error": {"type": "upstream_error", "code": failure.code, "message": failure.message}},
+            upstream_status_code=status,
+            retry_after=str(retry_after) if retry_after is not None else None,
+        )
+        self.failure = failure
+        self.retry_after_seconds = retry_after
+
+
+def gemini_error(
+    failure: SourceTerminalFailure, status: int | None = None, *, retry_after: int | None = None
+) -> ModelSourceForwardingError:
+    return _GeminiError(failure, status, retry_after)
+
+
+def require_gemini_ready(pool: ProviderServingPool, scope: GeminiToolScope) -> None:
+    project = pool.project_cooldown_remaining(gemini_project(scope.owner), scope.upstream_model)
+    account = pool.cooldown_remaining(ProviderKey.GEMINI, scope.owner.account_key)
+    wait = ceil(max(project, account).total_seconds())
+    if wait > 0:
+        failure = (
+            SourceTerminalFailure(429, "gemini_project_cooldown", "Gemini project model is temporarily limited.")
+            if project >= account
+            else SourceTerminalFailure(503, "gemini_owner_cooldown", "Gemini account is temporarily unavailable.")
+        )
+        raise gemini_error(failure, retry_after=wait)
 
 
 def gemini_project(owner: ServingOwner) -> str:
@@ -185,9 +218,26 @@ def _session(route: ResolvedUpstreamRoute | None, allow_direct: bool) -> tuple[a
     return session, kwargs
 
 
-def _validate(response: aiohttp.ClientResponse, media: str) -> None:
+async def _validate(response: aiohttp.ClientResponse, media: str, scheduler: Scheduler) -> None:
     if response.status != 200:
-        raise gemini_error(gemini_rejection(response.status), response.status)
+        error: JsonValue = None
+        if (
+            response.status == 429
+            and response.content_type == "application/json"
+            and response.headers.get("Content-Encoding", "identity").lower() == "identity"
+        ):
+            try:
+                async with scheduler.timeout(1.0):
+                    error = (await read_gemini_json(response.content, max_bytes=16 * 1024)).get("error")
+            except (GeminiWireError, *_NETWORK_ERRORS, *_DEADLINE_ERRORS):
+                pass  # The HTTP refusal remains authoritative even with an unreadable error body.
+        failure = gemini_rejection(response.status, error)
+        retry_after = None
+        if isinstance(failure, GeminiPressure):
+            values = response.headers.getall("Retry-After", [])
+            if len(values) == 1 and re.fullmatch(r"[0-9]{1,9}", values[0].strip()):
+                retry_after = int(values[0]) or None
+        raise gemini_error(failure, response.status, retry_after=retry_after)
     if (
         response.content_type != media
         or (response.charset or "utf-8").lower() != "utf-8"
@@ -203,13 +253,13 @@ def _project_headers(lease: ServingLease, project: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "x-goog-user-project": project, "Accept": "application/json"}
 
 
-async def _metadata(response: aiohttp.ClientResponse, *, max_bytes: int) -> dict[str, JsonValue]:
-    _validate(response, "application/json")
+async def _metadata(response: aiohttp.ClientResponse, *, max_bytes: int, scheduler: Scheduler) -> dict[str, JsonValue]:
+    await _validate(response, "application/json", scheduler)
     metadata = await read_gemini_json(response.content, max_bytes=max_bytes)
     if "error" in metadata:
         error = metadata["error"]
         code = error.get("code") if isinstance(error, dict) else None
-        raise gemini_error(gemini_rejection(code) if type(code) is int else _INVALID, 200)
+        raise gemini_error(gemini_rejection(code, error) if type(code) is int else _INVALID, 200)
     return metadata
 
 
@@ -260,7 +310,7 @@ async def fetch_gemini_models(
                     async with session.get(
                         _MODELS, params=params, headers=headers, allow_redirects=False, **proxy
                     ) as response:
-                        page = await _metadata(response, max_bytes=_PAGE_BYTES)
+                        page = await _metadata(response, max_bytes=_PAGE_BYTES, scheduler=scheduler)
                     _add_models(page, inventory, lease.credentials.access_token, project)
                     cursor = page.get("nextPageToken", "")
                     if cursor == "":
@@ -293,10 +343,15 @@ async def fetch_gemini_models(
 
 
 async def _check_model(
-    session: aiohttp.ClientSession, url: str, headers: dict[str, str], model: str, proxy: dict[str, Any]
+    session: aiohttp.ClientSession,
+    url: str,
+    headers: dict[str, str],
+    model: str,
+    proxy: dict[str, Any],
+    scheduler: Scheduler,
 ) -> None:
     async with session.get(url, headers=headers, allow_redirects=False, **proxy) as response:
-        metadata = await _metadata(response, max_bytes=_METADATA_BYTES)
+        metadata = await _metadata(response, max_bytes=_METADATA_BYTES, scheduler=scheduler)
         if metadata.get("name") != f"models/{model}":
             raise gemini_error(_MODEL_MISMATCH, 200)
         if not _supports_generation(metadata):
@@ -315,6 +370,7 @@ async def _open(
 ) -> aiohttp.ClientResponse:
     if failure := await guard.check(lease):
         raise gemini_error(failure)
+    require_gemini_ready(guard.pool, guard.turn.scope)
     if on_route is not None and lease.route is not None:
         on_route(lease.route)
     headers = _project_headers(lease, project)
@@ -322,9 +378,10 @@ async def _open(
         session, proxy = _session(route, allow_direct)
         stack.push_async_callback(session.close)
         async with guard.scheduler.timeout(SOURCE_HEADER_DEADLINE_SECONDS):
-            await _check_model(session, url, headers, guard.turn.scope.upstream_model, proxy)
+            await _check_model(session, url, headers, guard.turn.scope.upstream_model, proxy, guard.scheduler)
         if failure := await guard.check(lease):
             raise gemini_error(failure)
+        require_gemini_ready(guard.pool, guard.turn.scope)
         media = "text/event-stream" if guard.turn.stream else "application/json"
         method = "streamGenerateContent?alt=sse" if guard.turn.stream else "generateContent"
         headers.update({"Accept": media, "Content-Type": "application/json"})
@@ -333,7 +390,7 @@ async def _open(
                 f"{url}:{method}", headers=headers, data=guard.turn.json_bytes, allow_redirects=False, **proxy
             )
         stack.callback(response.close)
-        _validate(response, media)
+        await _validate(response, media, guard.scheduler)
         return response
     except _DEADLINE_ERRORS:
         raise gemini_error(_TIMEOUT) from None
@@ -423,6 +480,38 @@ async def acquire_gemini_lease(
     return lease
 
 
+def _finish_lease(
+    guard: _Guard,
+    lease: ServingLease,
+    holder: SourceUsageHolder,
+    retry_after: int | None,
+    defer: DeferFailureHealth | None,
+) -> None:
+    failure = holder.terminal_failure
+    if defer is None:
+        guard.pool.release(lease)
+    elif isinstance(failure, GeminiPressure):
+        kind = failure.kind
+
+        async def apply(confirmed: bool) -> None:
+            applied = False
+            try:
+                if confirmed and await guard.check(lease) is None:
+                    guard.pool.report_failure(lease, kind, retry_after_seconds=retry_after)
+                    applied = True
+            except Exception:
+                logging.getLogger(__name__).warning("gemini_health_update_failed")
+            finally:
+                if not applied:
+                    guard.pool.release(lease)
+
+        defer(apply)
+    elif failure is None and holder.terminal_kind in ("completed", "incomplete"):
+        guard.pool.report_success(lease)
+    else:
+        guard.pool.release(lease)
+
+
 @asynccontextmanager
 async def open_gemini_exchange(
     history: GeminiToolHistory,
@@ -432,6 +521,7 @@ async def open_gemini_exchange(
     resolve_access: ResolveAccess,
     route: ResolvedUpstreamRoute | None,
     on_route: Callable[[ServingRoute], None] | None = None,
+    defer_failure_health: DeferFailureHealth | None = None,
     settle_usage: SettleGeminiUsage | None = None,
     allow_direct_egress: bool = False,
     scheduler: Scheduler = REAL_SCHEDULER,
@@ -441,16 +531,25 @@ async def open_gemini_exchange(
     guard = _Guard(history, turn, resolve_access, pool, scheduler)
     if failure := await guard.check():
         raise gemini_error(failure)
-    lease = await acquire_gemini_lease(pool, turn.scope.owner, model=turn.scope.upstream_model, scheduler=scheduler)
+    try:
+        lease = await acquire_gemini_lease(pool, turn.scope.owner, model=turn.scope.upstream_model, scheduler=scheduler)
+    except ModelSourceForwardingError:
+        require_gemini_ready(pool, turn.scope)
+        raise
     stack = AsyncExitStack()
+    holder = SourceUsageHolder()
+    retry_after = None
     try:
         deadline = clock.monotonic() + _TOTAL_SECONDS
         try:
             async with scheduler.timeout(_TOTAL_SECONDS):
                 response = await _open(guard, lease, stack, project, url, route, allow_direct_egress, on_route)
+        except _GeminiError as exc:
+            holder.terminal_failure = exc.failure
+            retry_after = exc.retry_after_seconds
+            raise
         except TimeoutError:
             raise gemini_error(_TIMEOUT) from None
-        holder = SourceUsageHolder()
         projector = GeminiResponsesProjector(history, turn, holder, clock=clock)
         frames = _frames(response, guard, lease, projector, holder, clock, deadline, settle_usage)
         stack.push_async_callback(frames.aclose)
@@ -461,4 +560,4 @@ async def open_gemini_exchange(
             if cancellation is not None:
                 raise cancellation
         finally:
-            pool.release(lease)
+            _finish_lease(guard, lease, holder, retry_after, defer_failure_health)

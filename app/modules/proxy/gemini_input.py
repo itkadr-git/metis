@@ -20,7 +20,7 @@ from app.db.models import ModelSource
 from app.modules.account_providers.serving import ProviderServingPool
 from app.modules.model_sources.gemini_source import GeminiProjectSource
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
-from app.modules.model_sources.gemini_transport import GeminiExchange, open_gemini_exchange
+from app.modules.model_sources.gemini_transport import GeminiExchange, open_gemini_exchange, require_gemini_ready
 from app.modules.proxy.gemini_dispatch import gemini_dispatch, observe_gemini_frames, settle_gemini_usage
 from app.modules.proxy.image_results import verified_raster
 from app.modules.proxy.inline_images import (
@@ -159,6 +159,7 @@ async def open_gemini_source(
 ) -> AsyncGenerator[GeminiExchange, None]:
     scope, access = await project.select(api_key_id, request.model, session_id)
     turn = await prepare_gemini_request(history, scope, request, source=access.source)
+    require_gemini_ready(pool, scope)
     async with gemini_dispatch(project, downstream, access, request, turn, clock) as owner:
         async with open_gemini_exchange(
             history,
@@ -171,6 +172,7 @@ async def open_gemini_source(
             clock=clock,
             settle_usage=lambda usage: settle_gemini_usage(owner, usage, stream=turn.stream),
             on_route=owner.record_provider_route,
+            defer_failure_health=owner.defer_failure_health,
         ) as exchange:
             async with aclosing(observe_gemini_frames(owner, exchange, stream=turn.stream)) as frames:
                 yield GeminiExchange(frames, exchange.projector, exchange.usage_holder)

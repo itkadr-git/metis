@@ -14,6 +14,7 @@ from app.core.openai.requests import validate_passthrough_depth
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.sse import format_sse_event
+from app.modules.account_providers.serving import ServingFailureKind
 from app.modules.model_sources.forwarding import (
     ERROR_MODEL_SOURCE_RESPONSE_FAILED,
     ERROR_MODEL_SOURCE_RESPONSE_INVALID,
@@ -41,7 +42,18 @@ _MAX_EVENT_BYTES = 16 * 1024 * 1024
 _INVALID = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_INVALID, "Gemini returned an invalid response.")
 _TRUNCATED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_STREAM_TRUNCATED, "Gemini closed before completion.")
 _FAILED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_FAILED, "Gemini could not complete the request.")
-_LIMITED = SourceTerminalFailure(429, "gemini_rate_limited", "Gemini reported a rate limit.")
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiPressure(SourceTerminalFailure):
+    kind: ServingFailureKind
+
+
+_LIMITED = GeminiPressure(429, "gemini_rate_limited", "Gemini reported a rate limit.", ServingFailureKind.RATE_LIMITED)
+_QUOTA = GeminiPressure(
+    429, "gemini_quota_exhausted", "Gemini reported a quota limit.", ServingFailureKind.QUOTA_EXHAUSTED
+)
+_SERVER = GeminiPressure(_FAILED.status_code, _FAILED.code, _FAILED.message, ServingFailureKind.TRANSIENT)
 _REJECTIONS = {
     401: SourceTerminalFailure(502, "gemini_grant_rejected", "Gemini rejected the account authorization."),
     403: SourceTerminalFailure(403, "gemini_project_denied", "Gemini denied access for the selected project."),
@@ -50,7 +62,30 @@ _REJECTIONS = {
 }
 
 
-def gemini_rejection(status: int) -> SourceTerminalFailure:
+def _quota_exhausted(error: JsonValue) -> bool:
+    if not is_json_mapping(error) or type(error.get("code")) is not int or error.get("code") != 429:
+        return False
+    details = error.get("details")
+    if not isinstance(details, list):
+        return False
+    for detail in details:
+        if not is_json_mapping(detail):
+            continue
+        kind = detail.get("@type")
+        if kind == "type.googleapis.com/google.rpc.ErrorInfo" and detail.get("reason") == "QUOTA_EXCEEDED":
+            return True
+        if kind == "type.googleapis.com/google.rpc.QuotaFailure":
+            violations = detail.get("violations")
+            if isinstance(violations, list) and any(is_json_mapping(v) and v for v in violations):
+                return True
+    return False
+
+
+def gemini_rejection(status: int, error: JsonValue = None) -> SourceTerminalFailure:
+    if status == 429 and _quota_exhausted(error):
+        return _QUOTA
+    if 500 <= status < 600:
+        return _SERVER
     return _REJECTIONS.get(status, _FAILED)
 
 
@@ -222,7 +257,7 @@ class GeminiResponsesProjector:
             if "error" in data:
                 error = data["error"]
                 code = error.get("code") if is_json_mapping(error) else None
-                return self.fail(gemini_rejection(code) if type(code) is int else _FAILED)
+                return self.fail(gemini_rejection(code, error) if type(code) is int else _FAILED)
             if "responseId" in data:
                 identity = data["responseId"]
                 if (

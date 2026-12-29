@@ -1388,11 +1388,11 @@ class ApiKeysService:
 
         raise RuntimeError("unreachable")
 
-    async def release_usage_reservation(self, reservation_id: str) -> None:
+    async def release_usage_reservation(self, reservation_id: str) -> bool:
+        """Confirm a released reservation, including an idempotent second release."""
         for attempt in range(_SQLITE_BUSY_RETRY_ATTEMPTS):
             try:
-                await self._release_usage_reservation_once(reservation_id)
-                return
+                return await self._release_usage_reservation_once(reservation_id)
             except OperationalError as exc:
                 await self._repository.rollback()
                 if not await should_retry_after_sqlite_lock(
@@ -1406,11 +1406,11 @@ class ApiKeysService:
 
         raise RuntimeError("unreachable")
 
-    async def _release_usage_reservation_once(self, reservation_id: str) -> None:
+    async def _release_usage_reservation_once(self, reservation_id: str) -> bool:
         async with sqlite_writer_section():
             reservation = await self._repository.get_usage_reservation(reservation_id)
             if reservation is None or reservation.status != "reserved":
-                return
+                return reservation is not None and reservation.status == "released"
 
             claimed = await self._repository.transition_usage_reservation_status(
                 reservation_id,
@@ -1419,7 +1419,7 @@ class ApiKeysService:
             )
             if not claimed:
                 await self._repository.rollback()
-                return
+                return False
 
             try:
                 for item in reservation.items:
@@ -1442,6 +1442,7 @@ class ApiKeysService:
                     cost_microdollars=None,
                 )
                 await self._repository.commit()
+                return True
             except Exception:
                 await self._repository.rollback()
                 raise

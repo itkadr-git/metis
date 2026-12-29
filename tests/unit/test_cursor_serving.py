@@ -160,7 +160,8 @@ class _Pool(ProviderServingPool):
         self.auth_rejections += 1
         return True
 
-    def report_failure(self, lease, kind: ServingFailureKind) -> timedelta:
+    def report_failure(self, lease, kind: ServingFailureKind, *, retry_after_seconds: int | None = None) -> timedelta:
+        assert retry_after_seconds is None
         self.failures.append(kind)
         return timedelta()
 

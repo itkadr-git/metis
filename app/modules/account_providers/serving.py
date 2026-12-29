@@ -69,6 +69,19 @@ class ServingAccountsBusy(AccountProviderError):
 
 
 _MAX_SERVING_PREFERENCES: Final = 4096
+_MAX_PROJECT_HISTORY: Final = 4096
+
+
+def _gemini_scope(provider: str, project: str | None, model: str | None) -> tuple[str, str] | None:
+    if provider == ProviderKey.GEMINI.value and project and model:
+        return project, model
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _ProjectCooldown:
+    until: float
+    streak: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +239,7 @@ class ProviderServingPool:
         self._selection_ordinal = 0
         self._cooldown_until: dict[tuple[str, str], float] = {}
         self._failure_streaks: dict[tuple[str, str], int] = {}
+        self._project_cooldowns: OrderedDict[tuple[str, str], _ProjectCooldown] = OrderedDict()
         self._claims: dict[tuple[str, str], object] = {}
         self._preferences: OrderedDict[tuple[str, str | None, bytes], _PreferenceBinding] = OrderedDict()
 
@@ -309,6 +323,8 @@ class ProviderServingPool:
             and (selection.allowed_account_keys is None or row.account_key in selection.allowed_account_keys)
             and repo.to_snapshot(row).state is ProviderAccountState.ACTIVE
             and self._cooldown_until.get((provider_value, row.account_key), _NEVER_COOLED) <= now
+            and self._project_until(_gemini_scope(provider_value, row.provider_project_id, selection.upstream_model))
+            <= now
             and (expires_after is None or row.access_expires_at is None or row.access_expires_at > expires_after)
         ]
         if not eligible:
@@ -456,21 +472,60 @@ class ProviderServingPool:
         if self._finish_claim(lease):
             self._failure_streaks.pop(lease.identity, None)
             self._cooldown_until.pop(lease.identity, None)
+            scope = _gemini_scope(lease.provider_key, lease.provider_project_id, lease._confirmed_model)
+            if scope is not None and self._project_until(scope) <= self._clock.monotonic():
+                self._project_cooldowns.pop(scope, None)
             self._remember_success(lease)
 
-    def report_failure(self, lease: ServingLease, kind: ServingFailureKind) -> timedelta:
-        """Cool the current owner's account down for a bounded, growing delay."""
+    def _project_until(self, scope: tuple[str, str] | None) -> float:
+        cooldown = self._project_cooldowns.get(scope) if scope is not None else None
+        return cooldown.until if cooldown is not None else _NEVER_COOLED
 
+    def project_cooldown_remaining(self, project: str, model: str) -> timedelta:
+        """Remaining Gemini pause for this project and native model on this replica."""
+        remaining = self._project_until((project, model)) - self._clock.monotonic()
+        return timedelta(seconds=max(0.0, remaining))
+
+    def _failure_delay(self, kind: ServingFailureKind, streak: int, retry_after_seconds: int | None) -> timedelta:
+        try:
+            seconds = (
+                self._base_cooldown.total_seconds() * _FAILURE_COOLDOWN_WEIGHTS[kind] * self._backoff ** (streak - 1)
+            )
+        except OverflowError:
+            return self._max_cooldown
+        seconds = max(seconds, retry_after_seconds or 0)
+        if seconds >= self._max_cooldown.total_seconds():
+            return self._max_cooldown
+        return timedelta(seconds=seconds)
+
+    def report_failure(
+        self, lease: ServingLease, kind: ServingFailureKind, *, retry_after_seconds: int | None = None
+    ) -> timedelta:
+        """Cool the current owner's account or the shared Gemini quota scope."""
         if not self._finish_claim(lease):
             return timedelta(0)
+        now = self._clock.monotonic()
+        scope = _gemini_scope(lease.provider_key, lease.provider_project_id, lease._confirmed_model)
+        if scope is not None and kind in (ServingFailureKind.RATE_LIMITED, ServingFailureKind.QUOTA_EXHAUSTED):
+            previous = self._project_cooldowns.get(scope)
+            streak = previous.streak + 1 if previous is not None else 1
+            delay = self._failure_delay(kind, streak, retry_after_seconds)
+            until = max(self._project_until(scope), now + delay.total_seconds())
+            self._project_cooldowns[scope] = _ProjectCooldown(until, streak)
+            self._project_cooldowns.move_to_end(scope)
+            # Keep active pauses even when the history exceeds its target size.
+            if len(self._project_cooldowns) > _MAX_PROJECT_HISTORY:
+                for key in list(self._project_cooldowns):
+                    if self._project_cooldowns[key].until <= now:
+                        del self._project_cooldowns[key]
+                        if len(self._project_cooldowns) <= _MAX_PROJECT_HISTORY:
+                            break
+            return delay
+
         identity = lease.identity
         streak = self._failure_streaks.get(identity, 0) + 1
         self._failure_streaks[identity] = streak
-        delay = min(
-            self._base_cooldown * _FAILURE_COOLDOWN_WEIGHTS[kind] * (self._backoff ** (streak - 1)),
-            self._max_cooldown,
-        )
-        now = self._clock.monotonic()
+        delay = self._failure_delay(kind, streak, retry_after_seconds)
         self._cooldown_until[identity] = max(now, self._cooldown_until.get(identity, now)) + delay.total_seconds()
         return delay
 

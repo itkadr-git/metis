@@ -2497,9 +2497,19 @@ async def test_release_usage_reservation_restores_reserved_counter() -> None:
     limits = await repo.get_limits_by_key(created.id)
     assert limits[0].current_value == 100
 
-    await service.release_usage_reservation(reservation.reservation_id)
+    assert await service.release_usage_reservation(reservation.reservation_id)
+    assert await service.release_usage_reservation(reservation.reservation_id)
+    assert not await service.release_usage_reservation("missing")
     limits = await repo.get_limits_by_key(created.id)
     assert limits[0].current_value == 0
+
+    finalized = await service.enforce_limits_for_request(created.id, request_model="gpt-5.1")
+    assert finalized is not None
+    assert await service.finalize_usage_reservation(
+        finalized.reservation_id, model="gpt-5.1", input_tokens=3, output_tokens=1
+    )
+    assert not await service.release_usage_reservation(finalized.reservation_id)
+    assert (await repo.get_limits_by_key(created.id))[0].current_value == 4
 
 
 _ANCHORED_BUDGET = ApiKeyRequestUsageBudget(input_tokens=None, output_tokens=None)

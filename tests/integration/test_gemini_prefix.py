@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.core.utils.sse import format_sse_event
 from app.db.models import RequestLog
+from app.modules.account_providers.serving import ProviderServingPool
 from app.modules.api_keys.service import ApiKeysService
 from app.modules.model_sources import gemini_transport as transport
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
@@ -20,6 +21,7 @@ from tests.integration.test_gemini_project_source import project as project
 from tests.integration.test_gemini_settlement import _limit
 from tests.integration.test_gemini_transport import _METADATA, _PROJECT, _code
 from tests.integration.test_gemini_transport import case as case
+from tests.unit.test_account_provider_serving import _FakeClock
 from tests.unit.test_account_provider_serving import encryptor as encryptor
 from tests.unit.test_account_provider_serving import session_factory as session_factory
 from tests.unit.test_gemini_tools import _event
@@ -107,9 +109,11 @@ async def test_history_and_schema_changes_follow_the_native_body(
 
 @pytest.mark.parametrize("outcome", ["rate_limit", "upstream", "late", "partial", "incomplete", "settlement"])
 async def test_recovery_compares_against_last_complete_turn(
-    case, projects, session_factory, monkeypatch, caplog, outcome
+    case, projects, session_factory, encryptor, monkeypatch, caplog, outcome
 ):
     (first, second), _ = projects
+    clock = _FakeClock()
+    case.pool = ProviderServingPool(session_factory, encryptor, clock=clock)
     await _limit(session_factory)
     caplog.set_level(logging.INFO, logger=_LOG)
     attempts = []
@@ -166,6 +170,12 @@ async def test_recovery_compares_against_last_complete_turn(
                     }[outcome]
                 )
         assert await submit(second, stream=True) == "completed"
+        if outcome in ("rate_limit", "upstream", "late"):
+            with pytest.raises(ModelSourceForwardingError) as paused:
+                await submit(first, stream=True)
+            delay = 30 if outcome == "upstream" else 60
+            assert paused.value.retry_after == str(delay)
+            clock.advance(delay)
         assert await submit(first, stream=True) == "completed"
     assert attempts == [_PROJECT, _PROJECT, second.owner.provider_project_id, _PROJECT]
     assert _observations(caplog) == [

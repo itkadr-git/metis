@@ -133,7 +133,11 @@ async def gemini_dispatch(
 
     async def release(reservation: ApiKeyUsageReservationData) -> None:
         async with project.session_factory() as session:
-            await ApiKeysService(ApiKeysRepository(session)).release_usage_reservation(reservation.reservation_id)
+            released = await ApiKeysService(ApiKeysRepository(session)).release_usage_reservation(
+                reservation.reservation_id
+            )
+            if not released:
+                raise RuntimeError("Gemini reservation release was not confirmed")
 
     async def settle(
         reservation: ApiKeyUsageReservationData,
