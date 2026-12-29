@@ -76,6 +76,12 @@ async def test_existing_provider_rows_survive_startup_and_list_reads(
     existing_provider_rows: list[RowMapping],
 ) -> None:
     timestamp = _TIMESTAMP.isoformat() + "Z"
+    cursor_ref = next(row["request_log_ref"] for row in existing_provider_rows if row["provider_key"] == "cursor")
+    assert isinstance(cursor_ref, str) and len(cursor_ref) == 32
+    cursor_fields = {
+        "providerAccountRef": cursor_ref,
+        "sourceSetup": {"status": "not_synced", "sourceId": None, "models": [], "lastSuccessAt": None},
+    }
     expected = [
         {
             "provider": provider,
@@ -87,6 +93,7 @@ async def test_existing_provider_rows_survive_startup_and_list_reads(
             "lastRefresh": timestamp,
             "createdAt": timestamp,
             "updatedAt": timestamp,
+            **(cursor_fields if provider == "cursor" else {}),
         }
         for provider, state in _STATES.items()
     ]
@@ -95,8 +102,8 @@ async def test_existing_provider_rows_survive_startup_and_list_reads(
     assert unfiltered.status_code == 200, unfiltered.text
     assert unfiltered.json() == {"accounts": expected}
 
-    for account in expected:
-        filtered = await async_client.get(_LIST_URL, params={"provider": account["provider"]})
+    for provider, account in zip(_STATES, expected, strict=True):
+        filtered = await async_client.get(_LIST_URL, params={"provider": provider})
         assert filtered.status_code == 200, filtered.text
         assert filtered.json() == {"accounts": [account]}
 

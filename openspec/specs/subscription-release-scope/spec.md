@@ -6,7 +6,7 @@ Define the operator, serving and upgrade boundaries of the Codex, Grok and Curso
 
 ### Requirement: The isolated build exposes only released subscription connectors
 
-The build SHALL retain the existing Codex transport, general OpenAI-compatible sources, the Grok subscription journey and Cursor user-API-key account onboarding. It MAY expose the completed Cursor Agent v1 serving path through `cursor_subscription` model sources. It MUST NOT expose dedicated Gemini, Antigravity or GitHub Copilot onboarding, activation, autologin workers or subscription serving. The dashboard SHALL offer only released connectors. The build MUST NOT include credentials for excluded provider integrations.
+The build SHALL retain Codex transport, OpenAI-compatible sources, Grok subscription access and Cursor user-API-key onboarding. It MAY serve Cursor Agent v1 via `cursor_subscription`. It MUST exclude dedicated Gemini, Antigravity and GitHub Copilot onboarding, activation, autologin workers, subscription serving and bundled credentials. The dashboard SHALL offer only released connectors. Stored Antigravity activations MUST NOT authorize model access.
 
 #### Scenario: An operator creates a model source
 
@@ -19,6 +19,18 @@ The build SHALL retain the existing Codex transport, general OpenAI-compatible s
 - **WHEN** the installed build serves the dashboard and its API
 - **THEN** Grok device authorization and Cursor account onboarding are available and excluded provider-specific login and activation actions are absent
 - **AND** provider descriptors remain available for storage compatibility
+
+#### Scenario: A stored Antigravity identity matches another provider
+
+- **WHEN** an active Antigravity record has both activations and an observed model under the same account key and project as a Gemini record without that model confirmation
+- **THEN** the Gemini catalog omits the model and a Gemini request fails before account selection or upstream contact
+- **AND** an independently authorized Gemini request can proceed after its own confirmation even if the Antigravity record is paused
+
+#### Scenario: Account identifiers coincide across stored providers
+
+- **WHEN** an authorized operator lists pre-existing records with the same account key, with or without a provider filter
+- **THEN** the Cursor setup and attribution reference belong only to the matching Cursor row and no other provider inherits them
+- **AND** the read preserves all underlying records
 
 ### Requirement: Assembly preserves compatibility and version identity
 

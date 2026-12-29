@@ -21,10 +21,12 @@ from app.db.models import (
     ModelSourceModel,
     ProviderAccountModelCapability,
 )
+from app.modules.account_providers.activations import ProviderActivationRepository
 from app.modules.account_providers.catalog_repository import replace_capabilities
-from app.modules.account_providers.descriptors import GEMINI_PROVIDER, ProviderKey
-from app.modules.account_providers.repository import ProviderAccountRepository
+from app.modules.account_providers.descriptors import ANTIGRAVITY_PROVIDER, GEMINI_PROVIDER, ProviderKey
+from app.modules.account_providers.repository import ProviderAccountRepository, confirmed_provider_models
 from app.modules.account_providers.serving import ServingOwner
+from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.model_sources import gemini_transport as transport
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
@@ -181,6 +183,69 @@ async def test_default_mapping_requires_explicit_tool_support(case, project, ses
         async with _open(case, project, request):
             pytest.fail("unexpected dispatch")
     assert caught.value.code == "gemini_model_unavailable"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_antigravity_activation_cannot_replace_gemini_model_confirmation(
+    case, project, session_factory, encryptor, monkeypatch, stream
+):
+    await _key(session_factory, await project.configure((_ALIAS,)))
+    await _seed(
+        session_factory,
+        encryptor,
+        ANTIGRAVITY_PROVIDER,
+        _ACCOUNT,
+        provider_project_id=_PROJECT,
+        access="other-provider",
+    )
+    other = ProviderKey.ANTIGRAVITY
+    async with session_factory() as session:
+        repo = ProviderAccountRepository(session, encryptor)
+        activations = ProviderActivationRepository(session)
+        for program in ANTIGRAVITY_PROVIDER.activation_programs:
+            await activations.set_state(other, _ACCOUNT, program, ProviderActivationState.ACTIVATED)
+        assert len(await activations.list(other, account_key=_ACCOUNT)) == 2
+        await _observe(session, repo, other, _ACCOUNT, _NATIVE)
+        await replace_capabilities(session, ProviderKey.GEMINI, _ACCOUNT, [])
+        await session.commit()
+        assert await confirmed_provider_models(session, other, provider_project_id=_PROJECT) == {_NATIVE}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a foreign observation must not authorize a Gemini lease or provider call")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(case.pool, "acquire", forbidden)
+        guard.setattr(transport.aiohttp, "ClientSession", forbidden)
+        assert await project.discover(_KEY) == ()
+        with pytest.raises(ModelSourceForwardingError) as caught:
+            async with _open(case, project, _request(stream)):
+                pytest.fail("unexpected dispatch")
+        assert _code(caught.value) == "gemini_model_unavailable"
+
+    async with session_factory() as session:
+        repo = ProviderAccountRepository(session, encryptor)
+        await _observe(session, repo, ProviderKey.GEMINI, _ACCOUNT, _NATIVE)
+        await repo.set_state(other, _ACCOUNT, ProviderAccountState.PAUSED)
+    assert await project.discover(_KEY) == (_UNVERIFIED,)
+    calls = []
+
+    async def provider(request):
+        calls.append(request.method)
+        assert request.headers["Authorization"] == f"Bearer {ACCESS}"
+        assert request.headers["x-goog-user-project"] == _PROJECT
+        if request.method == "GET":
+            return web.json_response({"name": f"models/{_NATIVE}", "supportedGenerationMethods": ["generateContent"]})
+        event = _event({"text": "ok"}) | _USAGE
+        if stream:
+            return web.Response(text=format_sse_event(event), content_type="text/event-stream")
+        return web.json_response(event)
+
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
+        async with _open(case, project, _request(stream)) as exchange:
+            assert [frame async for frame in exchange.frames]
+            assert exchange.projector.completion().payload["output"][0]["content"][0]["text"] == "ok"
+    assert calls == ["GET", "POST"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
