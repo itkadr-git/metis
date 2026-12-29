@@ -6,6 +6,7 @@ import hmac
 import re
 import secrets
 from base64 import urlsafe_b64encode
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -242,6 +243,7 @@ class GeminiOwnerFlow:
         route: ResolvedUpstreamRoute | None,
         allow_direct_egress: bool = False,
         error: str | None = None,
+        verify_access: Callable[[], Awaitable[None]] | None = None,
     ) -> GeminiOwnerProof:
         if not _opaque(state, 128) or not _opaque(session_binding, 4096):
             raise GeminiOwnerError("gemini_owner_attempt_invalid")
@@ -268,10 +270,14 @@ class GeminiOwnerFlow:
         start = to_utc_naive(self._clock.now())
         try:
             async with self._scheduler.timeout(min(remaining, 20.0)):
+                if verify_access is not None:
+                    await verify_access()
                 session, proxy = _session(route, allow_direct_egress)
                 async with session:
                     async with session.post(_TOKEN, data=form, allow_redirects=False, **proxy) as response:
                         token, refresh, identity, duration = _grant(await _document(response))
+                    if verify_access is not None:
+                        await verify_access()
                     async with session.get(_KEYS, allow_redirects=False, **proxy) as response:
                         keys = await _document(response)
                 subject, email = _verify_owner(self._config, attempt, int(self._clock.time()), keys, identity, token)

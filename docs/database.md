@@ -32,9 +32,28 @@ If `POST /api/provider-accounts/onboard` returns HTTP 409 with `gemini_identity_
 
 ## Connect one Gemini API account in the pilot
 
-The [pilot dialog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-consent-uses-an-explicit-project-and-model) requires an explicit `create_app(gemini_pilot=...)` assembly. The standard application omits this option. Before live use, a deployment administrator must configure the deployment's own Google web client, approved network route, project labels, billing modes, models and a policy approving the exact Google subject, project and model. Keep the start, callback and polling requests on the same worker. Exclude query strings on `/api/provider-accounts/gemini/auth/callback` from reverse proxy, access and trace logs.
+The [pilot dialog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-consent-uses-an-explicit-project-and-model) requires an explicit pilot launch. The ordinary server ignores pilot files. Use an isolated, private deployment. Keep the start, callback and polling requests on the same worker. Configure a trusted local HTTPS frontend to preserve the original host and scheme and exclude query strings on `/api/provider-accounts/gemini/auth/callback` from proxy, access and trace logs.
 
-1. Sign in to the HTTPS dashboard as a preset administrator. In **Accounts**, choose **Add provider account** → **Gemini API**.
+Supply the [private permit](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-enrollment-pilot-configuration-is-private-and-revocable) as a UTF-8 JSON object, up to 16 KiB. Use a read-only mount of the containing directory outside the data directory. Use an absolute path without links. The service user must own the file (mode `0400` or `0600`). The parent must belong to that user or root and deny group and other writes. Prepare these fields through the deployment's secret manager:
+
+- `clientId`, `clientSecret`, `redirectUri`: the deployment's own Google web client and its exact HTTPS callback at the path above. Use a lowercase hostname and omit the default port.
+- `operatorId`: the pilot administrator's dashboard user ID. `subject`: the approved owner's case-sensitive Google `sub` claim. Obtain it independently of email labels.
+- `project`: Google Cloud project ID. `label`: a distinct display name. `models`: 1–100 unique native model IDs, without `models/` or `gemini/` prefixes. Keep private identifiers out of display names and model IDs.
+- `billing`: `free_tier` or `paid_api` as verified by the operator. `expiresAt`: an integer Unix timestamp in seconds within the next 24 hours.
+- `egress`: `default_pool` for an explicitly configured proxy pool, or `direct` only when explicitly approved, global routing is disabled and no account binding is active. A missing required route blocks sign-in.
+
+Run `python -m app.gemini_pilot check --config /run/metis-pilot/approval.json` as the service user. This offline check reports the declared billing mode and model count. Check Google permissions and network reachability separately. To withdraw approval, remove the file from the mounted directory. A change, replacement or expiration invalidates the permit at the next check. Use a fresh pilot process to authorize a replacement. Revoking the permit stops pending enrollments; manage existing grants separately.
+
+For an approved private run, prepare a separate, current SQLite installation with its own local password administrator in the preset admin role. Use a service-owned `0700` directory named `gemini-pilot` containing `store.db` and its private `encryption.key`. Keep the permit outside this directory. Use the standard authentication and encryption fingerprint policies, single-worker defaults and loopback proxy trust. Disable automatic migrations, metrics, tracing and sign-in connectors. For example, with the isolated directory already provisioned:
+
+```bash
+CODEX_LB_DATA_DIR=/var/lib/gemini-pilot CODEX_LB_DATABASE_MIGRATE_ON_STARTUP=false \
+  python -m app.gemini_pilot serve --config /run/metis-pilot/approval.json
+```
+
+The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a private HTTPS endpoint in that namespace. Keep the pilot off public networks.
+
+1. Sign in to the HTTPS dashboard as the designated preset administrator. In **Accounts**, choose **Add provider account** → **Gemini API**.
 2. Select a Google Cloud project and model. Review the declared API billing mode. Google AI subscriptions and API charges are separate. Changing either selection resets consent.
 3. Confirm the catalog check, continue and open Google. Have the approved owner sign in there, then return to the original tab within ten minutes. Refresh the project list if the selection expires or permissions change.
 4. Check the saved account in the provider list. This step reads the model catalog and saves the verified account. Client key assignment and a live generation test are separate steps. If the connection drops during confirmation, check the list before starting over.

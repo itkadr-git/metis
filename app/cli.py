@@ -15,6 +15,8 @@ from app.codex_sessions_retag import RetagProgress, RetagResult, default_codex_h
 from app.core.ingress_limits import MAX_DECOMPRESSED_RESPONSES_BODY_BYTES
 
 if TYPE_CHECKING:
+    from starlette.types import ASGIApp
+
     from app.core.runtime_logging import LogConfig
 
 
@@ -280,7 +282,9 @@ def _announce_log_configuration(level: str | None, log_file: Path | None) -> Non
     )
 
 
-def _run_server(app: str, *, log_file: Path | None = None, app_log_level: str | None = None, **kwargs: Any) -> None:
+def _run_server(
+    app: str | ASGIApp, *, log_file: Path | None = None, app_log_level: str | None = None, **kwargs: Any
+) -> None:
     # Route warnings.warn() output (for example aiohttp ResourceWarning reprs
     # that embed connection keys) through the redacting log handlers instead
     # of raw stderr.
@@ -315,7 +319,7 @@ def _run_server(app: str, *, log_file: Path | None = None, app_log_level: str | 
         raise SystemExit(STARTUP_FAILURE)
 
 
-def _build_uvicorn_config(uvicorn: Any, app: str, *, drain_timeout_seconds: int, **kwargs: Any) -> Any:
+def _build_uvicorn_config(uvicorn: Any, app: str | ASGIApp, *, drain_timeout_seconds: int, **kwargs: Any) -> Any:
     return uvicorn.Config(
         app,
         # One process per instance is the binding topology contract. Passing

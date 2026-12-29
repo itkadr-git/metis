@@ -107,6 +107,7 @@ async def enroll_gemini(
     route: ResolvedUpstreamRoute | None,
     allow_direct_egress: bool = False,
     verify_operator: Callable[[AsyncSession], Awaitable[None]] | None = None,
+    verify_page_access: Callable[[], Awaitable[None]] | None = None,
     clock: Clock = REAL_CLOCK,
     scheduler: Scheduler = REAL_SCHEDULER,
 ) -> GeminiEnrollment:
@@ -135,6 +136,9 @@ async def enroll_gemini(
 
     async def verify_page() -> None:
         check_approval()
+        if verify_page_access is not None:
+            await verify_page_access()
+            check_approval()
 
     check_approval()
     try:
@@ -185,6 +189,8 @@ async def enroll_gemini(
             )
             await record_imported_inventory(session, _PROVIDER, key, saved.last_refresh, models)
             await session.flush()
+            if verify_operator is not None:
+                await verify_operator(session)
             check_approval()
         return GeminiEnrollment(owner, account.created, account.previous_state, account.snapshot.state, models)
     except GeminiEnrollmentError:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from time import time
@@ -83,6 +83,7 @@ class _Login:
     model: str
     state: str
     expiry: asyncio.TimerHandle
+    route: ResolvedUpstreamRoute | None
     code: str | None = None
     denied: bool = False
     processing: bool = False
@@ -105,9 +106,15 @@ class GeminiPilot:
         approved: Callable[[str, GeminiCatalogApproval], bool],
         route: ResolvedUpstreamRoute | None,
         allow_direct_egress: bool = False,
+        route_resolver: Callable[[AsyncSession], Awaitable[ResolvedUpstreamRoute | None]] | None = None,
+        expected_subject: str | None = None,
     ) -> None:
-        if route is None and allow_direct_egress is not True:
+        if route is None and route_resolver is None and allow_direct_egress is not True:
             raise ValueError("A Gemini egress route is required")
+        if route is not None and route_resolver is not None:
+            raise ValueError("Choose one Gemini egress policy")
+        self._resolve = route_resolver
+        self._subject = expected_subject
         self._flow = flow
         self._projects = projects_for
         self._approved = approved
@@ -122,7 +129,19 @@ class GeminiPilot:
             await operator.verify(db)
         except (DashboardPermissionError, GeminiEnrollmentError):
             return False
-        return True
+        return bool(self._policy(operator))
+
+    async def _current_route(self, db: AsyncSession) -> ResolvedUpstreamRoute | None:
+        if self._resolve is None:
+            return self._route
+        try:
+            async with asyncio.timeout(10):
+                route = await self._resolve(db)
+        except Exception:
+            raise GeminiOwnerError("gemini_owner_route_required") from None
+        if route is None and not self._direct:
+            raise GeminiOwnerError("gemini_owner_route_required")
+        return route
 
     def _operator(self, request: Request, principal: DashboardPrincipal) -> Operator:
         cookie = request.cookies.get(DASHBOARD_SESSION_COOKIE)
@@ -185,7 +204,7 @@ class GeminiPilot:
         self._choices[operator.binding] = (now + 300, options)
         return options
 
-    def start(self, operator: Operator, ref: str, model: str) -> tuple[str, str]:
+    async def start(self, operator: Operator, ref: str, model: str) -> tuple[str, str]:
         loop = asyncio.get_running_loop()
         options = self._choices.get(operator.binding)
         if options is None or options[0] <= loop.time():
@@ -193,13 +212,26 @@ class GeminiPilot:
         choice = options[1].get(ref)
         if choice is None or choice not in self._policy(operator) or model not in choice.models:
             raise _changed()
+        async with SessionLocal() as db:
+            route = await self._current_route(db)
+            try:
+                await operator.verify(db)
+            except GeminiEnrollmentError:
+                raise _changed() from None
+        if self._choices.get(operator.binding) is not options or options[0] <= loop.time():
+            raise _changed()
+        if choice not in self._policy(operator):
+            raise _changed()
         if len(self._logins) >= 8 or any(item.operator == operator for item in self._logins.values()):
             raise DashboardConflictError("Sign-in pending.", code="gemini_owner_busy")
-        link = self._flow.begin(session_binding=operator.binding, project=choice.project)
+        link = self._flow.begin(
+            session_binding=operator.binding, project=choice.project, expected_subject=self._subject
+        )
         state = parse_qs(urlsplit(link).query)["state"][0]
         flow_id = secrets.token_urlsafe(32)
         del self._choices[operator.binding]
-        self._logins[flow_id] = _Login(operator, choice, model, state, loop.call_later(600, self._discard, flow_id))
+        expiry = loop.call_later(600, self._discard, flow_id)
+        self._logins[flow_id] = _Login(operator, choice, model, state, expiry, route)
         return flow_id, link
 
     def _discard(self, flow_id: str) -> None:
@@ -224,6 +256,9 @@ class GeminiPilot:
         for flow_id, item in self._logins.items():
             if item.state == state and item.operator == operator and not (item.code or item.denied or item.processing):
                 self._get(operator, flow_id)
+                if item.choice not in self._policy(operator):
+                    self._discard(flow_id)
+                    raise _changed()
                 item.code = code
                 item.denied = code is None
                 return
@@ -246,12 +281,26 @@ class GeminiPilot:
         try:
             if item.denied:
                 raise GeminiOwnerError("gemini_owner_denied")
+
+            async def verify_access() -> None:
+                async with SessionLocal() as db:
+                    await operator.verify(db)
+                    if await self._current_route(db) != item.route:
+                        raise GeminiOwnerError("gemini_owner_route_required")
+                if (
+                    self._logins.get(flow_id) is not item
+                    or item.expiry.when() <= asyncio.get_running_loop().time()
+                    or item.choice not in self._policy(operator)
+                ):
+                    raise GeminiOwnerError("gemini_project_changed")
+
             proof = await self._flow.complete(
                 session_binding=operator.binding,
                 state=item.state,
                 code=item.code,
-                route=self._route,
+                route=item.route,
                 allow_direct_egress=self._direct,
+                verify_access=verify_access,
             )
             item.code = None
             scope = GeminiCatalogApproval(proof.subject, proof.project, item.model, None)
@@ -269,9 +318,9 @@ class GeminiPilot:
 
             async def verify_writer(session: AsyncSession) -> None:
                 await operator.verify(session, lock=True)
+                if await self._current_route(session) != item.route:
+                    raise GeminiEnrollmentError("gemini_owner_route_required")
 
-            async with SessionLocal() as db:
-                await operator.verify(db)
             result = await enroll_gemini(
                 proof,
                 model=item.model,
@@ -279,9 +328,10 @@ class GeminiPilot:
                 current_approval=approval,
                 session_factory=SessionLocal,
                 encryptor=TokenEncryptor(),
-                route=self._route,
+                route=item.route,
                 allow_direct_egress=self._direct,
                 verify_operator=verify_writer,
+                verify_page_access=verify_access,
             )
             return result, item.model
         finally:

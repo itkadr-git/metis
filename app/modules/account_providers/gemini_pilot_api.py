@@ -89,7 +89,7 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
     @router.post("/start")
     async def start(payload: _Selection, actor: Operator = Depends(operator)) -> _Start:
         try:
-            flow_id, url = pilot.start(actor, payload.project_ref, payload.model)
+            flow_id, url = await pilot.start(actor, payload.project_ref, payload.model)
         except GeminiOwnerError as exc:
             raise DashboardConflictError("Gemini sign-in unavailable.", code=str(exc)) from None
         return _Start(flow_id=flow_id, authorization_url=url)
