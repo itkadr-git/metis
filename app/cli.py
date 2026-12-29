@@ -30,6 +30,15 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     subparsers = parser.add_subparsers(dest="command")
 
+    review = subparsers.add_parser(
+        "gemini-review",
+        help="Сверить профили Google AI с учётками Gemini в Metis локально.",
+        formatter_class=_CliHelpFormatter,
+    )
+    review.add_argument("--registry", type=Path, required=True, help="Опубликованный реестр Google AI (JSON).")
+    review.add_argument("--accounts", type=Path, required=True, help="Список учёток Gemini из панели (JSON).")
+    review.add_argument("--json", action="store_true", help="Вывести результат в формате JSON.")
+
     codex_sessions = subparsers.add_parser(
         "codex-sessions",
         help="Manage local Codex session metadata.",
@@ -165,6 +174,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parse_args(argv)
+
+    if args.command == "gemini-review":
+        from app.gemini_review_cli import run_review
+
+        run_review(args.registry, args.accounts, as_json=args.json)
+        return
 
     if args.command == "codex-sessions":
         if args.codex_sessions_command == "retag":

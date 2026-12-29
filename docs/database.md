@@ -11,6 +11,23 @@ SQLite is the default database backend and needs no configuration. PostgreSQL is
 
 Backup this directory to preserve your data (database, encryption key, archives).
 
+## Review Google AI profiles
+
+Compare two recent metadata snapshots from the same organization: the published Google AI bridge registry (`public/registry.json`) and the JSON response to `GET /api/provider-accounts?provider=gemini` from the authenticated Metis dashboard. Supply only metadata, never a browser profile or a credentials export. The dashboard response has no organization identifier, so check the source of each snapshot yourself.
+
+```bash
+codex-lb gemini-review --registry public/registry.json --accounts gemini-accounts.json --json
+```
+
+Use `--accounts -` to read the dashboard response from standard input. Each UTF-8 JSON document may contain up to 1,000 entries and occupy at most 1 MiB. Omit `--json` for a Russian text report. The command works offline and prints counts and profile numbers.
+
+- `unusable_label`: check the profile label. It cannot be used as an email address.
+- `ambiguous`: the address occurs more than once in either snapshot. Review all affected profiles together.
+- `unmatched`: no corresponding email was found. Check `accounts_without_email` before creating a new record: some existing accounts may lack a usable address.
+- `review_<state>`: one address matched on each side. Verify the owner and respect the stored state, including pauses and retirement. The comparison ignores case and surrounding spaces but preserves dots and plus suffixes.
+
+The [inventory review](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md) does not import or activate accounts. Confirm the Google identity with the owner, obtain separate approval for the API project and billing, and verify the model catalog before use.
+
 ## Provider projects after restore
 
 If an import changes or clears an account's project, refresh its model inventory before using the new project. A legacy backup without a project clears a previously stored project. The [restore contract](../openspec/specs/account-backup-restore/spec.md#requirement-restored-projects-require-their-own-local-model-confirmation) explains when local model confirmations expire.
