@@ -1,9 +1,6 @@
 import base64
-import json
-from datetime import datetime
 from io import BytesIO
 
-import httpx
 import pytest
 from aiohttp import web
 from PIL import Image, ImageDraw
@@ -13,13 +10,13 @@ from app.core.openai.requests import ResponsesRequest
 from app.core.openai.v1_requests import V1ResponsesRequest
 from app.core.types import JsonValue
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
-from app.db.models import ModelSource, ModelSourceModel
-from app.modules.account_providers.serving import ServingOwner
-from app.modules.model_sources.forwarding import SourceUsageHolder
-from app.modules.model_sources.gemini_projection import GeminiResponsesProjector
-from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope
+from app.modules.model_sources import gemini_transport as transport
 from app.modules.proxy.gemini_input import prepare_gemini_request
 from tests.integration.model_source_helpers import stub_source_upstreams
+from tests.integration.test_gemini_transport import _Case
+from tests.integration.test_gemini_transport import case as case
+from tests.unit.test_account_provider_serving import encryptor as encryptor
+from tests.unit.test_account_provider_serving import session_factory as session_factory
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _SIZE = (80, 48)
@@ -48,26 +45,12 @@ def _data_url(fmt: str, data: bytes) -> str:
 
 @pytest.mark.parametrize("route", ["native", "v1", "v1_messages"])
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
-async def test_gemini_inline_images_roundtrip(route: str, stream: bool) -> None:
-    scope = GeminiToolScope(
-        owner=ServingOwner.from_grant("gemini", "acc", datetime(2026, 1, 1), b"fixture", "project"),
-        api_key_id="key",
-        access_scope=b"access",
-        source_id="source",
-        public_model="gemini/example",
-        upstream_model="example",
-        session_id="local-session-marker",
-    )
-    mapping = ModelSourceModel(
-        model=scope.public_model,
-        is_enabled=True,
-        supports_vision=True,
-        supports_streaming=True,
-        raw_metadata_json=json.dumps({"upstream_model": scope.upstream_model}),
-    )
-    source = ModelSource(
-        id=scope.source_id, kind="gemini_subscription", is_enabled=True, supports_responses=True, models=[mapping]
-    )
+async def test_gemini_inline_images_roundtrip(
+    route: str, stream: bool, case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope, source = case.scope, case.access.source
+    mapping = source.models[0]
+    mapping.supports_vision = True
     with _label("R7") as r7, _label("P4") as p4:
         labels = {r7.tobytes(): "R7", p4.tobytes(): "P4"}
         pngs = {"R7": _encode(r7, "PNG"), "P4": _encode(p4, "PNG")}
@@ -109,11 +92,16 @@ async def test_gemini_inline_images_roundtrip(route: str, stream: bool) -> None:
         [p4_parts, *follow_up],
         [r7_parts],
     ]
-    posts = 0
+    posts = lookups = 0
     endpoint = "streamGenerateContent" if stream else "generateContent"
 
     async def provider(request: web.Request) -> web.Response:
-        nonlocal posts
+        nonlocal posts, lookups
+        if request.method == "GET":
+            lookups += 1
+            name = f"models/{scope.upstream_model}"
+            assert request.path == f"/v1/{name}" and not await request.read()
+            return web.json_response({"name": name, "supportedGenerationMethods": ["generateContent"]})
         assert request.method == "POST"
         posts += 1
         assert request.path == f"/v1/models/{scope.upstream_model}:{endpoint}"
@@ -149,27 +137,15 @@ async def test_gemini_inline_images_roundtrip(route: str, stream: bool) -> None:
             return web.Response(text=frames, content_type="text/event-stream")
         return web.json_response({"candidates": [{"content": content, "finishReason": "STOP"}]})
 
-    history = GeminiToolHistory()
-    async with stub_source_upstreams() as start, httpx.AsyncClient(trust_env=False) as http:
-        url = f"{await start(provider)}/models/{scope.upstream_model}:{endpoint}"
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
 
         async def project(request: ResponsesRequest) -> str:
-            turn = await prepare_gemini_request(history, scope, request, source=source)
-            projector = GeminiResponsesProjector(history, turn, SourceUsageHolder())
-            if request.stream:
-                async with http.stream("POST", url, json=turn.body, params={"alt": "sse"}) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line:
-                            data = parse_sse_data_json(line)
-                            assert data is not None
-                            projector.feed(data)
-            else:
-                response = await http.post(url, json=turn.body)
-                response.raise_for_status()
-                projector.feed(response.json())
-            projector.finish()
-            final = projector.completion().payload
+            turn = await prepare_gemini_request(case.history, scope, request, source=source)
+            async with case.open(turn) as exchange:
+                events = [parse_sse_data_json(frame.decode()) async for frame in exchange.frames]
+                final = exchange.projector.completion().payload
+                assert events[-1] is not None and events[-1]["response"] == final
             assert final["status"] == "completed" and isinstance(final["output"], list)
             (message,) = final["output"]
             assert isinstance(message, dict) and message["type"] == "message" and message["role"] == "assistant"
@@ -185,15 +161,15 @@ async def test_gemini_inline_images_roundtrip(route: str, stream: bool) -> None:
         assert await project(normalize(first, answer, question, replacement)) == "R7, P4"
         assert await project(normalize(replacement, answer, question)) == "P4"
         assert await project(normalize(image_message(_data_url("gif", gif)))) == "R7"
-        assert posts == 5
+        assert posts == lookups == 5
 
         invalid = normalize(image_message(_data_url("gif", b"GIF89a\x00\x00\x00\x00")))
         with pytest.raises(ClientPayloadError):
             await project(invalid)
-        assert posts == 5
+        assert posts == lookups == 5
 
         mapping.supports_vision = False
         disabled = normalize(first)
         with pytest.raises(ClientPayloadError):
             await project(disabled)
-        assert posts == 5
+        assert posts == lookups == 5

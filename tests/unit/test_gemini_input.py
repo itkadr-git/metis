@@ -34,6 +34,7 @@ def _source() -> ModelSource:
                 model=_SCOPE.public_model,
                 is_enabled=True,
                 supports_vision=True,
+                supports_tools=True,
                 supports_streaming=True,
                 raw_metadata_json=json.dumps({"upstream_model": _SCOPE.upstream_model}),
             )
@@ -147,7 +148,7 @@ async def test_signed_step_binds_exact_media_and_allows_later_images() -> None:
 
 
 @pytest.mark.parametrize(
-    "field", ["source", "kind", "disabled", "responses", "model", "enabled", "vision", "upstream", "stream"]
+    "field", ["source", "kind", "disabled", "responses", "model", "enabled", "vision", "upstream", "stream", "tools"]
 )
 async def test_unavailable_mapping_stops_before_decode(field: str, monkeypatch: pytest.MonkeyPatch) -> None:
     source = _source()
@@ -162,6 +163,7 @@ async def test_unavailable_mapping_stops_before_decode(field: str, monkeypatch: 
         "vision": (row, "supports_vision", False),
         "upstream": (row, "raw_metadata_json", "{}"),
         "stream": (row, "supports_streaming", False),
+        "tools": (row, "supports_tools", False),
     }[field]
     setattr(target, name, value)
     monkeypatch.setattr(Image, "open", Mock(side_effect=AssertionError("unexpected decode")))

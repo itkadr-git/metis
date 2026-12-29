@@ -16,9 +16,11 @@ from app.core.openai.requests import ResponsesRequest, validate_passthrough_dept
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.time import to_utc_naive, utcnow
+from app.db.models import ModelSource
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.model_sources.catalog import grok_mapping_id, source_model_supports_vision
 from app.modules.model_sources.gemini_request import GeminiFunctions, gemini_request_options, message_parts
 from app.modules.model_sources.grok_policy import validate_grok_function_history
 from app.modules.model_sources.selection import allowed_source_ids_for_api_key
@@ -75,6 +77,7 @@ class GeminiToolScope:
             or source_id not in sources
             or (key.allowed_models and public_model not in key.allowed_models)
             or (key.enforced_model and key.enforced_model != public_model)
+            or (key.account_assignment_scope_enabled and owner.account_key not in key.assigned_account_ids)
         ):
             raise _invalid("model")
         assignments = (
@@ -86,6 +89,27 @@ class GeminiToolScope:
         access = json.dumps(assignments, separators=(",", ":")).encode("ascii")
         return cls(owner, key.id, sha256(access).digest(), source_id, public_model, upstream_model, session_id)
 
+    def require_mapping(self, source: ModelSource, *, stream: bool, vision: bool, tools: bool) -> None:
+        row = next((entry for entry in source.models if entry.model == self.public_model and entry.is_enabled), None)
+        if (
+            self.owner.provider_key != ProviderKey.GEMINI.value
+            or not self.owner.provider_project_id
+            or source.id != self.source_id
+            or source.kind != "gemini_subscription"
+            or not source.is_enabled
+            or not source.supports_responses
+            or row is None
+            or (stream and not row.supports_streaming)
+            or (tools and not row.supports_tools)
+            or grok_mapping_id(row) != self.upstream_model
+            or (vision and not source_model_supports_vision(source, self.public_model))
+        ):
+            raise ClientPayloadError(
+                "The selected Gemini model is unavailable for this input.",
+                param="model",
+                code="gemini_vision_unsupported" if vision else "gemini_model_unavailable",
+            )
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class GeminiToolTurn:
@@ -96,6 +120,13 @@ class GeminiToolTurn:
     prefix: bytes
     functions: GeminiFunctions
     parallel: bool
+    stream: bool
+    vision: bool
+    requires_tools: bool
+
+    @property
+    def json_bytes(self) -> bytes:
+        return self._body
 
     @property
     def body(self) -> dict[str, JsonValue]:
@@ -324,6 +355,9 @@ class GeminiToolHistory:
         if issuer is not self._issuer or not parents.issubset(self._entries):
             raise _invalid()
 
+    def require_current(self, turn: GeminiToolTurn) -> None:
+        self._require_live(turn._issuer, turn._parents)
+
     def prepare(
         self,
         scope: GeminiToolScope,
@@ -409,6 +443,9 @@ class GeminiToolHistory:
             prefix=prefix.digest(),
             functions=functions,
             parallel=request.parallel_tool_calls is not False,
+            stream=request.stream is True,
+            vision=bool(verified_images),
+            requires_tools=bool(request.tools or parents),
         )
 
     def stage(

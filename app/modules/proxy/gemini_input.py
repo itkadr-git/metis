@@ -13,8 +13,6 @@ from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.requests import ResponsesRequest
 from app.core.utils.json_guards import is_json_mapping
 from app.db.models import ModelSource
-from app.modules.account_providers.descriptors import ProviderKey
-from app.modules.model_sources.catalog import grok_mapping_id, source_model_supports_vision
 from app.modules.model_sources.gemini_tools import GeminiToolHistory, GeminiToolScope, GeminiToolTurn
 from app.modules.proxy.image_results import verified_raster
 from app.modules.proxy.inline_images import (
@@ -41,25 +39,9 @@ def _too_large() -> ClientPayloadError:
 
 
 def _check_mapping(source: ModelSource, scope: GeminiToolScope, request: ResponsesRequest, *, vision: bool) -> None:
-    row = next((entry for entry in source.models if entry.model == request.model and entry.is_enabled), None)
-    if (
-        scope.owner.provider_key != ProviderKey.GEMINI.value
-        or not scope.owner.provider_project_id
-        or source.id != scope.source_id
-        or source.kind != "gemini_subscription"
-        or not source.is_enabled
-        or not source.supports_responses
-        or request.model != scope.public_model
-        or row is None
-        or (request.stream and not row.supports_streaming)
-        or grok_mapping_id(row) != scope.upstream_model
-        or (vision and not source_model_supports_vision(source, request.model))
-    ):
-        raise ClientPayloadError(
-            "The selected Gemini model is unavailable for this input.",
-            param="model",
-            code="gemini_vision_unsupported" if vision else "gemini_model_unavailable",
-        )
+    if request.model != scope.public_model:
+        raise ClientPayloadError("The selected Gemini model changed.", param="model", code="gemini_model_unavailable")
+    scope.require_mapping(source, stream=request.stream is True, vision=vision, tools=bool(request.tools))
 
 
 def _image_urls(request: ResponsesRequest) -> tuple[str, ...]:

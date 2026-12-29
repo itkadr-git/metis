@@ -38,6 +38,17 @@ _INVALID = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_INVALID, "Gemi
 _TRUNCATED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_STREAM_TRUNCATED, "Gemini closed before completion.")
 _FAILED = SourceTerminalFailure(502, ERROR_MODEL_SOURCE_RESPONSE_FAILED, "Gemini could not complete the request.")
 _LIMITED = SourceTerminalFailure(429, "gemini_rate_limited", "Gemini reported a rate limit.")
+_REJECTIONS = {
+    401: SourceTerminalFailure(502, "gemini_grant_rejected", "Gemini rejected the account authorization."),
+    403: SourceTerminalFailure(403, "gemini_project_denied", "Gemini denied access for the selected project."),
+    404: SourceTerminalFailure(404, "gemini_model_unavailable", "The selected Gemini model is unavailable."),
+    429: _LIMITED,
+}
+
+
+def gemini_rejection(status: int) -> SourceTerminalFailure:
+    return _REJECTIONS.get(status, _FAILED)
+
 
 type _Event = dict[str, JsonValue]
 
@@ -174,7 +185,9 @@ class GeminiResponsesProjector:
         self._sequence += len(events)
         return frames
 
-    def _fail(self, failure: SourceTerminalFailure) -> list[bytes]:
+    def fail(self, failure: SourceTerminalFailure) -> list[bytes]:
+        if self._terminal is not None:
+            return []
         self._terminal = self._response("failed", [], failure)
         self._holder.terminal_failure = failure
         self._parts.clear()
@@ -190,7 +203,7 @@ class GeminiResponsesProjector:
             if "error" in data:
                 error = data["error"]
                 code = error.get("code") if is_json_mapping(error) else None
-                return self._fail(_LIMITED if type(code) is int and code == 429 else _FAILED)
+                return self.fail(gemini_rejection(code) if type(code) is int else _FAILED)
             if "responseId" in data:
                 identity = data["responseId"]
                 if (
@@ -204,7 +217,7 @@ class GeminiResponsesProjector:
             if not is_json_mapping(feedback):
                 raise GeminiProjectionError()
             if _blocked(feedback):
-                return self._fail(_FAILED)
+                return self.fail(_FAILED)
             candidate = _candidate(data)
             if self._reason is not None and (candidate is not None or "usageMetadata" not in data):
                 raise GeminiProjectionError()
@@ -220,11 +233,11 @@ class GeminiResponsesProjector:
             if candidate is None:
                 return self._emit([])
             if _blocked(candidate):
-                return self._fail(_FAILED)
+                return self.fail(_FAILED)
             if "finishReason" in candidate:
                 reason = candidate["finishReason"]
                 if not isinstance(reason, str) or reason not in ("STOP", "MAX_TOKENS"):
-                    return self._fail(_FAILED)
+                    return self.fail(_FAILED)
                 self._reason = reason
             if "content" not in candidate:
                 if self._reason is None:
@@ -235,7 +248,7 @@ class GeminiResponsesProjector:
                 raise GeminiProjectionError()
             return self._content(content.get("parts", []))
         except (ValueError, TypeError, RecursionError):
-            return self._fail(_INVALID)
+            return self.fail(_INVALID)
 
     def _content(self, parts: JsonValue) -> list[bytes]:
         if not isinstance(parts, list) or len(self._parts) + len(parts) > GEMINI_MAX_PARTS:
@@ -283,22 +296,22 @@ class GeminiResponsesProjector:
         if self._terminal is not None:
             return []
         if self._reason is None:
-            return self._fail(_TRUNCATED)
+            return self.fail(_TRUNCATED)
         step = None
         try:
             if self._has_calls:
                 if self._reason != "STOP":
-                    return self._fail(_FAILED)
+                    return self.fail(_FAILED)
                 content: _Event = {"role": "model", "parts": self._parts}
                 candidate: _Event = {"finishReason": "STOP", "content": content}
                 step = self._history.stage(self._turn, {"candidates": [candidate]}, first_message_id=self._message_id)
                 output = step.output
             elif self._turn.functions.mode == "required" and self._reason == "STOP":
-                return self._fail(_INVALID)
+                return self.fail(_INVALID)
             elif self._text:
                 output = [gemini_message("".join(self._text), self._message_id)]
             else:
-                return self._fail(_INVALID)
+                return self.fail(_INVALID)
             status = "completed" if self._reason == "STOP" else "incomplete"
             terminal = self._response(status, output)
             events: list[_Event] = []
@@ -307,7 +320,7 @@ class GeminiResponsesProjector:
             events.append({"type": f"response.{status}", "response": terminal})
             frames = self._emit(events)
         except (ValueError, TypeError, RecursionError):
-            return self._fail(_INVALID)
+            return self.fail(_INVALID)
         self._terminal = terminal
         self.tool_step = step
         self._parts.clear()

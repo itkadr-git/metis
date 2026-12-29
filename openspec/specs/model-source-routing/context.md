@@ -159,7 +159,13 @@ keeps the submitted order and the conversation's independent cache identity.
 
 For [compatible sources](spec.md#requirement-compatible-source-logs-preserve-cache-observations), the provider's raw `cached_tokens` belongs to `prompt_tokens_details` in Chat and `input_tokens_details` in Responses. Malformed counts and total-only usage give no observation. A normalized count used during settlement can differ from the journal when the source reports an impossible value. The [report](../reports/spec.md#requirement-weighted-cache-share-and-coverage) weights only observed input.
 
-The offline Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
+The Gemini projection follows the `UsageMetadata` fields of [generateContent](https://ai.google.dev/api/generate-content#UsageMetadata). Prompt tokens already include cached input. Additional tool-use prompts count as input; candidate and thought counts make up output. Only a complete snapshot with consistent totals is usable. This translation is independent of [connector availability](../subscription-release-scope/spec.md).
+
+## Gemini API transport
+
+The internal [project exchange](spec.md#requirement-gemini-api-calls-require-explicit-project-authority) targets the [Gemini API v1beta methods](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta). A trusted access resolver supplies the current key, source and separately approved API project. The account grant must already have a current model observation. The adapter verifies the same owner and model on the serving pool, sends OAuth authorization and `x-goog-user-project` on both calls and checks `models.get` for the expected name and `generateContent` method. Only the generation call confirms actual permission to run that model. A subscription, successful login or catalog response never authorizes project spending.
+
+The caller resolves egress before opening the exchange, consumes frames under its context manager and owns settlement and signed-step publication. The [bounded response](spec.md#requirement-gemini-transport-shares-one-bounded-outcome) uses `generateContent` for JSON and `streamGenerateContent?alt=sse` for SSE. The request has no provider session ID. Source registration and account onboarding follow the [release scope](../subscription-release-scope/spec.md).
 
 ## Gemini image input
 

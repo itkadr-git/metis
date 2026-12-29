@@ -216,6 +216,8 @@ def test_scope_tracks_current_source_and_key_policy() -> None:
         replace(key, is_active=False),
         replace(key, expires_at=datetime(2000, 1, 1)),
         replace(key, assigned_source_ids=[]),
+        replace(key, account_assignment_scope_enabled=True, assigned_account_ids=[]),
+        replace(key, account_assignment_scope_enabled=True, assigned_account_ids=["other"]),
         replace(key, allowed_models=["other"]),
         replace(key, enforced_model="other"),
     ):
