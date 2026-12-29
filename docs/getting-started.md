@@ -31,6 +31,8 @@ For automatic sign-in, choose **Accounts → Add account → Automatic sign-in**
 
 Open **Email code needed** in the overview or **Email code** in automatic sign-in to see current email challenges. If a browser is still waiting, choose **Stop waiting**. Select **Verify with OpenAI**, check the account address, and choose **Start sign-in**. Enter the fresh code on the provider's page. To remove an account instead, choose **Remove from pool** and confirm the address. Cancelling returns to the group. Opening the group keeps routing intact.
 
+If the overview shows **Grok reauthentication required**, open **Accounts → Provider accounts → Sign in with device (Grok)**. An active account can need a new sign-in after its access expires, even if its previous catalog check succeeded. Verify the models in the provider row after signing in. The next [pool overview](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/frontend-architecture/spec.md#requirement-pool-attention-shows-the-recovery-action-for-each-account-group) counts each affected Grok account once.
+
 Expand **Automatic sign-in records** to see how prior attempts relate to current account status. A usable session can keep serving requests while its account needs reauthentication. See [email recovery](../openspec/specs/autologin-console/spec.md#requirement-operators-decide-each-email-code-recovery), [pool counts](../openspec/specs/autologin-relogin/spec.md#requirement-pool-status-distinguishes-routing-and-sign-in-records) and [workspace navigation](../openspec/specs/frontend-architecture/spec.md#requirement-operators-can-choose-a-responsive-metis-workspace).
 
 ## Remote setup (bootstrap token)

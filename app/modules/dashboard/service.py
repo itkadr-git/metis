@@ -186,7 +186,7 @@ class DashboardService:
                     for account in accounts
                 ]
             )
-        grok_reauth_required = await self._repo.count_grok_reauth_required()
+        grok_reauth_required = await self._repo.count_grok_reauth_required(now=now)
 
         summary = build_dashboard_overview_summary(
             accounts=accounts,

@@ -854,7 +854,7 @@ async def test_unknown_provider_failure_is_a_generic_safe_terminal(async_client:
 
 
 @pytest.mark.asyncio
-async def test_unknown_flow_id_and_restart_loss_answer_not_found(async_client: AsyncClient):
+async def test_unknown_flow_id_and_restart_loss_answer_not_found(async_client: AsyncClient, fake_xai: _FakeXaiClient):
     missing = await async_client.post(POLL_URL, json={"flowId": "does-not-exist"})
     assert missing.status_code == 404, missing.text
     assert missing.json()["error"]["code"] == "grok_flow_not_found"
@@ -864,6 +864,7 @@ async def test_unknown_flow_id_and_restart_loss_answer_not_found(async_client: A
     lost = await async_client.get(STATUS_URL, params={"flowId": started["flowId"]})
     assert lost.status_code == 404, lost.text
     assert lost.json()["error"]["code"] == "grok_flow_not_found"
+    assert len(fake_xai.start_kwargs) == 1 and not fake_xai.poll_kwargs
 
 
 @pytest.mark.asyncio

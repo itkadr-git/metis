@@ -4485,7 +4485,7 @@ The dashboard SHALL resolve Russian and regional Russian language preferences to
 
 ### Requirement: Pool attention shows the recovery action for each account group
 
-The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count Grok reauthentication from lifecycle or latest catalog attempt, including locally active rows. Responses and UI MUST NOT expose credentials or private error bodies.
+The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count each Grok account once if its lifecycle or latest catalog attempt requires reauthentication or if its active grant has a known expiry at or before the overview time. Responses and UI MUST NOT expose credentials or private error bodies.
 
 #### Scenario: Automatic and waiting records are visible
 
@@ -4497,6 +4497,12 @@ The pool summary SHALL report ChatGPT reauthentication as ready, pending, stoppe
 - **GIVEN** a Grok account is locally active
 - **WHEN** its latest catalog attempt is `reauth_required`
 - **THEN** the pool counts it as requiring reauthentication and the operator sees the recovery action
+
+#### Scenario: An active Grok grant expires after successful discovery
+
+- **WHEN** an overview is collected at or after the grant deadline
+- **THEN** the account counts once even if its last catalog attempt succeeded or another reason also applies
+- **AND** a missing deadline, a future deadline or expiry alone on a paused account does not add a recovery request
 
 #### Scenario: Operator opens the recovery surface
 
