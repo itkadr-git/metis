@@ -116,6 +116,76 @@ describe("Gemini API project consent", () => {
     expect(dialog.getByRole("checkbox")).not.toBeChecked();
   });
 
+  it.each([
+    ["gemini_session_changed", "Сеанс Metis изменился"],
+    ["gemini_owner_busy", "Вход уже выполняется"],
+    ["private-code", "Проверка недоступна"],
+  ])("explains %s while loading projects", async (code, message) => {
+    const user = userSetup();
+    mount();
+    const load = vi.fn();
+    server.use(http.get(`${base}/projects`, () => {
+      load();
+      return HttpResponse.json({ error: { code, message: "private-marker" } }, { status: 409 });
+    }));
+    const dialog = await open(user);
+    await user.click(screen.getByRole("option", { name: "Gemini API" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(message);
+    expect(load).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("private-");
+    expect(dialog.queryByRole("link")).toBeNull();
+  });
+
+  it.each([
+    ["gemini_owner_route_required", "Маршрут к Google"],
+    ["gemini_session_changed", "Сеанс Metis изменился"],
+    ["private-code", "Не удалось начать вход"],
+  ])("shows a safe start failure for %s and requires fresh consent", async (code, message) => {
+    const user = userSetup();
+    const { projects, cancel } = mount();
+    const starts = vi.fn();
+    server.use(http.post(`${base}/start`, () => {
+      starts();
+      return HttpResponse.json({ error: { code, message: "private-marker" } }, { status: 409 });
+    }));
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    expect(await dialog.findByRole("alert")).toHaveTextContent(message);
+    expect(dialog.queryByRole("link")).toBeNull();
+    expect(document.body.textContent).not.toContain("private-");
+    await user.click(dialog.getByRole("button", { name: "Обновить список проектов" }));
+    expect(await dialog.findByLabelText("Проект Google Cloud")).toHaveValue("");
+    expect(dialog.getByRole("checkbox")).not.toBeChecked();
+    expect(dialog.getByRole("button", { name: "Продолжить с Google" })).toBeDisabled();
+    expect(starts).toHaveBeenCalledOnce();
+    expect(projects).toHaveBeenCalledTimes(2);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gemini_quota_exhausted", "Квота проекта Gemini исчерпана"],
+    ["gemini_rate_limited", "Слишком много запросов к Gemini"],
+    ["private-code", "Проверьте список учётных записей"],
+  ])("ends polling on %s and removes the handoff", async (code, message) => {
+    const user = userSetup();
+    const { cancel } = mount();
+    const poll = vi.fn();
+    server.use(http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, () => {
+        poll();
+        return HttpResponse.json({ error: { code, message: "private-marker" } }, { status: 409 });
+      }));
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    expect(await dialog.findByRole("link", { name: "Открыть Google" })).toBeVisible();
+    expect(await dialog.findByRole("alert", {}, { timeout: 3500 })).toHaveTextContent(message);
+    expect(dialog.queryByRole("link")).toBeNull();
+    expect(dialog.queryByText(/Учётная запись сохранена/)).toBeNull();
+    expect(document.body.textContent).not.toContain("private-");
+    await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ flowId }));
+    expect(poll).toHaveBeenCalledOnce();
+  });
+
   it("displays success only after confirmed enrollment and clears temporary data", async () => {
     const user = userSetup();
     const { client, cancel } = mount();

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { AlertMessage } from "@/components/alert-message";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -72,7 +73,11 @@ export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
   if (state.status === "ready" || state.status === "failed") {
     return (
       <>
-        <p role="alert" className="text-sm text-destructive">{t(state.status === "failed" ? state.message : "providerAccounts.gemini.noProjects")}</p>
+        <div role="alert">
+          <AlertMessage variant="warning" className="text-sm leading-5">
+            {t(state.status === "failed" ? state.message : "providerAccounts.gemini.noProjects")}
+          </AlertMessage>
+        </div>
         <Button className={buttonStyle} variant="outline" onClick={reset}>{t("providerAccounts.gemini.retry")}</Button>
       </>
     );

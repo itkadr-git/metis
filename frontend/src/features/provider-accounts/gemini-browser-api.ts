@@ -73,24 +73,44 @@ export async function pollGemini(flowId: string, selectedModel: string, signal: 
   return result.data.status;
 }
 
-export function geminiError(error: unknown) {
+export function geminiError(error: unknown, stage: "projects" | "start" | "poll") {
   switch (error instanceof ApiError ? error.code : null) {
+    case "gemini_session_changed":
+    case "admin_access_required":
+    case "permission_denied":
+    case "read_only_access": return "providerAccounts.gemini.session";
+    case "gemini_owner_route_required": return "providerAccounts.gemini.route";
     case "gemini_owner_denied": return "providerAccounts.gemini.denied";
     case "gemini_owner_busy": return "providerAccounts.gemini.busy";
     case "gemini_owner_scope_missing":
     case "gemini_owner_scope_unexpected": return "providerAccounts.gemini.scope";
+    case "gemini_owner_attempt_invalid":
     case "gemini_owner_attempt_expired":
     case "gemini_grant_expired":
     case "gemini_flow_expired": return "providerAccounts.gemini.expired";
-    case "gemini_session_changed":
+    case "gemini_project_required":
     case "gemini_project_changed": return "providerAccounts.gemini.changed";
     case "gemini_project_denied": return "providerAccounts.gemini.projectDenied";
     case "gemini_model_unavailable": return "providerAccounts.gemini.modelMissing";
     case "gemini_identity_conflict": return "providerAccounts.gemini.conflict";
     case "gemini_owner_mismatch": return "providerAccounts.gemini.owner";
     case "gemini_api_not_approved":
-    case "gemini_catalog_unavailable":
-    case "gemini_approval_unavailable": return "providerAccounts.gemini.unavailable";
-    default: return "providerAccounts.gemini.failed";
+    case "gemini_approval_unavailable": return "providerAccounts.gemini.approval";
+    case "gemini_catalog_unavailable": return "providerAccounts.gemini.catalog";
+    case "gemini_grant_rejected": return "providerAccounts.gemini.grantRejected";
+    case "gemini_quota_exhausted": return "providerAccounts.gemini.quota";
+    case "gemini_rate_limited": return "providerAccounts.gemini.throttled";
+    case "model_source_unreachable": return "providerAccounts.gemini.connection";
+    case "model_source_timeout":
+    case "gemini_owner_timeout": return "providerAccounts.gemini.timeout";
+    case "gemini_owner_key_invalid":
+    case "gemini_owner_identity_invalid":
+    case "gemini_owner_verification_failed": return "providerAccounts.gemini.verification";
+    case "gemini_owner_exchange_failed":
+    case "gemini_owner_grant_invalid": return "providerAccounts.gemini.exchange";
+    default:
+      if (stage === "projects") return "providerAccounts.gemini.unavailable";
+      if (stage === "start") return "providerAccounts.gemini.startFailed";
+      return "providerAccounts.gemini.failed";
   }
 }

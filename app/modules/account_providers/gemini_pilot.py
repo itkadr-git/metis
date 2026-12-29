@@ -75,6 +75,12 @@ class Operator:
         ):
             raise GeminiEnrollmentError("gemini_session_changed")
 
+    async def verify_for_sign_in(self, session: AsyncSession) -> None:
+        try:
+            await self.verify(session)
+        except GeminiEnrollmentError:
+            raise GeminiOwnerError("gemini_session_changed") from None
+
 
 @dataclass(slots=True, repr=False)
 class _Login:
@@ -214,10 +220,7 @@ class GeminiPilot:
             raise _changed()
         async with SessionLocal() as db:
             route = await self._current_route(db)
-            try:
-                await operator.verify(db)
-            except GeminiEnrollmentError:
-                raise _changed() from None
+            await operator.verify_for_sign_in(db)
         if self._choices.get(operator.binding) is not options or options[0] <= loop.time():
             raise _changed()
         if choice not in self._policy(operator):
@@ -284,7 +287,7 @@ class GeminiPilot:
 
             async def verify_access() -> None:
                 async with SessionLocal() as db:
-                    await operator.verify(db)
+                    await operator.verify_for_sign_in(db)
                     if await self._current_route(db) != item.route:
                         raise GeminiOwnerError("gemini_owner_route_required")
                 if (

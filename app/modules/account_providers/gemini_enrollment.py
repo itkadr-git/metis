@@ -15,7 +15,7 @@ from app.core.utils.time import to_utc_naive
 from app.db.models import ProviderAccount
 from app.modules.account_providers.catalog_repository import record_imported_inventory
 from app.modules.account_providers.descriptors import ProviderKey
-from app.modules.account_providers.gemini_auth import GeminiOwnerProof
+from app.modules.account_providers.gemini_auth import GeminiOwnerError, GeminiOwnerProof
 from app.modules.account_providers.onboarding import (
     GEMINI_ACCOUNT_PREFIX,
     ProviderAccountImport,
@@ -195,6 +195,11 @@ async def enroll_gemini(
         return GeminiEnrollment(owner, account.created, account.previous_state, account.snapshot.state, models)
     except GeminiEnrollmentError:
         raise
+    except GeminiOwnerError as exc:
+        reason = str(exc)
+        if reason in ("gemini_owner_route_required", "gemini_session_changed", "gemini_project_changed"):
+            raise GeminiEnrollmentError(reason) from None
+        raise GeminiEnrollmentError("gemini_enrollment_unavailable") from None
     except ModelSourceForwardingError as exc:
         error = exc.payload.get("error")
         code = error.get("code") if isinstance(error, dict) else None

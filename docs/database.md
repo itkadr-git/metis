@@ -58,6 +58,14 @@ The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a privat
 3. Confirm the catalog check, continue and open Google. Have the approved owner sign in there, then return to the original tab within ten minutes. Refresh the project list if the selection expires or permissions change.
 4. Check the saved account in the provider list. This step reads the model catalog and saves the verified account. Client key assignment and a live generation test are separate steps. If the connection drops during confirmation, check the list before starting over.
 
+### Troubleshoot Gemini enrollment
+
+Use the [recovery message](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-enrollment-failures-identify-the-recovery-action) to choose the next step. Refreshing the project list clears the previous selection and consent.
+
+- **Metis session:** sign in to the dashboard again and verify the designated administrator's permissions. **Google authorization:** verify the approved owner and consent scopes.
+- **Route:** check the approved connection method and default proxy pool. **Project access:** verify the project's Gemini API enablement and permissions. If a model is unavailable, choose an approved model supported by that project.
+- **Project quota:** check the project's quota in Google Cloud. **Too many requests:** wait before retrying. Neither case requires a billing change in Metis.
+
 ## Provider projects after restore
 
 If an import changes or clears an account's project, refresh its model inventory before using the new project. A legacy backup without a project clears a previously stored project. The [restore contract](../openspec/specs/account-backup-restore/spec.md#requirement-restored-projects-require-their-own-local-model-confirmation) explains when local model confirmations expire.

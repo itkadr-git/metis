@@ -42,8 +42,8 @@ export function useGeminiBrowserLogin() {
       try {
         const projects = await geminiProjects(signal);
         if (!signal.aborted) setState({ status: "ready", projects });
-      } catch {
-        if (!signal.aborted) setState({ status: "failed", message: "providerAccounts.gemini.unavailable" });
+      } catch (error) {
+        if (!signal.aborted) setState({ status: "failed", message: geminiError(error, "projects") });
       }
     });
   }
@@ -94,12 +94,12 @@ export function useGeminiBrowserLogin() {
           setState({ status: "success" });
           void invalidateProviderAccounts(client);
         } catch (error) {
-          fail(geminiError(error));
+          fail(geminiError(error, "poll"));
         }
       };
       attempt.timer = setTimeout(check, 2000);
     } catch (error) {
-      fail(geminiError(error));
+      fail(geminiError(error, "start"));
     }
   }
 
