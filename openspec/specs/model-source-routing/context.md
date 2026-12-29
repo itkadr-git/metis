@@ -167,6 +167,10 @@ Each [internal Gemini API source](spec.md#requirement-gemini-api-sources-are-sco
 
 The resolver receives an authenticated key ID. It reloads the assignment and model policy together with the selected project's source and account evidence. Discovery returns only eligible public names and capabilities. The internal path leaves client registration subject to the [release gate](../subscription-release-scope/spec.md).
 
+### Conversation and route attribution
+
+The explicit session belongs to Metis. The [local conversation reference](spec.md#requirement-gemini-conversations-and-selected-accounts-are-separate-local-observations) combines the session with the client key, access scope, selected source and exact model mapping. It replaces generic header-derived session and conversation values in the Gemini dispatch log. No session field is added to the [generateContent request](https://ai.google.dev/api/generate-content#request-body). Provider account selection is a separate, restricted observation. Older accounts without a local reference remain unattributed until a new grant is stored. Signed tool replay still requires its original grant.
+
 ### Accounting and replay publication
 
 The [project dispatcher](spec.md#requirement-internal-gemini-project-dispatch-owns-settlement-and-signed-continuations) shares the source capacity and key ledger used by other sources. It admits the actual prepared body under the public model. A USD-limited key requires configured input and output prices up front. The ledger uses the source settlement rate (uncached input when no split is known). The [log valuation](spec.md#requirement-gemini-api-usage-is-measured-separately-from-subscriptions) is stricter: differing cache rates require a reported split. An estimate never supplies measured counts. Logs use the project-specific source ID, not the upstream project name.

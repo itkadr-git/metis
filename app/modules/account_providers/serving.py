@@ -4,9 +4,9 @@ The pool selects an active account for a provider chosen by the caller.
 Grok claims exclusive use through settlement, independently of the source's
 concurrency limit. Other callers may continue to use nonexclusive selection.
 
-Slots, rotation, preferences and cooldowns are replica-local. A Grok lease
-also carries a snapshot of the routing decision for the request log. The pool
-never reads request history to select an account. Time comes from the injected
+Slots, rotation, preferences and cooldowns are replica-local. Grok, Cursor
+and Gemini leases also carry a snapshot of the routing decision for the request
+log. The pool never reads request history to select an account. Time comes from the injected
 `Clock`; `last_refresh` is never read as a usage signal.
 
 Credentials exist only inside the `ServingLease` returned for the single
@@ -344,7 +344,7 @@ class ProviderServingPool:
                 f"provider {provider_value!r} account {row.account_key!r} credentials cannot be decrypted for serving"
             ) from None
         route = None
-        if provider_value in {ProviderKey.GROK.value, ProviderKey.CURSOR.value}:
+        if provider_value in {ProviderKey.GROK.value, ProviderKey.CURSOR.value, ProviderKey.GEMINI.value}:
             if owner is not None:
                 route = ServingRoute(row.request_log_ref, "owner")
             elif preferred is None:

@@ -170,6 +170,7 @@ async def open_gemini_source(
             scheduler=project.scheduler,
             clock=clock,
             settle_usage=lambda usage: settle_gemini_usage(owner, usage, stream=turn.stream),
+            on_route=owner.record_provider_route,
         ) as exchange:
             async with aclosing(observe_gemini_frames(owner, exchange, stream=turn.stream)) as frames:
                 yield GeminiExchange(frames, exchange.projector, exchange.usage_holder)

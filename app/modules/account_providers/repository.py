@@ -194,7 +194,10 @@ class ProviderAccountRepository:
             )
             self._session.add(row)
         else:
-            if descriptor.key in (ProviderKey.GROK, ProviderKey.CURSOR) and row.request_log_ref is None:
+            if (
+                descriptor.key in (ProviderKey.GROK, ProviderKey.CURSOR, ProviderKey.GEMINI)
+                and row.request_log_ref is None
+            ):
                 row.request_log_ref = uuid4().hex
             row.email = email
             row.display_name = display_name

@@ -57,6 +57,18 @@ class GeminiToolScope:
     upstream_model: str
     session_id: str
 
+    def conversation_ref(self) -> str:
+        fields = (
+            self.session_id,
+            self.api_key_id,
+            self.access_scope.hex(),
+            self.source_id,
+            self.public_model,
+            self.upstream_model,
+        )
+        identity = json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        return "gemini_" + sha256(b"metis:gemini:conversation:v1\0" + identity).hexdigest()
+
     @staticmethod
     def permits(key: ApiKeyData, owner: ServingOwner, source_id: str, public_model: str) -> bool:
         return (

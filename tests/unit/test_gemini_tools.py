@@ -80,6 +80,23 @@ def test_wrong_scope_cannot_replay_or_overwrite_a_binding(scope: GeminiToolScope
     history.prepare(_SCOPE, _request(call, _result(call)))
 
 
+def test_conversation_ref_separates_scope_without_assuming_route_or_cache() -> None:
+    ref = _SCOPE.conversation_ref()
+    assert _SCOPE.session_id not in ref and _SCOPE.source_id not in ref
+    assert (
+        replace(_SCOPE, owner=replace(_OWNER, account_key="replacement", generation=b"new")).conversation_ref() == ref
+    )
+    variants = [
+        replace(_SCOPE, api_key_id="other"),
+        replace(_SCOPE, access_scope=b"narrow"),
+        replace(_SCOPE, source_id=gemini_source_id("other-project")),
+        replace(_SCOPE, public_model="gemini/other"),
+        replace(_SCOPE, upstream_model="other"),
+        replace(_SCOPE, session_id="second-thread"),
+    ]
+    assert len({ref, *(scope.conversation_ref() for scope in variants)}) == len(variants) + 1
+
+
 def test_opaque_parts_remain_detached_and_metadata_can_be_omitted() -> None:
     history = GeminiToolHistory()
     parts: list[dict[str, Any]] = [

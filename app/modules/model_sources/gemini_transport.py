@@ -25,6 +25,7 @@ from app.modules.account_providers.serving import (
     ServingAccountsBusy,
     ServingLease,
     ServingOwner,
+    ServingRoute,
     ServingSelection,
 )
 from app.modules.api_keys.service import ApiKeyData
@@ -310,9 +311,12 @@ async def _open(
     url: str,
     route: ResolvedUpstreamRoute | None,
     allow_direct: bool,
+    on_route: Callable[[ServingRoute], None] | None,
 ) -> aiohttp.ClientResponse:
     if failure := await guard.check(lease):
         raise gemini_error(failure)
+    if on_route is not None and lease.route is not None:
+        on_route(lease.route)
     headers = _project_headers(lease, project)
     try:
         session, proxy = _session(route, allow_direct)
@@ -427,6 +431,7 @@ async def open_gemini_exchange(
     pool: ProviderServingPool,
     resolve_access: ResolveAccess,
     route: ResolvedUpstreamRoute | None,
+    on_route: Callable[[ServingRoute], None] | None = None,
     settle_usage: SettleGeminiUsage | None = None,
     allow_direct_egress: bool = False,
     scheduler: Scheduler = REAL_SCHEDULER,
@@ -442,7 +447,7 @@ async def open_gemini_exchange(
         deadline = clock.monotonic() + _TOTAL_SECONDS
         try:
             async with scheduler.timeout(_TOTAL_SECONDS):
-                response = await _open(guard, lease, stack, project, url, route, allow_direct_egress)
+                response = await _open(guard, lease, stack, project, url, route, allow_direct_egress, on_route)
         except TimeoutError:
             raise gemini_error(_TIMEOUT) from None
         holder = SourceUsageHolder()

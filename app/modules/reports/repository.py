@@ -8,9 +8,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
+from app.core.usage.logs import SUCCESS_STATUS
 from app.db.models import Account, RequestLog
 from app.modules.reports.filters import (
     MISSING_USERAGENT_GROUP,
+    _measured_cache_clause,
     _normal_traffic_clause,
     _useragent_group_filter_clause,
 )
@@ -61,6 +64,24 @@ class SummaryAggregateRow:
     cache_usage_known_requests: int = 0
     cache_sample_input_tokens: int = 0
     cache_sample_cached_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiCacheSample:
+    source_id: str
+    eligible_requests: int = 0
+    known_requests: int = 0
+    zero_requests: int = 0
+    sample_input_tokens: int = 0
+    sample_cached_tokens: int = 0
+
+    @property
+    def missing_requests(self) -> int:
+        return self.eligible_requests - self.known_requests
+
+    @property
+    def cache_hit_ratio(self) -> float | None:
+        return self.sample_cached_tokens / self.sample_input_tokens if self.sample_input_tokens else None
 
 
 @dataclass(frozen=True)
@@ -287,6 +308,49 @@ class ReportsRepository:
             self._session, [("active", start_date, end_date)], account_ids, model, useragent_group, api_key_ids
         )
         return int((await self._session.execute(select(func.count(func.distinct(source.c.account_id))))).scalar_one())
+
+    async def aggregate_gemini_cache(
+        self,
+        start_at: datetime,
+        end_at: datetime,
+        *,
+        source_ids: tuple[str, str],
+        api_key_id: str,
+        model: str,
+    ) -> tuple[GeminiCacheSample, GeminiCacheSample]:
+        measured = and_(
+            _measured_cache_clause(), RequestLog.cache_reported.is_(True), RequestLog.usage_origin == "provider"
+        )
+        stmt = (
+            select(
+                RequestLog.model_source_id,
+                func.count().label("eligible"),
+                func.count(case((measured, 1))).label("known"),
+                func.count(case((and_(measured, RequestLog.cached_input_tokens == 0), 1))).label("zeros"),
+                func.sum(case((measured, RequestLog.input_tokens), else_=0)).label("inputs"),
+                func.sum(case((measured, RequestLog.cached_input_tokens), else_=0)).label("cached"),
+            )
+            .where(
+                *_report_conditions(start_at, end_at, None, model, None, [api_key_id]),
+                RequestLog.model_source_kind == MODEL_SOURCE_KIND_GEMINI_API,
+                RequestLog.model_source_id.in_(source_ids),
+                RequestLog.status == SUCCESS_STATUS,
+            )
+            .group_by(RequestLog.model_source_id)
+        )
+        samples = {
+            row.model_source_id: GeminiCacheSample(
+                source_id=row.model_source_id,
+                eligible_requests=int(row.eligible),
+                known_requests=int(row.known),
+                zero_requests=int(row.zeros),
+                sample_input_tokens=int(row.inputs),
+                sample_cached_tokens=int(row.cached),
+            )
+            for row in await self._session.execute(stmt)
+        }
+        left, right = source_ids
+        return samples.get(left, GeminiCacheSample(left)), samples.get(right, GeminiCacheSample(right))
 
     async def aggregate_thread_identity(
         self,

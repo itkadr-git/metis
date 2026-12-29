@@ -369,10 +369,11 @@ class SourceDispatch:
     source_response_id: str | None = None
     settlement_failed: bool = False
     log_session_factory: Callable[[], AsyncSession] | None = None
+    log_conversation_ref: str | None = None
     pending_thread_anchor: PendingThreadAnchor | None = field(default=None, init=False, repr=False)
     grok_state: GrokStateTurn | None = field(default=None, init=False, repr=False)
     grok_tools: GrokToolObservation | None = field(default=None, init=False, repr=False)
-    _grok_route: ServingRoute | None = field(default=None, init=False, repr=False)
+    _provider_route: ServingRoute | None = field(default=None, init=False, repr=False)
     _pending_failure_health: Callable[[bool], Awaitable[None]] | None = field(default=None, init=False, repr=False)
     _release_confirmed: bool = field(default=False, init=False, repr=False)
     _settled_at_estimate: bool = field(default=False, init=False, repr=False)
@@ -388,8 +389,8 @@ class SourceDispatch:
 
     # -- observations -----------------------------------------------------------
 
-    def record_grok_route(self, route: ServingRoute) -> None:
-        self._grok_route = route
+    def record_provider_route(self, route: ServingRoute) -> None:
+        self._provider_route = route
 
     def defer_failure_health(self, apply: Callable[[bool], Awaitable[None]]) -> None:
         self._pending_failure_health = apply
@@ -623,6 +624,10 @@ class SourceDispatch:
         if source_response_id is None and holder is not None and holder.response_id:
             source_response_id = holder.response_id
         _useragent, _useragent_group, conversation_id = _request_log_client_fields(headers)
+        if self.log_conversation_ref is not None:
+            session_id = conversation_id = self.log_conversation_ref
+        else:
+            session_id = _owner_lookup_session_id_from_headers(headers)
         measured_cache = usage.measured_cached_input_tokens if usage is not None else None
         usage_origin = None
         if self.source.kind in NULLABLE_LOG_COST_SOURCE_KINDS:
@@ -641,11 +646,11 @@ class SourceDispatch:
                     archive_request_id=proxy_request_id,
                     model_source_id=self.source.id,
                     model_source_kind=self.source.kind,
-                    provider_account_ref=self._grok_route.account_ref if self._grok_route else None,
-                    route_reason=self._grok_route.reason if self._grok_route else None,
+                    provider_account_ref=self._provider_route.account_ref if self._provider_route else None,
+                    route_reason=self._provider_route.reason if self._provider_route else None,
                     usage_origin=usage_origin,
                     api_key_id=self.api_key.id if self.api_key is not None else None,
-                    session_id=_owner_lookup_session_id_from_headers(headers),
+                    session_id=session_id,
                     model=self.model,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None and usage.output_reported else None,

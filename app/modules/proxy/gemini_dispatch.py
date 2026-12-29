@@ -168,6 +168,7 @@ async def gemini_dispatch(
             release_reservation=release,
             upstream_transport="gemini_api_http",
             log_session_factory=project.session_factory,
+            log_conversation_ref=turn.scope.conversation_ref(),
         )
         owner.reservation, cancellation = await _await_result_deferring_cancellation(
             reserve(), scheduler=owner.scheduler

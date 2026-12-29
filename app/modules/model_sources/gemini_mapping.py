@@ -12,6 +12,7 @@ from app.modules.model_sources.gemini_wire import GeminiWireError, parse_gemini_
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_PREFIX = "gemini/"
+_SOURCE_PREFIX = "src_gemini_api_"
 _MODEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?")
 _PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 
@@ -31,7 +32,11 @@ def valid_gemini_project(project: str) -> bool:
 def gemini_source_id(project: str) -> str:
     if not valid_gemini_project(project):
         raise ValueError("Invalid Gemini project.")
-    return "src_gemini_api_" + sha256(project.encode("ascii")).hexdigest()
+    return _SOURCE_PREFIX + sha256(project.encode("ascii")).hexdigest()
+
+
+def valid_gemini_source_id(value: str) -> bool:
+    return re.fullmatch(_SOURCE_PREFIX + r"[0-9a-f]{64}", value) is not None
 
 
 def matches_gemini_project(source: ModelSource, project: str) -> bool:

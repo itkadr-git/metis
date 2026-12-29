@@ -4,10 +4,12 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.utils.time import to_utc_naive, utcnow
+from app.modules.model_sources.gemini_mapping import valid_gemini_name, valid_gemini_source_id
 from app.modules.reports.repository import (
     MAX_DAILY_REPORT_DAYS,
     MAX_SPEED_REPORT_DAYS,
     DailyReportRangeTooLargeError,
+    GeminiCacheSample,
     ReportsRepository,
 )
 from app.modules.reports.schemas import (
@@ -187,6 +189,31 @@ class ReportsService:
                 )
                 for u in by_useragent
             ],
+        )
+
+    async def compare_gemini_cache(
+        self,
+        start_at: datetime,
+        end_at: datetime,
+        *,
+        source_ids: tuple[str, str],
+        api_key_id: str,
+        model: str,
+    ) -> tuple[GeminiCacheSample, GeminiCacheSample]:
+        """Compare a controlled run on the retained logs; hourly totals have no project dimension."""
+        start, end = to_utc_naive(start_at), to_utc_naive(end_at)
+        if not timedelta(0) < end - start <= timedelta(days=MAX_THREAD_IDENTITY_DAYS):
+            raise InvalidReportDateRangeError("Select a positive window of at most seven days")
+        if (
+            len(source_ids) != 2
+            or source_ids[0] == source_ids[1]
+            or any(not valid_gemini_source_id(item) for item in source_ids)
+            or not api_key_id.strip()
+            or not valid_gemini_name(model)
+        ):
+            raise ValueError("Select two distinct Gemini sources, a client key and a public Gemini model")
+        return await self._repository.aggregate_gemini_cache(
+            start, end, source_ids=source_ids, api_key_id=api_key_id, model=model
         )
 
     async def get_thread_identity(
