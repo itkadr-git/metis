@@ -30,6 +30,7 @@ from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
 from app.db.models import (
@@ -42,6 +43,7 @@ from app.db.models import (
 )
 from app.db.session import SessionLocal
 from app.modules.account_providers.catalog_repository import invalidate_project_inventory
+from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.backup.codec import (
     _ACCOUNT_BACKUP_COLUMNS,
@@ -203,6 +205,7 @@ class BackupService:
                 account_pre_images=account_pre_images,
                 provider_pre_images=provider_pre_images,
                 provider_created=provider_created,
+                provider_updated=provider_updated,
                 activation_pre_images=activation_pre_images,
                 activation_created=activation_created,
                 settings_pre_image=settings_pre_image,
@@ -307,9 +310,9 @@ class BackupService:
             if existing is None:
                 session.add(_build_transient_provider_account(item))
             else:
-                project_changed = existing.provider_project_id != item.get("provider_project_id")
+                inventory_changed = _provider_inventory_changed(existing, item)
                 _apply_provider_account_values(existing, item)
-                if project_changed:
+                if inventory_changed:
                     await session.flush()
                     await invalidate_project_inventory(session, *identity)
             await session.commit()
@@ -396,6 +399,7 @@ class BackupService:
         account_pre_images: dict[str, dict[str, Any]],
         provider_pre_images: dict[tuple[str, str], dict[str, Any]],
         provider_created: list[tuple[str, str]],
+        provider_updated: list[tuple[str, str]],
         activation_pre_images: dict[tuple[str, str, str], dict[str, Any]],
         activation_created: list[tuple[str, str, str]],
         settings_pre_image: dict[str, Any] | None,
@@ -420,17 +424,18 @@ class BackupService:
                         await session.delete(row)
                     elif row.id in account_pre_images:
                         _apply_account_snapshot(row, account_pre_images[row.id])
-                provider_rows = (await session.scalars(select(ProviderAccount))).all()
-                for row in provider_rows:
-                    identity = (row.provider_key, row.account_key)
+                for identity in sorted(provider_created + provider_updated):
+                    row = await session.get(ProviderAccount, identity, with_for_update=True)
+                    if row is None:
+                        continue
                     if identity in provider_created_set:
                         await session.delete(row)
                     elif identity in provider_pre_images:
                         snapshot = provider_pre_images[identity].copy()
                         proof = snapshot.pop("_sync", None)
-                        project_changed = row.provider_project_id != snapshot["provider_project_id"]
+                        inventory_changed = _provider_inventory_changed(row, snapshot)
                         _apply_provider_account_snapshot(row, snapshot)
-                        if project_changed:
+                        if inventory_changed:
                             await session.flush()
                             sync = await session.get(ProviderAccountModelSync, identity, with_for_update=True)
                             if sync is not None:
@@ -449,6 +454,9 @@ class BackupService:
                     settings_row = await session.get(DashboardSettings, _SETTINGS_ROW_ID)
                     if settings_pre_image is not None and settings_row is not None:
                         _apply_settings_snapshot(settings_row, settings_pre_image)
+                        if session.is_modified(settings_row):
+                            # An equal timestamp would otherwise be omitted and replaced by onupdate=now().
+                            flag_modified(settings_row, "updated_at")
                     elif settings_pre_image is None and not settings_existed and settings_row is not None:
                         await session.delete(settings_row)
                 await session.commit()
@@ -515,6 +523,15 @@ def _build_transient_provider_account(item: dict[str, Any]) -> ProviderAccount:
 
 def _build_transient_provider_activation(item: dict[str, Any]) -> ProviderActivation:
     return ProviderActivation(**item)
+
+
+def _provider_inventory_changed(row: ProviderAccount, values: dict[str, Any]) -> bool:
+    return row.provider_project_id != values.get("provider_project_id") or (
+        row.provider_key == ProviderKey.GEMINI.value
+        and (
+            row.access_token_encrypted != values["access_token_encrypted"] or row.last_refresh != values["last_refresh"]
+        )
+    )
 
 
 def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -> None:

@@ -172,6 +172,16 @@ names in the result. References resolvable after restore MUST be preserved.
 - **WHEN** the referenced account id is part of the restored payload
 - **THEN** the setting keeps the reference and nothing is reported as cleared
 
+### Requirement: Restored Gemini grants require matching catalog evidence
+
+A restore replacing the Gemini access grant SHALL invalidate the local inventory even if project and refresh timestamp are unchanged. Verification rollback MUST reinstate the original evidence only if the matching synchronization is still current. Identical grants and unrelated accounts MUST retain their confirmations.
+
+#### Scenario: An existing account receives a different Gemini grant
+
+- **WHEN** a restore replaces the access credential within the same project and timestamp
+- **THEN** the old inventory stops authorizing requests until fresh discovery
+- **AND** a verification failure followed by compensation restores the original grant and its matching evidence
+
 ### Requirement: Restored projects require their own local model confirmation
 
 Restoring a different or missing project for a provider account SHALL invalidate previous local model confirmation for that identity, even when the restored refresh time is identical. A compensating rollback MUST reinstate the prior project and its local confirmation together.

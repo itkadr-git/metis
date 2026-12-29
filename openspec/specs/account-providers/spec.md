@@ -947,6 +947,28 @@ Antigravity account rows SHALL group activation records by provider/account key 
 - **WHEN** the activation request fails while accounts are available
 - **THEN** rows stay visible and a separate safe warning appears
 
+### Requirement: Gemini model observations belong to one authorized project grant
+
+An internal Gemini catalog refresh SHALL require explicit API approval for the selected project and its active, unexpired account grant. It MUST retrieve only bounded model metadata, verify authorization throughout pagination and publish only a complete list of canonical generation model IDs. It MUST NOT expose provider diagnostics, pagination tokens or credentials, enable a public source, or infer permission to generate from discovery.
+
+#### Scenario: First refresh and later replacement
+
+- **WHEN** an approved account without model observations completes discovery across multiple pages
+- **THEN** the complete set of generation models becomes eligible for that account and project together
+- **AND** a later complete list replaces it, including an explicit empty list
+
+#### Scenario: Permission failure or incomplete refresh
+
+- **WHEN** the provider rejects the grant or denies project access
+- **THEN** previous model observations for that grant become ineligible
+- **AND** a timeout, cancellation, temporary failure or invalid page alone cannot replace a prior successful list with partial results
+
+#### Scenario: A grant or refresh is superseded
+
+- **WHEN** the project or grant changes or another worker starts a newer observation during discovery
+- **THEN** the delayed result cannot overwrite the current observation
+- **AND** replacing the Gemini grant invalidates prior confirmation even if the project and refresh timestamp are identical
+
 ### Requirement: Provider model access is scoped to the current project
 
 A project-scoped catalog lookup or selection SHALL require the requested project as well as the existing provider, account and grant checks. A change to the stored project MUST invalidate the old identity's model confirmation and pending synchronization in the same transaction. Lease revalidation, pinned ownership, credential rotation and sign-in rejection MUST compare the original project, including a missing project.

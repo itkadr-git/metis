@@ -1,73 +1,28 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from datetime import datetime
-from uuid import uuid4
 
-from sqlalchemy import Select, literal, or_, select, text, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
-from app.core.utils.time import utcnow
-from app.db.models import (
-    ModelSource,
-    ModelSourceModel,
-    ProviderAccount,
-    ProviderAccountBillingSnapshot,
-    ProviderModelSourceBinding,
-)
+from app.db.models import ModelSource, ModelSourceModel, ProviderAccountBillingSnapshot, ProviderModelSourceBinding
 from app.db.models import ProviderAccountModelSync as Sync
-from app.modules.account_providers.catalog_repository import model_observations, replace_capabilities
+from app.modules.account_providers.catalog_repository import CatalogAttempt as CatalogAttempt
+from app.modules.account_providers.catalog_repository import ProviderCatalogRepository, model_observations
 from app.modules.account_providers.descriptors import ProviderKey
-from app.modules.account_providers.states import ProviderAccountState
 from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
 
 _PROVIDER = ProviderKey.GROK.value
 
 
-@dataclass(frozen=True, slots=True)
-class CatalogAttempt:
-    account_key: str
-    last_refresh: datetime
-    ciphertext: bytes = field(repr=False)
-    attempt_id: str = field(default_factory=lambda: uuid4().hex)
-    provider_project_id: str | None = field(default=None, repr=False)
-
-    @classmethod
-    def from_account(cls, account: ProviderAccount) -> CatalogAttempt:
-        return cls(
-            account.account_key,
-            account.last_refresh,
-            account.access_token_encrypted,
-            provider_project_id=account.provider_project_id,
-        )
-
-
-class GrokCatalogRepository:
+class GrokCatalogRepository(ProviderCatalogRepository):
     def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-        self._insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+        super().__init__(session, ProviderKey.GROK)
 
-    @staticmethod
-    def _active_grant(attempt: CatalogAttempt) -> Select[str]:
-        return select(ProviderAccount.account_key).where(
-            ProviderAccount.provider_key == _PROVIDER,
-            ProviderAccount.account_key == attempt.account_key,
-            ProviderAccount.state == ProviderAccountState.ACTIVE.value,
-            ProviderAccount.last_refresh == attempt.last_refresh,
-            ProviderAccount.access_token_encrypted == attempt.ciphertext,
-            ProviderAccount.provider_project_id == attempt.provider_project_id,
-            or_(ProviderAccount.access_expires_at.is_(None), ProviderAccount.access_expires_at > utcnow()),
-        )
-
-    async def grant_is_current(self, attempt: CatalogAttempt) -> bool:
-        return await self._session.scalar(self._active_grant(attempt)) is not None
-
-    async def latest_attempt(self, account_key: str) -> Sync | None:
-        return await self._session.get(Sync, (_PROVIDER, account_key), populate_existing=True)
+    async def finish(self, attempt: CatalogAttempt, status: str, models: Sequence[str] | None = None) -> bool:
+        return await super().finish(attempt, status, models or None)
 
     async def binding(self) -> ProviderModelSourceBinding | None:
         return await self._session.get(ProviderModelSourceBinding, _PROVIDER, populate_existing=True)
@@ -94,50 +49,6 @@ class GrokCatalogRepository:
                 text("LOCK TABLE model_sources, model_source_models, provider_model_source_bindings IN EXCLUSIVE MODE")
             )
         return await self.grant_is_current(grant)
-
-    async def begin(self, attempt: CatalogAttempt) -> bool:
-        now = utcnow()
-        stmt = self._insert(Sync).from_select(
-            ["provider_key", "account_key", "attempt_id", "attempted_at", "status"],
-            self._active_grant(attempt).with_only_columns(
-                ProviderAccount.provider_key,
-                ProviderAccount.account_key,
-                literal(attempt.attempt_id),
-                literal(now),
-                literal("syncing"),
-            ),
-        )
-        result = await self._session.execute(
-            stmt.on_conflict_do_update(
-                index_elements=["provider_key", "account_key"],
-                set_={"attempt_id": attempt.attempt_id, "attempted_at": now, "status": "syncing"},
-            ).returning(Sync.attempt_id)
-        )
-        return result.scalar_one_or_none() == attempt.attempt_id
-
-    async def finish(self, attempt: CatalogAttempt, status: str, models: Sequence[str] = ()) -> bool:
-        pending = (
-            update(Sync)
-            .where(
-                Sync.provider_key == _PROVIDER,
-                Sync.account_key == attempt.account_key,
-                Sync.attempt_id == attempt.attempt_id,
-                Sync.status == "syncing",
-            )
-            .execution_options(synchronize_session=False)
-        )
-        stmt = pending.where(self._active_grant(attempt).exists()).values(status=status)
-        if models:
-            stmt = stmt.values(last_success_at=utcnow(), grant_refreshed_at=attempt.last_refresh)
-        elif status == "reauth_required":
-            stmt = stmt.values(grant_refreshed_at=None)
-        result = await self._session.execute(stmt.returning(Sync.attempt_id))
-        if result.scalar_one_or_none() is None:
-            await self._session.execute(pending.values(status="superseded"))
-            return False
-        if models:
-            await replace_capabilities(self._session, ProviderKey.GROK, attempt.account_key, models)
-        return True
 
     async def observations(self, account_keys: Sequence[str]) -> tuple[dict[str, Sync], dict[str, set[str]]]:
         return await model_observations(self._session, ProviderKey.GROK, account_keys)

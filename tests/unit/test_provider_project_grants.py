@@ -114,7 +114,7 @@ async def test_project_change_blocks_stale_lease_without_model(session_factory, 
     )
 
 
-@pytest.mark.parametrize("new_project", [None, "second"])
+@pytest.mark.parametrize("new_project", [None, "second", "first"])
 async def test_reimport_clears_previous_inventory_even_with_equal_timestamp(session_factory, encryptor, new_project):
     refreshed = utcnow()
     await _seed(
@@ -125,10 +125,37 @@ async def test_reimport_clears_previous_inventory_even_with_equal_timestamp(sess
         await _observe(session, repo, _GEMINI, _ACCOUNT, _MODEL)
         assert await confirmed_provider_models(session, _GEMINI) == {_MODEL}
     await _seed(
-        session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, last_refresh=refreshed, provider_project_id=new_project
+        session_factory,
+        encryptor,
+        GEMINI_PROVIDER,
+        _ACCOUNT,
+        last_refresh=refreshed,
+        provider_project_id=new_project,
+        access="replacement-grant",
     )
     async with session_factory() as session:
         assert not await confirmed_provider_models(session, _GEMINI)
+
+
+async def test_rotation_with_same_stamp_retires_gemini_model_proof(session_factory, encryptor, clock, monkeypatch):
+    from app.modules.account_providers import repository
+
+    stamp = utcnow()
+    await _seed(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, last_refresh=stamp, provider_project_id="first")
+    async with session_factory() as session:
+        await _observe(session, ProviderAccountRepository(session, encryptor), _GEMINI, _ACCOUNT, _MODEL)
+    pool = _pool(session_factory, encryptor, clock)
+    selection = ServingSelection(upstream_model=_MODEL, provider_project_id="first", exclusive=True)
+    lease = await pool.acquire(_GEMINI, selection=selection)
+    assert lease is not None
+    monkeypatch.setattr(repository, "utcnow", lambda: stamp)
+    rotated = await pool.persist_rotation(
+        lease, access_token="replacement-grant", refresh_token=None, access_expires_at=stamp + timedelta(hours=1)
+    )
+    assert rotated is not None and rotated.expected_last_refresh == stamp
+    assert not await pool.lease_is_current(rotated)
+    pool.release(rotated)
+    assert await pool.acquire(_GEMINI, selection=selection) is None
 
 
 async def test_project_stamp_checks_predecessor_and_keeps_winner(session_factory, encryptor, clock):

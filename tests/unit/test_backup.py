@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
 from app.core.config.settings import get_settings
@@ -433,15 +433,30 @@ async def test_restore_updates_provider_identity_and_keeps_unlisted_rows(db_setu
     assert snapshot[("gemini", "pa-keep")] == keep_before
 
 
-@pytest.mark.parametrize(("project", "fail"), [("old", False), ("new", False), (None, False), ("new", True)])
-async def test_restore_project_catalog_evidence(db_setup, monkeypatch, project: str | None, fail: bool) -> None:
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        ("identical", None),
+        ("project", None),
+        ("legacy", None),
+        ("project", "verify"),
+        ("access", None),
+        ("access", "verify"),
+        ("access", "new_attempt"),
+        ("refresh_time", None),
+        ("refresh_time", "verify"),
+    ],
+)
+async def test_restore_project_catalog_evidence(db_setup, monkeypatch, change: str, failure: str | None) -> None:
     del db_setup
     account = _make_provider_account("gemini", "shared", provider_project_id="old")
     other = _make_provider_account("grok", "shared")
-    await _insert_provider_accounts(account, other)
+    unlisted = _make_provider_account("gemini", "unlisted", provider_project_id="old")
+    await _insert_provider_accounts(account, other, unlisted)
+    identity = (account.provider_key, account.account_key)
     stamp = account.last_refresh
     async with SessionLocal() as session:
-        for row in (account, other):
+        for row in (account, other, unlisted):
             session.add(
                 ProviderAccountModelSync(
                     provider_key=row.provider_key,
@@ -454,42 +469,63 @@ async def test_restore_project_catalog_evidence(db_setup, monkeypatch, project: 
                 )
             )
         await session.commit()
-    document = json.loads(_payload_document([], None, [account]))
-    if project is None:
+    project = {"legacy": None, "project": "new"}.get(change, "old")
+    access = TokenEncryptor().encrypt("replacement") if change == "access" else account.access_token_encrypted
+    refreshed_at = datetime(2026, 12, 16, 8) if change == "refresh_time" else stamp
+    replacement = _make_provider_account(
+        *identity,
+        provider_project_id=project,
+        access_token_encrypted=access,
+        refresh_token_encrypted=account.refresh_token_encrypted,
+        id_token_encrypted=account.id_token_encrypted,
+        last_refresh=refreshed_at,
+    )
+    document = json.loads(_payload_document([], None, [replacement]))
+    if change == "legacy":
         del document["provider_accounts"][0]["provider_project_id"]
-    else:
-        document["provider_accounts"][0]["provider_project_id"] = project
 
-    async def check(expected: str | None) -> None:
+    async def check(*, rolled_back: bool = False) -> None:
         async with SessionLocal() as session:
-            restored = await session.get(ProviderAccount, ("gemini", "shared"))
-            assert restored is not None and restored.provider_project_id == expected
-            assert restored.last_refresh == stamp
-            assert restored.access_token_encrypted == account.access_token_encrypted
-            for provider in ("gemini", "grok"):
-                sync = await session.get(ProviderAccountModelSync, (provider, "shared"))
-                assert sync is not None and sync.attempt_id == "attempt"
-                invalid = provider == "gemini" and expected != "old"
+            restored = await session.get(ProviderAccount, identity)
+            assert restored is not None
+            assert restored.provider_project_id == ("old" if rolled_back else project)
+            assert restored.last_refresh == (stamp if rolled_back else refreshed_at)
+            assert restored.access_token_encrypted == (account.access_token_encrypted if rolled_back else access)
+            for row in (account, other, unlisted):
+                key = (row.provider_key, row.account_key)
+                sync = await session.get(ProviderAccountModelSync, key)
+                newer = key == identity and rolled_back and failure == "new_attempt"
+                invalid = key == identity and (newer or (not rolled_back and change != "identical"))
+                assert sync is not None and sync.attempt_id == ("new-attempt" if newer else "attempt")
                 assert sync.status == ("superseded" if invalid else "success")
                 assert sync.grant_refreshed_at == (None if invalid else stamp)
                 assert sync.last_success_at == (None if invalid else stamp)
 
     service = BackupService()
     raw = json.dumps(document)
-    if fail:
+    if failure:
 
         async def fail_verify(*args: Any) -> None:
-            await check(project)
+            await check()
+            if failure == "new_attempt":
+                async with SessionLocal() as session:
+                    sync = await session.get(ProviderAccountModelSync, identity)
+                    assert sync is not None
+                    sync.attempt_id = "new-attempt"
+                    sync.status = "success"
+                    sync.grant_refreshed_at = refreshed_at
+                    sync.last_success_at = refreshed_at
+                    await session.commit()
             raise RuntimeError("injected verification failure")
 
         monkeypatch.setattr(service, "_verify_restore", fail_verify)
         with pytest.raises(BackupRestoreError, match="rolled back") as error:
             await service.restore_backup(raw)
         assert str(error.value.__cause__) == "injected verification failure"
-        await check("old")
+        await check(rolled_back=True)
     else:
         await service.restore_backup(raw)
-        await check(project)
+        await check()
 
 
 async def test_restore_accepts_legacy_provider_row_without_credential_metadata(db_setup) -> None:
@@ -1133,7 +1169,8 @@ async def test_restore_failure_rolls_back_settings_to_pre_state(db_setup, monkey
     del db_setup
     encryptor = TokenEncryptor()
     await _insert_accounts(_make_account("acc-1", encryptor=encryptor))
-    await _seed_settings(sticky_threads_enabled=False, dashboard_session_ttl_seconds=12345)
+    stamp = datetime(2026, 1, 1)
+    await _seed_settings(sticky_threads_enabled=False, dashboard_session_ttl_seconds=12345, updated_at=stamp)
     accounts_before = await _accounts_snapshot()
     settings_before = await _settings_snapshot()
 
@@ -1146,6 +1183,12 @@ async def test_restore_failure_rolls_back_settings_to_pre_state(db_setup, monkey
     )
 
     async def failing_verify(self: BackupService, document: Any, resolutions: Any, settings_restored: bool) -> None:
+        # Simulate apply in the original timestamp's second and compensation in a later second.
+        async with SessionLocal() as session:
+            await session.execute(
+                update(DashboardSettings).where(DashboardSettings.id == _SETTINGS_ROW_ID).values(updated_at=stamp)
+            )
+            await session.commit()
         raise BackupRestoreError("injected verification failure")
 
     monkeypatch.setattr(BackupService, "_verify_restore", failing_verify)

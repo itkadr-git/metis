@@ -174,7 +174,9 @@ class ProviderAccountRepository:
         row = await self._session.get(
             ProviderAccount, (provider_key, snapshot.account_key), populate_existing=True, with_for_update=True
         )
-        project_changed = row is not None and row.provider_project_id != provider_project_id
+        retire_inventory = row is not None and (
+            row.provider_project_id != provider_project_id or descriptor.key == ProviderKey.GEMINI
+        )
         if row is None:
             row = ProviderAccount(
                 provider_key=provider_key,
@@ -205,7 +207,7 @@ class ProviderAccountRepository:
             row.access_expires_at = access_expires_at
             row.provider_project_id = provider_project_id
         await self._session.flush()
-        if project_changed:
+        if retire_inventory:
             await invalidate_project_inventory(self._session, provider_key, snapshot.account_key)
         await self._session.refresh(row)
         self._session.expunge(row)
@@ -381,6 +383,8 @@ class ProviderAccountRepository:
         if result.scalar_one_or_none() is None:
             await self._session.rollback()
             return None
+        if provider_value == ProviderKey.GEMINI.value:
+            await invalidate_project_inventory(self._session, provider_value, account_key)
         await self._session.commit()
         return encrypted_access, refreshed_at
 

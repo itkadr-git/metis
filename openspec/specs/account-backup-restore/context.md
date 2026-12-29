@@ -1,6 +1,6 @@
 # Account backup and restore
 
-A version-1 provider record with an omitted project restores an unassigned project. A project change retires the account's [local model confirmation](../account-providers/spec.md#requirement-provider-model-access-is-scoped-to-the-current-project). The rollback snapshot keeps the synchronization markers in memory so verification failure can restore them together with the original project.
+A version-1 provider record with an omitted project restores an unassigned project. A project change retires the account's [local model confirmation](../account-providers/spec.md#requirement-provider-model-access-is-scoped-to-the-current-project). Replacing the [Gemini access grant](spec.md#requirement-restored-gemini-grants-require-matching-catalog-evidence) also retires confirmation when the project stays the same. The rollback snapshot keeps the synchronization markers in memory so verification failure can restore them together with the original grant and project when the attempt still matches.
 
 ## Interpreting a failed import
 

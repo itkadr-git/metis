@@ -78,11 +78,12 @@ class _Case:
 
 
 @pytest.fixture
-async def case(session_factory, encryptor) -> AsyncGenerator[_Case, None]:
+async def case(session_factory, encryptor, request: pytest.FixtureRequest) -> AsyncGenerator[_Case, None]:
     await _seed(session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, provider_project_id=_PROJECT)
     async with session_factory() as session:
         repo = ProviderAccountRepository(session, encryptor)
-        await _observe(session, repo, ProviderKey.GEMINI, _ACCOUNT, _NATIVE)
+        if getattr(request, "param", None) != "cold":
+            await _observe(session, repo, ProviderKey.GEMINI, _ACCOUNT, _NATIVE)
         account = await repo.get(ProviderKey.GEMINI, _ACCOUNT)
         assert account is not None
         owner = ServingOwner.from_grant(
