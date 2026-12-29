@@ -28,6 +28,8 @@ Use `--accounts -` to read the dashboard response from standard input. Each UTF-
 
 The [inventory review](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md) does not import or activate accounts. Confirm the Google identity with the owner, obtain separate approval for the API project and billing, and verify the model catalog before use.
 
+If `POST /api/provider-accounts/onboard` returns HTTP 409 with `gemini_identity_conflict`, check the Gemini account list for the existing email or a [reserved account key](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-reconnect-requires-a-specific-existing-generation). The server reserves `gemini-api-` followed by 32 lowercase hex digits. Resolve ownership with the operator before retrying a manual import.
+
 ## Provider projects after restore
 
 If an import changes or clears an account's project, refresh its model inventory before using the new project. A legacy backup without a project clears a previously stored project. The [restore contract](../openspec/specs/account-backup-restore/spec.md#requirement-restored-projects-require-their-own-local-model-confirmation) explains when local model confirmations expire.

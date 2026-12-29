@@ -99,14 +99,14 @@ class CursorAccountOnboardingService:
     async def guard_manual_import(self, account_key: str, subject: str | None) -> None:
         if account_key.startswith(_ACCOUNT_PREFIX) or (subject or "").startswith(_SUBJECT_PREFIX):
             raise CursorIdentityConflictError()
-        rows = await self._repository.lock_cursor_accounts_for_import()
+        rows = await self._repository.lock_accounts_for_import(ProviderKey.CURSOR)
         if any(
             row.account_key == account_key and (row.identity_subject or "").startswith(_SUBJECT_PREFIX) for row in rows
         ):
             raise CursorIdentityConflictError()
 
     async def _resolve_key(self, user_id: int, subject: str, requested: str | None) -> str:
-        rows = await self._repository.lock_cursor_accounts_for_import()
+        rows = await self._repository.lock_accounts_for_import(ProviderKey.CURSOR)
         matches = [row.account_key for row in rows if row.identity_subject == subject]
         if matches:
             if len(matches) != 1 or (requested is not None and requested != matches[0]):

@@ -253,8 +253,9 @@ async def _validate(response: aiohttp.ClientResponse, media: str, scheduler: Sch
         raise gemini_error(_INVALID, response.status)
 
 
-def _project_headers(lease: ServingLease, project: str) -> dict[str, str]:
-    token = lease.credentials.access_token
+def _project_headers(token: str, project: str) -> dict[str, str]:
+    if not valid_gemini_project(project):
+        raise gemini_error(_PROJECT_REQUIRED)
     if not _BEARER.fullmatch(token):
         raise gemini_error(gemini_rejection(401))
     return {"Authorization": f"Bearer {token}", "x-goog-user-project": project, "Accept": "application/json"}
@@ -296,15 +297,15 @@ def _add_models(page: dict[str, JsonValue], inventory: dict[str, bool], token: s
 
 
 async def fetch_gemini_models(
-    lease: ServingLease,
     *,
+    project: str,
+    access_token: str,
     verify: Callable[[], Awaitable[None]],
     route: ResolvedUpstreamRoute | None,
     allow_direct_egress: bool,
     scheduler: Scheduler,
 ) -> tuple[str, ...]:
-    project = gemini_project(ServingOwner.from_lease(lease))
-    headers = _project_headers(lease, project)
+    headers = _project_headers(access_token, project)
     inventory: dict[str, bool] = {}
     tokens: set[str] = set()
     params = {"pageSize": str(_PAGE_SIZE)}
@@ -318,7 +319,7 @@ async def fetch_gemini_models(
                         _MODELS, params=params, headers=headers, allow_redirects=False, **proxy
                     ) as response:
                         page = await _metadata(response, max_bytes=_PAGE_BYTES, scheduler=scheduler)
-                    _add_models(page, inventory, lease.credentials.access_token, project)
+                    _add_models(page, inventory, access_token, project)
                     cursor = page.get("nextPageToken", "")
                     if cursor == "":
                         if not tokens.isdisjoint(inventory):
@@ -331,7 +332,7 @@ async def fetch_gemini_models(
                         or not cursor.isprintable()
                         or cursor.strip() != cursor
                         or cursor in tokens
-                        or lease.credentials.access_token in cursor
+                        or access_token in cursor
                     ):
                         raise gemini_error(_INVALID, 200)
                     tokens.add(cursor)
@@ -380,7 +381,7 @@ async def _open(
     require_gemini_ready(guard.pool, guard.turn.scope)
     if on_route is not None and lease.route is not None:
         on_route(lease.route)
-    headers = _project_headers(lease, project)
+    headers = _project_headers(lease.credentials.access_token, project)
     try:
         session, proxy = _session(route, allow_direct)
         stack.push_async_callback(session.close)

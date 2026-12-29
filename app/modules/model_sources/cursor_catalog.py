@@ -11,7 +11,7 @@ from app.core.clients.cursor import CURSOR_BASE_URL
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_CURSOR_SUBSCRIPTION
 from app.core.utils.time import utcnow
 from app.db.models import ModelSource, ModelSourceModel, ProviderAccount, ProviderAccountModelSync
-from app.modules.account_providers.catalog_repository import model_observations, record_cursor_inventory
+from app.modules.account_providers.catalog_repository import model_observations, record_imported_inventory
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.onboarding import OnboardedProviderAccount
 from app.modules.account_providers.schemas import CursorSourceSetup
@@ -116,7 +116,7 @@ async def save_cursor_catalog(
     refreshed = account.metadata.last_refresh
     if refreshed is None:
         raise ValueError("Missing Cursor grant generation")
-    sync = await record_cursor_inventory(session, account.snapshot.account_key, refreshed, models)
+    sync = await record_imported_inventory(session, ProviderKey.CURSOR, account.snapshot.account_key, refreshed, models)
     sources = await _provision(ModelSourcesRepository(session), models)
     return _setup(sources, account.snapshot.state.value, refreshed, sync, set(models))
 

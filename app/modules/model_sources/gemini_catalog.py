@@ -101,7 +101,12 @@ async def sync_gemini_catalog(
         if not await write("syncing"):
             raise gemini_error(GEMINI_ACCESS_CHANGED)
         models = await fetch_gemini_models(
-            lease, verify=verify, route=route, allow_direct_egress=allow_direct_egress, scheduler=scheduler
+            project=gemini_project(ServingOwner.from_lease(lease)),
+            access_token=lease.credentials.access_token,
+            verify=verify,
+            route=route,
+            allow_direct_egress=allow_direct_egress,
+            scheduler=scheduler,
         )
         await verify()
         if not await write("configured" if models else "empty", models):

@@ -312,6 +312,18 @@ async def test_delete_is_explicit_idempotent_and_provider_scoped(async_client: A
 
 
 @pytest.mark.asyncio
+async def test_manual_gemini_import_cannot_claim_verified_key(async_client: AsyncClient):
+    key = "gemini-api-" + "a" * 32
+    response = await async_client.post(ONBOARD_URL, json=_onboard_payload(accountKey=key))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "gemini_identity_conflict"
+    assert key not in response.text and not await _stored_rows()
+    assert not await _audit_rows(MUTATION_ACTIONS)
+    other = await async_client.post(ONBOARD_URL, json=_onboard_payload(provider="antigravity", accountKey=key))
+    assert other.status_code == 200 and other.json()["created"] is True
+
+
+@pytest.mark.asyncio
 async def test_unknown_provider_is_rejected_without_writing(async_client: AsyncClient):
     created = await async_client.post(ONBOARD_URL, json=_onboard_payload(provider="nonexistent"))
     assert created.status_code == 404, created.text

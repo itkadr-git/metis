@@ -241,15 +241,17 @@ class ProviderAccountRepository:
             self._declared_state(row)
         return rows
 
-    async def lock_cursor_accounts_for_import(self) -> Sequence[ProviderAccount]:
+    async def lock_accounts_for_import(self, provider: ProviderKey) -> Sequence[ProviderAccount]:
         """Serialize owner and alias checks, including identities with no row yet."""
         if self._session.get_bind().dialect.name == "sqlite":
             await self._session.execute(text("UPDATE provider_accounts SET state = state WHERE 1 = 0"))
         else:
-            await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext('metis:cursor:import'))"))
+            await self._session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:scope))"), {"scope": f"metis:{provider.value}:import"}
+            )
         stmt = (
             select(ProviderAccount)
-            .where(ProviderAccount.provider_key == ProviderKey.CURSOR.value)
+            .where(ProviderAccount.provider_key == provider.value)
             .with_for_update()
             .execution_options(populate_existing=True)
         )

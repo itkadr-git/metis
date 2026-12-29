@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from re import fullmatch
 from typing import Final
 
 from app.modules.account_providers.accounts import ProviderAccountSnapshot
@@ -53,6 +54,23 @@ from app.modules.account_providers.errors import (
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.states import ProviderAccountState, transition_account_state
+from app.modules.dashboard_users.repository import normalize_email
+
+GEMINI_ACCOUNT_PREFIX = "gemini-api-"
+
+
+def is_gemini_enrollment_key(key: str) -> bool:
+    return fullmatch(GEMINI_ACCOUNT_PREFIX + r"[a-f0-9]{32}", key) is not None
+
+
+async def gemini_manual_conflict(repository: ProviderAccountRepository, account_key: str, email: str | None) -> bool:
+    if is_gemini_enrollment_key(account_key):
+        return True
+    rows = await repository.lock_accounts_for_import(ProviderKey.GEMINI)
+    hint = normalize_email(email)
+    return hint is not None and any(
+        is_gemini_enrollment_key(row.account_key) and normalize_email(row.email) == hint for row in rows
+    )
 
 
 class ProviderAccountOnboardingError(AccountProviderError):

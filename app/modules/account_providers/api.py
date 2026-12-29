@@ -72,6 +72,7 @@ from app.modules.account_providers.onboarding import (
     OnboardedProviderAccount,
     ProviderAccountImport,
     ProviderAccountOnboardingService,
+    gemini_manual_conflict,
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
@@ -249,6 +250,12 @@ async def onboard_provider_account(
         if payload.provider == ProviderKey.CURSOR.value:
             await CursorAccountOnboardingService(context.repository).guard_manual_import(
                 payload.account_key, payload.identity_subject
+            )
+        elif payload.provider == ProviderKey.GEMINI.value and await gemini_manual_conflict(
+            context.repository, payload.account_key, payload.email
+        ):
+            raise DashboardConflictError(
+                "Review the existing Gemini account before importing.", code="gemini_identity_conflict"
             )
         result = await context.service.onboard_account(
             ProviderAccountImport(

@@ -153,10 +153,9 @@ async def model_observations(
     return {row.account_key: row for row in attempts}, models
 
 
-async def record_cursor_inventory(
-    session: AsyncSession, account_key: str, last_refresh: datetime, models: tuple[str, ...]
+async def record_imported_inventory(
+    session: AsyncSession, provider: ProviderKey, account_key: str, last_refresh: datetime, models: tuple[str, ...]
 ) -> Sync:
-    provider = ProviderKey.CURSOR
     sync = await session.get(Sync, (provider.value, account_key), populate_existing=True)
     if sync is None:
         sync = Sync(provider_key=provider.value, account_key=account_key)
