@@ -60,6 +60,10 @@ The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a privat
 
 ### Prepare the selected Gemini source in the private pilot
 
+After the account is saved, the [Gemini API dialog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-dashboard-separates-saved-accounts-from-model-setup) shows the project label, API billing mode and public model name. Review them and choose **Set up source** within five minutes, or choose **Finish without setup** to keep only the enrollment. **Source configured** confirms the mapping. Client access and generation require separate checks.
+
+If setup is refused, correct the reported problem and choose **Refresh details** when offered. Review the settings again and confirm explicitly. A refresh does not extend the five-minute window. If the result is unknown, check the source before retrying. Closing the dialog discards the preview; it cannot undo a submitted change.
+
 After a successful poll, an HTTPS dashboard client on the same worker can request [separate source preparation](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-gemini-pilot-source-preparation-requires-a-separate-confirmation). Use the same signed-in administrator session within five minutes. Keep both references in memory and out of logs. The following requests use the `/api/provider-accounts/gemini/auth` prefix.
 
 1. `POST /source/preview` with the original poll body `{"flowId":"<flow reference>"}`. Review `label`, `billing` and the public `model` (`gemini/<slug>`). Each preview replaces the previous confirmation `ref`.

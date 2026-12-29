@@ -23,6 +23,8 @@ const parameters = new URLSearchParams({
 });
 const authorizationUrl = `https://accounts.google.com/o/oauth2/v2/auth?${parameters}`;
 const flow = { flowId, authorizationUrl, expiresInSeconds: 600 };
+const preview = { ref: "x".repeat(43), label: first.label, billing: first.billing, model: "gemini/flash" };
+const prepared = { status: "prepared", model: preview.model };
 const userSetup = () => userEvent.setup();
 type User = ReturnType<typeof userSetup>;
 
@@ -191,7 +193,8 @@ describe("Gemini API project consent", () => {
     const { client, cancel } = mount();
     const poll = vi.fn();
     server.use(http.post(`${base}/start`, () => HttpResponse.json(flow)),
-      http.post(`${base}/poll`, async ({ request }) => { poll(await request.json()); return HttpResponse.json({ status: "success", model: "flash" }); }));
+      http.post(`${base}/poll`, async ({ request }) => { poll(await request.json()); return HttpResponse.json({ status: "success", model: "flash" }); }),
+      http.post(`${base}/source/preview`, () => HttpResponse.json(preview)));
     const { dialog, submit } = await choose(user);
     await user.click(submit);
     const link = await dialog.findByRole("link", { name: "Открыть Google" });
@@ -201,9 +204,159 @@ describe("Gemini API project consent", () => {
     expect(await dialog.findByText(/Учётная запись сохранена/, {}, { timeout: 3500 })).toBeVisible();
     expect(dialog.getByText(/Доступ для клиентских API-ключей/)).toBeVisible();
     expect(poll).toHaveBeenCalledExactlyOnceWith({ flowId });
+    expect(await dialog.findByRole("button", { name: "Настроить источник" })).toBeVisible();
+    expect(dialog.getByText(preview.model)).toBeVisible();
+    expect(dialog.getByText(first.label)).toBeVisible();
+    expect(dialog.getByText("Бесплатная квота API")).toBeVisible();
+    for (const hidden of [flowId, preview.ref, authorizationUrl]) {
+      expect(document.body.innerHTML).not.toContain(hidden);
+      expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.state.data))).not.toContain(hidden);
+    }
+    await user.click(dialog.getByRole("button", { name: "Завершить без настройки" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(cancel).not.toHaveBeenCalled();
-    expect(document.body.innerHTML).not.toContain(authorizationUrl);
     expect(client.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  it("requires a fresh preview and a deliberate second click after a conflict", async () => {
+    const user = userSetup();
+    const { client, cancel, projects } = mount();
+    const previews = vi.fn();
+    const writes = vi.fn();
+    const fresh = "z".repeat(43);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, () => HttpResponse.json({ status: "success", model: "flash" })),
+      http.post(`${base}/source/preview`, async ({ request }) => {
+        previews(await request.json());
+        return HttpResponse.json(previews.mock.calls.length === 1 ? preview : { ...preview, ref: fresh });
+      }),
+      http.post(`${base}/source/confirm`, async ({ request }) => {
+        writes(await request.json());
+        if (writes.mock.calls.length === 1) return HttpResponse.json({ error: {
+          code: "gemini_source_assigned", message: "private-marker",
+        } }, { status: 409 });
+        await pending;
+        return HttpResponse.json(prepared);
+      }),
+    );
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    const action = { name: "Настроить источник" };
+    const button = await dialog.findByRole("button", action, { timeout: 3500 });
+    expect(previews).toHaveBeenCalledExactlyOnceWith({ flowId });
+    expect(writes).not.toHaveBeenCalled();
+    await user.click(button);
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Источник уже назначен API-ключам");
+    expect(dialog.getByText(/Учётная запись сохранена/)).toBeVisible();
+    expect(document.body.innerHTML).not.toContain("private-marker");
+    expect(dialog.queryByRole("button", action)).toBeNull();
+    expect(writes).toHaveBeenCalledExactlyOnceWith({ ref: preview.ref, confirmed: true });
+    await user.click(dialog.getByRole("button", { name: "Обновить данные" }));
+    const again = await dialog.findByRole("button", action);
+    expect(previews).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveBeenCalledOnce();
+    await user.dblClick(again);
+    await waitFor(() => expect(writes).toHaveBeenCalledTimes(2));
+    expect(writes).toHaveBeenLastCalledWith({ ref: fresh, confirmed: true });
+    expect(dialog.queryByText("Источник настроен")).toBeNull();
+    await act(async () => release());
+    expect(await dialog.findByText("Источник настроен")).toBeVisible();
+    expect(dialog.getByText(preview.model)).toBeVisible();
+    expect(dialog.getByText(/Доступ для клиентских API-ключей/)).toBeVisible();
+    expect(dialog.queryByRole("button", action)).toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Готово" }));
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    expect(projects).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(["preview", "expired", "mismatch", "lost"])('keeps the saved account after %s and never resends', async (mode) => {
+    const user = userSetup();
+    const { cancel } = mount();
+    const writes = vi.fn();
+    const starts = vi.fn();
+    server.use(
+      http.post(`${base}/start`, () => { starts(); return HttpResponse.json(flow); }),
+      http.post(`${base}/poll`, () => HttpResponse.json({ status: "success", model: "flash" })),
+      http.post(`${base}/source/preview`, () => HttpResponse.json(mode === "preview" ? { ...preview, label: "private-marker" } : preview)),
+      http.post(`${base}/source/confirm`, () => {
+        writes();
+        if (mode === "lost") return HttpResponse.error();
+        if (mode === "expired") return HttpResponse.json({ error: {
+          code: "gemini_source_offer_expired", message: "private-marker",
+        } }, { status: 404 });
+        return HttpResponse.json({ ...prepared, model: "private-marker" });
+      }),
+    );
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    const action = { name: "Настроить источник" };
+    if (mode !== "preview") await user.click(await dialog.findByRole("button", action, { timeout: 3500 }));
+    const message = mode === "preview" ? "Не удалось загрузить настройки" :
+      mode === "expired" ? "Время подтверждения истекло" : "Результат настройки неизвестен";
+    expect(await dialog.findByRole("alert", {}, { timeout: 3500 })).toHaveTextContent(message);
+    expect(dialog.getByText(/Учётная запись сохранена/)).toBeVisible();
+    expect(dialog.queryByText("Источник настроен")).toBeNull();
+    expect(dialog.queryByRole("button", action)).toBeNull();
+    expect(Boolean(dialog.queryByRole("button", { name: "Обновить данные" }))).toBe(mode === "preview");
+    expect(document.body.innerHTML).not.toContain("private-marker");
+    expect(writes).toHaveBeenCalledTimes(mode === "preview" ? 0 : 1);
+    expect(starts).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "permission", "provider"])('drops a late preview after %s without cancelling enrollment', async (action) => {
+    const user = userSetup();
+    const { cancel } = mount();
+    const writes = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const requested = vi.fn();
+    server.use(
+      http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, () => HttpResponse.json({ status: "success", model: "flash" })),
+      http.post(`${base}/source/preview`, async () => { requested(); await pending; return HttpResponse.json(preview); }),
+      http.post(`${base}/source/confirm`, () => { writes(); return HttpResponse.json(prepared); }),
+    );
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    await waitFor(() => expect(requested).toHaveBeenCalledOnce(), { timeout: 3500 });
+    if (action === "permission") act(() => useAuthStore.setState({ canWrite: false, permissions: ["conversations:read:all"] }));
+    if (action === "close") await user.keyboard("{Escape}");
+    if (action === "provider") {
+      await user.click(dialog.getByRole("combobox", { name: "Провайдер" }));
+      await user.click(await screen.findByRole("option", { name: "Grok" }));
+    }
+    await act(async () => release());
+    expect(screen.queryByRole("button", { name: "Настроить источник" })).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("rejects an expired preview even if the tab's timer has not run", async () => {
+    const user = userSetup();
+    mount();
+    const writes = vi.fn();
+    server.use(
+      http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, () => HttpResponse.json({ status: "success", model: "flash" })),
+      http.post(`${base}/source/preview`, () => HttpResponse.json(preview)),
+      http.post(`${base}/source/confirm`, () => { writes(); return HttpResponse.json(prepared); }),
+    );
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    const button = await dialog.findByRole("button", { name: "Настроить источник" }, { timeout: 3500 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
+    try {
+      await user.click(button);
+      expect(await dialog.findByRole("alert")).toHaveTextContent("Время подтверждения истекло");
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each([authorizationUrl.replace("accounts.google.com", "accounts.google.com.example.org"),

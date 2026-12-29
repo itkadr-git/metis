@@ -24,6 +24,53 @@ const poll = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("success"), model }),
 ]);
 
+const sourcePreview = z.strictObject({
+  ref: reference,
+  label: project.shape.label,
+  billing: project.shape.billing,
+  model: z.string(),
+});
+const sourceResult = z.strictObject({ status: z.literal("prepared"), model: z.string() });
+export type GeminiSourceSelection = Omit<z.infer<typeof sourcePreview>, "ref">;
+
+export async function previewGeminiSource(flowId: string, expected: GeminiSourceSelection, signal: AbortSignal) {
+  const result = sourcePreview.safeParse(await post(`${base}/source/preview`, z.unknown(), {
+    ...options, signal, body: { flowId },
+  }));
+  if (!result.success || result.data.ref === flowId || result.data.label !== expected.label ||
+      result.data.billing !== expected.billing || result.data.model !== expected.model) {
+    throw new Error("Invalid Gemini preview");
+  }
+  return result.data.ref;
+}
+
+export async function confirmGeminiSource(ref: string, expectedModel: string, signal: AbortSignal) {
+  const result = sourceResult.safeParse(await post(`${base}/source/confirm`, z.unknown(), {
+    ...options, signal, body: { ref, confirmed: true },
+  }));
+  if (!result.success || result.data.model !== expectedModel) throw new Error("Invalid Gemini setup");
+}
+
+export function geminiSourceFailure(error: unknown, stage: "preview" | "confirm") {
+  switch (error instanceof ApiError ? error.code : null) {
+    case "gemini_source_offer_expired": return { message: "providerAccounts.gemini.sourceExpired", retry: false };
+    case "gemini_source_assigned": return { message: "providerAccounts.gemini.sourceAssigned", retry: true };
+    case "gemini_source_conflict": return { message: "providerAccounts.gemini.sourceConflict", retry: true };
+    case "gemini_source_disabled": return { message: "providerAccounts.gemini.sourceDisabled", retry: true };
+    case "gemini_source_unavailable": return { message: "providerAccounts.gemini.sourceUnavailable", retry: true };
+    case "gemini_api_not_approved":
+    case "gemini_project_changed":
+    case "gemini_model_unavailable": return { message: "providerAccounts.gemini.sourceChanged", retry: false };
+    case "gemini_session_changed":
+    case "admin_access_required":
+    case "permission_denied":
+    case "read_only_access": return { message: "providerAccounts.gemini.session", retry: false };
+    default: return stage === "preview"
+      ? { message: "providerAccounts.gemini.sourceFailure", retry: true }
+      : { message: "providerAccounts.gemini.sourceUnknown", retry: false };
+  }
+}
+
 function isGoogleApproval(value: string) {
   const prefix = "https://accounts.google.com/o/oauth2/v2/auth?";
   if (location.protocol !== "https:" || !value.startsWith(prefix)) return false;

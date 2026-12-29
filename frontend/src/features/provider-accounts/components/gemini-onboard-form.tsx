@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import type { GeminiProject } from "@/features/provider-accounts/gemini-browser-api";
-import { useGeminiBrowserLogin } from "@/features/provider-accounts/hooks/use-gemini-browser-login";
+import type { GeminiProject, GeminiSourceSelection } from "@/features/provider-accounts/gemini-browser-api";
+import { useGeminiBrowserLogin, type GeminiSourceState } from "@/features/provider-accounts/hooks/use-gemini-browser-login";
 
 const selectStyle = "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
 const buttonStyle = "h-auto min-h-9 whitespace-normal";
@@ -65,9 +65,60 @@ function Consent({ projects, begin }: {
   );
 }
 
+function SourceStep({ selection, source, onDone, onConfirm, onRefresh }: {
+  selection: GeminiSourceSelection;
+  source: GeminiSourceState;
+  onDone: () => void;
+  onConfirm: () => void;
+  onRefresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const { phase } = source;
+  const canRefresh = source.phase === "failed" && source.retry;
+  const canSkip = phase === "review" || phase === "loading" || canRefresh;
+  return (
+    <>
+      <div className="space-y-2 text-sm sm:space-y-3" role="status">
+        <p className="font-medium">{t("providerAccounts.gemini.success")}</p>
+        {phase === "loading" && <p>{t("providerAccounts.gemini.sourceLoading")}</p>}
+        {(phase === "review" || phase === "saving" || phase === "prepared") && (
+          <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="font-medium [overflow-wrap:anywhere]">{selection.label}</span>
+              <span className="text-xs text-muted-foreground">
+                {t(selection.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}
+              </span>
+            </div>
+            <p className="font-mono [overflow-wrap:anywhere]">{selection.model}</p>
+          </div>
+        )}
+        {phase === "review" && <p>{t("providerAccounts.gemini.sourceInfo")}</p>}
+        {phase === "saving" && <p>{t("providerAccounts.gemini.sourceSaving")}</p>}
+        {phase === "prepared" && <AlertMessage variant="success">{t("providerAccounts.gemini.sourceSaved")}</AlertMessage>}
+        <p className="text-muted-foreground">{t("providerAccounts.gemini.next")}</p>
+      </div>
+      {source.phase === "failed" && (
+        <div role="alert"><AlertMessage variant="warning" className="text-sm leading-5">{t(source.message)}</AlertMessage></div>
+      )}
+      <DialogFooter className="sm:flex-wrap">
+        <Button type="button" className={buttonStyle} onClick={onDone} disabled={phase === "saving"}
+          variant={canSkip ? "outline" : "default"}>
+          {t(canSkip ? "providerAccounts.gemini.sourceSkip" : "common.actions.done")}
+        </Button>
+        {phase === "review" && (
+          <Button type="button" className={buttonStyle} onClick={onConfirm}>{t("providerAccounts.gemini.sourceConfirm")}</Button>
+        )}
+        {canRefresh && (
+          <Button type="button" className={buttonStyle} onClick={onRefresh}>{t("providerAccounts.gemini.sourceRefresh")}</Button>
+        )}
+      </DialogFooter>
+    </>
+  );
+}
+
 export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
   const { t } = useTranslation();
-  const { state, begin, reset } = useGeminiBrowserLogin();
+  const { state, begin, reset, refreshSource, confirmSource } = useGeminiBrowserLogin();
   if (state.status === "loading") return <p role="status" className="text-sm">{t("providerAccounts.gemini.loading")}</p>;
   if (state.status === "ready" && state.projects.length) return <Consent projects={state.projects} begin={begin} />;
   if (state.status === "ready" || state.status === "failed") {
@@ -83,15 +134,8 @@ export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
     );
   }
   if (state.status === "success") {
-    return (
-      <>
-        <div role="status" className="space-y-2 text-sm">
-          <p className="font-medium">{t("providerAccounts.gemini.success")}</p>
-          <p>{t("providerAccounts.gemini.next")}</p>
-        </div>
-        <DialogFooter><Button className={buttonStyle} onClick={onDone}>{t("common.actions.done")}</Button></DialogFooter>
-      </>
-    );
+    return <SourceStep selection={state.selection} source={state.source} onDone={onDone}
+      onRefresh={refreshSource} onConfirm={() => void confirmSource()} />;
   }
   return (
     <>

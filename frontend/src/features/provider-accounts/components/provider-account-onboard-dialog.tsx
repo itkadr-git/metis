@@ -116,10 +116,10 @@ export function ProviderAccountOnboardDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6">
+      <DialogContent className={`max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6 ${isGemini ? "max-sm:gap-2.5" : ""}`}>
         <DialogHeader className="pr-7 text-left">
           <DialogTitle>{t(isGemini ? "providerAccounts.gemini.title" : "providerAccounts.onboardDialog.title")}</DialogTitle>
-          <DialogDescription>{t(isGemini ? "providerAccounts.gemini.intro" : isCursor
+          <DialogDescription className={isGemini ? "max-sm:sr-only" : undefined}>{t(isGemini ? "providerAccounts.gemini.intro" : isCursor
             ? "providerAccounts.onboardDialog.cursor.browser.title"
             : "providerAccounts.onboardDialog.description")}</DialogDescription>
         </DialogHeader>
