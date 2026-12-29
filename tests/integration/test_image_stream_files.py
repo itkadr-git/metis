@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
@@ -20,7 +21,9 @@ from app.core.config.settings import get_settings
 from app.db.session import SessionLocal
 from app.dependencies import get_proxy_service_for_app
 from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.api_keys.service import ApiKeysService
 from app.modules.proxy import service as proxy_module
+from app.modules.proxy.source_dispatch import SourceStreamingResponse
 from tests.integration.test_grok_subscription_path import gateway as gateway
 from tests.integration.test_model_source_dispatch import _reservations
 from tests.integration.test_proxy_images import _enable_api_key_auth, _import_account
@@ -72,6 +75,7 @@ async def _write_split(response: web.StreamResponse, event: bytes) -> None:
 class _Provider:
     calls: list[dict[str, Any]] = field(default_factory=list)
     preview_seen: asyncio.Event = field(default_factory=asyncio.Event)
+    disconnected: asyncio.Event = field(default_factory=asyncio.Event)
     mode: str = "success"
 
     async def serve(self, request: web.Request) -> web.StreamResponse:
@@ -90,7 +94,11 @@ class _Provider:
             **_SETTINGS,
         }
         await _write_split(response, _event(preview))
-        await asyncio.wait_for(self.preview_seen.wait(), 12)
+        try:
+            await asyncio.wait_for(self.preview_seen.wait(), 12)
+        except asyncio.CancelledError:
+            self.disconnected.set()
+            raise
         item = {
             "type": "image_generation_call",
             "id": "ig_frames",
@@ -151,14 +159,7 @@ def _request(path: str) -> dict[str, Any]:
     return {"json": params}
 
 
-@pytest.mark.parametrize("path", _PATHS)
-@pytest.mark.parametrize(
-    "mode", ["success", "terminal_only", "mid_item", "after_item", "truncated_png", "incomplete", "terminal_failure"]
-)
-async def test_image_stream_live_frames(
-    app_instance, gateway: AsyncClient, provider: _Provider, path: str, mode: str, monkeypatch
-):
-    provider.mode = mode
+async def _frame_access(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, dict[str, str]]:
     await _enable_api_key_auth(gateway)
     owner = await _import_account(gateway, "acc_frames", "frames@example.com")
     created = await gateway.post(
@@ -174,6 +175,18 @@ async def test_image_stream_live_frames(
     headers = {"Authorization": f"Bearer {key['key']}"}
     settings = await proxy_module.get_settings_cache().get()
     monkeypatch.setattr(settings, "upstream_stream_transport", "http")
+    return owner, key["id"], headers
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize(
+    "mode", ["success", "terminal_only", "mid_item", "after_item", "truncated_png", "incomplete", "terminal_failure"]
+)
+async def test_image_stream_live_frames(
+    app_instance, gateway: AsyncClient, provider: _Provider, path: str, mode: str, monkeypatch
+):
+    provider.mode = mode
+    _, key_id, headers = await _frame_access(gateway, monkeypatch)
     prefix = "image_edit" if path.endswith("/edits") else "image_generation"
     try:
         async with gateway.stream("POST", path, headers=headers, **_request(path)) as response:
@@ -183,7 +196,7 @@ async def test_image_stream_live_frames(
             assert preview["type"] == f"{prefix}.partial_image" and preview["partial_image_index"] == 0
             assert "usage" not in preview
             _check_file(preview, preview=True)
-            assert [r.status for r in await _reservations(key["id"])] == ["reserved"]
+            assert [r.status for r in await _reservations(key_id)] == ["reserved"]
             provider.preview_seen.set()
             tail = [event async for event in events]
     finally:
@@ -205,9 +218,9 @@ async def test_image_stream_live_frames(
             assert tail[0]["error"]["code"] == "image_rejected"
     assert await get_proxy_service_for_app(app_instance).drain_persistence_tasks(timeout_seconds=5)
     reported = mode not in {"mid_item", "after_item"}
-    (reservation,) = await _reservations(key["id"])
+    (reservation,) = await _reservations(key_id)
     assert reservation.status == ("finalized" if reported else "released")
-    logs = await gateway.get("/api/request-logs", params={"apiKeyId": key["id"]})
+    logs = await gateway.get("/api/request-logs", params={"apiKeyId": key_id})
     assert logs.status_code == 200
     (entry,) = logs.json()["requests"]
     assert entry["model"] == "gpt-image-2"
@@ -221,5 +234,87 @@ async def test_image_stream_live_frames(
     else:
         assert "imageOutcomeUnknown" not in entry
     async with SessionLocal() as db:
-        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key["id"])
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
         assert limit.current_value == (35 if reported else 0)
+
+
+@pytest.mark.parametrize("path", _PATHS)
+async def test_image_disconnect_after_delivered_preview(
+    app_instance, gateway: AsyncClient, provider: _Provider, path, monkeypatch
+):
+    owner, key_id, headers = await _frame_access(gateway, monkeypatch)
+    service = get_proxy_service_for_app(app_instance)
+    prefix = "image_edit" if path.endswith("/edits") else "image_generation"
+    returned = asyncio.Event()
+    respond = SourceStreamingResponse.__call__
+
+    async def observe_exit(self, scope, receive, send):
+        await respond(self, scope, receive, send)
+        returned.set()
+
+    with (
+        patch.object(SourceStreamingResponse, "__call__", observe_exit),
+        patch.object(
+            ApiKeysService,
+            "release_usage_reservation",
+            autospec=True,
+            side_effect=ApiKeysService.release_usage_reservation,
+        ) as release,
+        patch.object(
+            ApiKeysService,
+            "finalize_usage_reservation",
+            autospec=True,
+            side_effect=ApiKeysService.finalize_usage_reservation,
+        ) as finalize,
+    ):
+        try:
+            async with gateway.stream("POST", path, headers=headers, **_request(path)) as response:
+                assert response.status_code == 200
+                # Keep the iterator alive so HTTPX cannot close the socket before the checks below.
+                events = _events(response)
+                preview = await asyncio.wait_for(anext(events), timeout=8)
+                assert preview["type"] == f"{prefix}.partial_image" and "usage" not in preview
+                _check_file(preview, preview=True)
+                (pending,) = await _reservations(key_id)
+                assert pending.status == "reserved"
+                assert (await service._load_balancer.account_pressure_snapshot(owner))[1] == 1
+                assert not returned.is_set() and not provider.disconnected.is_set()
+
+            # The provider is silent: a later socket write cannot trigger cleanup.
+            async with asyncio.timeout(6):
+                await returned.wait()
+                assert await service._load_balancer.account_pressure_snapshot(owner) == (0, 0, 0.0)
+                await provider.disconnected.wait()
+            assert await service.drain_persistence_tasks(timeout_seconds=5)
+            release.assert_awaited_once()
+            finalize.assert_not_awaited()
+        finally:
+            provider.preview_seen.set()
+
+    (cancelled,) = await _reservations(key_id)
+    assert (cancelled.id, cancelled.status) == (pending.id, "released")
+    async with SessionLocal() as db:
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
+        assert limit.current_value == 0
+    logs = await gateway.get("/api/request-logs", params={"apiKeyId": key_id})
+    assert logs.status_code == 200
+    (entry,) = logs.json()["requests"]
+    assert (entry["model"], entry["status"], entry["errorCode"]) == ("gpt-image-2", "cancelled", "client_disconnected")
+    assert entry["failureDetail"] == "client_disconnected_before_terminal_event"
+    assert entry.get("imageOutcomeUnknown") is True
+    assert service._load_balancer._runtime[owner].error_count == 0
+    assert len(provider.calls) == 1
+
+    followup = await gateway.post(path, headers=headers, **_request(path))
+    assert followup.status_code == 200
+    frames = [event async for event in _events(followup)]
+    assert [frame["type"] for frame in frames] == [f"{prefix}.partial_image", f"{prefix}.completed", "[DONE]"]
+    _check_file(frames[1], preview=False)
+    assert len(provider.calls) == 2
+    assert await service.drain_persistence_tasks(timeout_seconds=5)
+    rows = await _reservations(key_id)
+    assert len(rows) == 2 and {row.id: row.status for row in rows}.get(pending.id) == "released"
+    assert [row.status for row in rows if row.id != pending.id] == ["finalized"]
+    async with SessionLocal() as db:
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
+        assert limit.current_value == 35
