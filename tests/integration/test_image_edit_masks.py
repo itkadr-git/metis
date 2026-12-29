@@ -130,7 +130,13 @@ async def provider(async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
 
 
 async def _post(
-    client: AsyncClient, provider: _Provider, path: str, *, mask: bytes = _MASK, stream: bool = False
+    client: AsyncClient,
+    provider: _Provider,
+    path: str,
+    *,
+    source: bytes = _SOURCE,
+    mask: bytes = _MASK,
+    stream: bool = False,
 ) -> Response:
     common = {"prompt": _PROMPT, "model": "gpt-image-2", "size": "1024x1024"}
     if path.rstrip("/") == _CODEX:
@@ -140,7 +146,7 @@ async def _post(
             json={
                 **common,
                 "stream": stream,
-                "images": [{"image_url": _url(data)} for data in (_SOURCE, _REFERENCE)],
+                "images": [{"image_url": _url(data)} for data in (source, _REFERENCE)],
                 "mask": {"image_url": _url(mask)},
             },
         )
@@ -149,7 +155,7 @@ async def _post(
         headers=provider.headers,
         data={**common, "stream": str(stream).lower()},
         files=[
-            ("image", ("original.png", _SOURCE, "image/png")),
+            ("image", ("original.png", source, "image/png")),
             ("mask", ("area.png", mask, "image/png")),
             ("image[]", ("ref.png", _REFERENCE, "image/png")),
         ],
@@ -254,6 +260,31 @@ async def test_stream_error_keeps_mask_private(async_client, provider, path, cap
     marker = _url(_MASK).split(",")[1][:64]
     locations = {"trace": caplog.text, "response": response.text, "database": stored}
     assert [label for label, value in locations.items() if marker in value] == []
+
+
+@pytest.mark.parametrize("path", [_PUBLIC, _CODEX])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_masked_edit_rejects_damaged_pngs_before_dispatch(async_client, provider, path, stream, caplog):
+    caplog.set_level(logging.INFO)
+    for source, mask, param in (
+        (_SOURCE[:-4], _MASK, "image"),
+        (_SOURCE, _MASK[:-4], "mask"),
+        (_SOURCE[:-1] + b"\x00", _MASK, "image"),
+        (_SOURCE, _MASK[:-1] + b"\x00", "mask"),
+    ):
+        caplog.clear()
+        rejected = await _post(async_client, provider, path, source=source, mask=mask, stream=stream)
+        assert rejected.status_code == 400
+        error = rejected.json()["error"]
+        assert (error["type"], error["param"]) == ("invalid_request_error", param)
+        assert caplog.text.count("images_route_complete route=edits") == 1
+        assert "data:image/" not in rejected.text + caplog.text
+    assert not provider.calls and not await _reservations(provider.key_id)
+
+    accepted = await _post(async_client, provider, path, stream=stream)
+    assert accepted.status_code == 200
+    _assert_wire(provider, native=path == _CODEX and not stream)
+    assert [row.status for row in await _reservations(provider.key_id)] == ["finalized"]
 
 
 @pytest.mark.parametrize("path", [_PUBLIC, _CODEX])

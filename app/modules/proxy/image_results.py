@@ -18,23 +18,31 @@ _FORMATS: Final = ("PNG", "JPEG", "WEBP")
 _PNG_END: Final = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 
 
-def verified_raster(data: bytes, *, max_pixels: int) -> tuple[str, int]:
+def verify_png_chunks(image: Image.Image, data: bytes) -> None:
+    if not data.endswith(_PNG_END):
+        raise ValueError("Expected a complete PNG")
+    image.verify()
+
+
+def verified_raster_size(data: bytes, *, max_pixels: int) -> tuple[str, tuple[int, int]]:
     with Image.open(BytesIO(data), formats=_FORMATS) as image:
-        pixels = image.width * image.height
-        if pixels > max_pixels:
+        if image.width * image.height > max_pixels:
             raise Image.DecompressionBombError("Raster exceeds the pixel budget")
         if not image.format or getattr(image, "is_animated", False):
             raise ValueError("Expected a still raster")
         if image.format != "PNG":
             image.load()
-            return image.format.lower(), pixels
-        if not data.endswith(_PNG_END):
-            raise ValueError("Expected a complete PNG")
-        image.verify()
+            return image.format.lower(), image.size
+        verify_png_chunks(image, data)
     # PNG verify() checks chunk CRCs, not the compressed pixel data, and consumes the stream.
     with Image.open(BytesIO(data), formats=["PNG"]) as png:
         png.load()
-    return "png", pixels
+        return "png", png.size
+
+
+def verified_raster(data: bytes, *, max_pixels: int) -> tuple[str, int]:
+    fmt, (width, height) = verified_raster_size(data, max_pixels=max_pixels)
+    return fmt, width * height
 
 
 def _raster_format(encoded: str, max_encoded_bytes: int = MAX_SSE_EVENT_BYTES) -> str | None:

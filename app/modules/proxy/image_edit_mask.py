@@ -9,6 +9,7 @@ from PIL import Image
 
 from app.core.multipart import IMAGE_EDITS_MULTIPART_POLICY
 from app.core.openai.exceptions import ClientPayloadError
+from app.modules.proxy.image_results import verified_raster_size, verify_png_chunks
 from app.modules.proxy.images_service import decode_data_url, image_data_url
 from app.modules.proxy.inline_images import image_worker_limiter
 
@@ -32,8 +33,7 @@ def _invalid(message: str, param: str = "mask") -> ClientPayloadError:
 
 def _validate_mask(data: bytes, source: bytes) -> None:
     try:
-        with Image.open(BytesIO(source), formats=["JPEG", "PNG", "WEBP"]) as original:
-            size = original.size
+        _, size = verified_raster_size(source, max_pixels=_MAX_MASK_PIXELS)
     except _INVALID_IMAGE:
         raise _invalid("The first source image must be a readable PNG, JPEG or WebP.", "image") from None
     try:
@@ -44,7 +44,7 @@ def _validate_mask(data: bytes, source: bytes) -> None:
                 raise _invalid("Mask dimensions must match the first source image.")
             if getattr(mask, "is_animated", False) or not mask.has_transparency_data:
                 raise _invalid("Mask must be a still PNG with an alpha channel.")
-            mask.verify()
+            verify_png_chunks(mask, data)
         with Image.open(BytesIO(data), formats=["PNG"]) as mask:
             with mask.convert("RGBA") as rgba, rgba.getchannel("A") as alpha:
                 if alpha.getextrema()[0] != 0:
