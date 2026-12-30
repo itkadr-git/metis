@@ -69,6 +69,7 @@ nav:
   - Authentication: authentication.md
   - Company Sign-In: sso.md
   - API Keys: api-keys.md
+  - GitHub Copilot: copilot.md
   - Routing: routing.md
   - Routing Operations: routing-operations.md
   - Database: database.md

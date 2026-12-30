@@ -92,6 +92,7 @@ from app.db.session import (
     mark_sqlite_shutdown_clean,
 )
 from app.modules.account_providers import api as account_providers_api
+from app.modules.account_providers import copilot_auth as account_providers_copilot_auth
 from app.modules.account_providers import grok_auth as account_providers_grok_auth
 from app.modules.account_providers.cursor_approval import CursorApprovals
 from app.modules.account_providers.gemini_pilot import GeminiPilot
@@ -1305,6 +1306,11 @@ def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
     # preset-admin; per-route gates add admin+write access.
     app.include_router(
         account_providers_grok_auth.router,
+        dependencies=[Depends(accounts_api.require_preset_admin)],
+    )
+    app.state.copilot_flow_store = account_providers_copilot_auth.CopilotDeviceFlowStore()
+    app.include_router(
+        account_providers_copilot_auth.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],
     )
     # Backup export/restore carry credential ciphertext and sensitive

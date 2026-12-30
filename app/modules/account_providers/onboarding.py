@@ -140,6 +140,7 @@ class ProviderAccountImport:
     identity_subject: str | None = None
     access_expires_at: datetime | None = None
     provider_project_id: str | None = None
+    owner_user_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.account_key:
@@ -252,6 +253,7 @@ class ProviderAccountOnboardingService:
             identity_subject=request.identity_subject,
             access_expires_at=request.access_expires_at,
             provider_project_id=request.provider_project_id,
+            owner_user_id=request.owner_user_id,
             commit=commit,
         )
         return OnboardedProviderAccount(

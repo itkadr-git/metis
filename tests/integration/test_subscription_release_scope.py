@@ -44,7 +44,13 @@ async def test_only_released_provider_specific_routes_are_exposed(async_client: 
     paths = response.json()["paths"]
     assert "post" in paths[f"{_ACCOUNTS}/grok/auth/start"]
     assert "post" in paths[f"{_ACCOUNTS}/cursor/onboard"]
-    prefixes = tuple(f"{_ACCOUNTS}/{provider}" for provider in ("gemini", "antigravity", "github_copilot", "copilot"))
+    assert "post" in paths[f"{_ACCOUNTS}/copilot/auth/start"]
+    assert "post" in paths[f"{_ACCOUNTS}/copilot/auth/poll"]
+    assert "post" in paths[f"{_ACCOUNTS}/copilot/auth/cancel"]
+    assert "get" in paths[f"{_ACCOUNTS}/copilot/auth/status"]
+    assert "get" in paths[f"{_ACCOUNTS}/copilot/auth/config"]
+    assert "put" in paths[f"{_ACCOUNTS}/copilot/auth/config"]
+    prefixes = tuple(f"{_ACCOUNTS}/{provider}" for provider in ("gemini", "antigravity"))
     excluded = {path for path in paths if any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)}
     assert not excluded
 
@@ -53,9 +59,6 @@ async def test_only_released_provider_specific_routes_are_exposed(async_client: 
         ("POST", "antigravity/activation/scope-check"),
         ("POST", "antigravity/promo/scope-check/start"),
         ("POST", "antigravity/promo/scope-check/complete"),
-        ("POST", "copilot/auth/start"),
-        ("POST", "copilot/auth/poll"),
-        ("GET", "copilot/auth/status"),
     ):
         path = f"{_ACCOUNTS}/{suffix}"
         unavailable = await async_client.request(method, path)

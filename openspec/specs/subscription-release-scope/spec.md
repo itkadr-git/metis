@@ -6,7 +6,7 @@ Define the operator, serving and upgrade boundaries of the Codex, Grok and Curso
 
 ### Requirement: The isolated build exposes only released subscription connectors
 
-The build SHALL retain Codex transport, OpenAI-compatible sources, Grok subscription access and Cursor user-API-key onboarding. It MAY serve Cursor Agent v1 via `cursor_subscription`. It MUST exclude dedicated Gemini, Antigravity and GitHub Copilot onboarding, activation, autologin workers, subscription serving and bundled credentials. The dashboard SHALL offer only released connectors. Stored Antigravity activations MUST NOT authorize model access.
+The build SHALL retain Codex transport, OpenAI-compatible sources, Grok subscription access and Cursor user-API-key onboarding. It MAY serve Cursor Agent v1 via `cursor_subscription`. It MAY expose user-bound GitHub Copilot device onboarding, but MUST continue excluding dedicated Gemini and Antigravity onboarding, Copilot model serving, bundled credentials and shared model pooling. The dashboard SHALL offer only released connectors. Stored Antigravity activations MUST NOT authorize model access.
 
 #### Scenario: An operator creates a model source
 
@@ -17,8 +17,14 @@ The build SHALL retain Codex transport, OpenAI-compatible sources, Grok subscrip
 #### Scenario: An operator opens the account interface
 
 - **WHEN** the installed build serves the dashboard and its API
-- **THEN** Grok device authorization and Cursor account onboarding are available and excluded provider-specific login and activation actions are absent
-- **AND** provider descriptors remain available for storage compatibility
+- **THEN** Grok device authorization, Cursor account onboarding and user-bound Copilot device onboarding are available
+- **AND** excluded provider-specific login, activation and model-serving actions remain absent
+
+#### Scenario: Copilot onboarding does not enable model serving
+
+- **WHEN** an owner-bound Copilot account is stored
+- **THEN** its credentials and organization do not register a model or permit shared pooling
+- **AND** a separate SDK session decision is still required before execution
 
 #### Scenario: A stored Antigravity identity matches another provider
 

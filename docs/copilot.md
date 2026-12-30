@@ -1,0 +1,25 @@
+# GitHub Copilot onboarding
+
+Metis supports user-bound GitHub device onboarding for a later user-scoped Copilot SDK adapter. Onboarding proves the GitHub user and required organization; it does not enable model serving, shared pooling or paid overages.
+
+## Configure the connector
+
+Create a GitHub OAuth App or GitHub App that supports device flow. Configure the deployment through the existing dashboard administrator with `security:write`:
+
+1. Read `GET /api/provider-accounts/copilot/auth/config` to inspect the current non-secret configuration.
+2. Write `PUT /api/provider-accounts/copilot/auth/config` with `{"clientId":"<OAuth client ID>","requiredOrganization":"<GitHub organization>"}`.
+3. Keep paid overages disabled. Verify each member's Copilot subscription, organization policy and permitted models before live use.
+
+Changing the connector invalidates pending flows and writes an audit event without client, organization or credential values. Existing owner-bound accounts are not rewritten.
+
+## Complete device onboarding
+
+1. Call `POST /api/provider-accounts/copilot/auth/start` with an empty body. The response contains the verification URL, user code, interval and an opaque flow ID.
+2. Ask the user to authorize the displayed code in their own GitHub account and required organization.
+3. Call `POST /api/provider-accounts/copilot/auth/poll` with `{"flowId":"<flow ID>"}` after the indicated interval. `slow_down` widens the next interval by five seconds; transport failures remain retryable.
+4. Read `GET /api/provider-accounts/copilot/auth/status?flowId=<flow ID>` for the stored outcome. A successful response contains only safe account facts. The device code and tokens never appear in responses, logs or audit details.
+5. Use `POST /api/provider-accounts/copilot/auth/cancel` to cancel a pending flow. Another dashboard user receives the same not-found result as for an unknown flow.
+
+The stored account is derived from the verified numeric GitHub user ID and carries the GitHub subject, organization and dashboard owner. The same GitHub identity cannot be claimed by another dashboard user. Reauthentication by the same owner preserves the account lifecycle.
+
+The [Copilot SDK execution boundary](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/subscription-release-scope/context.md#copilot-p01-user-scoped-sdk-execution-decision-2026-12-30) remains a separate decision. Onboarding alone does not create an SDK client, session or model request. See the official [GitHub OAuth](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth) and [multi-user](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy) guidance.

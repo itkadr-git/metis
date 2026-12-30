@@ -30,7 +30,8 @@ MODEL_CAPABILITIES_REVISION = "20261222_010000_provider_model_capabilities"
 ATTRIBUTION_REVISION = "20261222_040000_grok_request_attribution"
 BILLING_SNAPSHOTS_REVISION = "20261224_010000_grok_billing_snapshots"
 OWNER_REVISION = "20261230_010000_provider_account_owner"
-CURRENT_HEAD = OWNER_REVISION
+COPILOT_OAUTH_REVISION = "20261230_020000_copilot_oauth_config"
+CURRENT_HEAD = COPILOT_OAUTH_REVISION
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 PRE_ATTRIBUTION_COLUMNS = {
@@ -765,5 +766,39 @@ async def test_provider_account_owner_migration_round_trip_preserves_rows(tmp_pa
                 .all()
             )
             assert identities == ["legacy-ownerless", "owned-account"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_copilot_oauth_config_migration_round_trip(tmp_path: Path):
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'copilot-oauth-config.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, OWNER_REVISION, bootstrap_legacy=False))
+    engine = create_async_engine(db_url, future=True)
+    try:
+        async with engine.connect() as conn:
+            columns = await conn.run_sync(lambda db: sa_inspect(db).get_columns("dashboard_settings"))
+            assert "copilot_oauth_client_id" not in {column["name"] for column in columns}
+        await to_thread.run_sync(lambda: run_upgrade(db_url, COPILOT_OAUTH_REVISION, bootstrap_legacy=False))
+        async with engine.begin() as conn:
+            columns = await conn.run_sync(lambda db: sa_inspect(db).get_columns("dashboard_settings"))
+            names = {column["name"] for column in columns}
+            assert "copilot_oauth_client_id" in names and "copilot_required_organization" in names
+            await conn.execute(
+                text(
+                    "UPDATE dashboard_settings SET copilot_oauth_client_id = 'client-id', "
+                    "copilot_required_organization = 'required-org' WHERE id = 1"
+                )
+            )
+        await to_thread.run_sync(lambda: run_upgrade(db_url, COPILOT_OAUTH_REVISION, bootstrap_legacy=False))
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), OWNER_REVISION))
+        async with engine.connect() as conn:
+            columns = await conn.run_sync(lambda db: sa_inspect(db).get_columns("dashboard_settings"))
+            names = {column["name"] for column in columns}
+            assert "copilot_oauth_client_id" not in names and "copilot_required_organization" not in names
+            assert (
+                await conn.scalar(text("SELECT sticky_threads_enabled FROM dashboard_settings WHERE id = 1"))
+                is not None
+            )
     finally:
         await engine.dispose()

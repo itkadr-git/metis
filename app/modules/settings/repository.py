@@ -23,6 +23,17 @@ class SettingsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def update_copilot_oauth_config(
+        self,
+        client_id: str,
+        required_organization: str,
+    ) -> DashboardSettings:
+        settings = await self.get_or_create()
+        settings.copilot_oauth_client_id = client_id
+        settings.copilot_required_organization = required_organization
+        await self._session.commit()
+        return settings
+
     async def list_active_password_users(self) -> Sequence[DashboardUser]:
         """Accounts the TOTP requirements bind (roles loaded for the admin-level check)."""
 

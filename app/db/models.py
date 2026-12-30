@@ -1581,6 +1581,8 @@ class DashboardSettings(Base):
     # default, off); a non-NULL value is dashboard-owned.
     http_responses_session_bridge_codex_prewarm_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # end M3 codex prewarm
+    copilot_oauth_client_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    copilot_required_organization: Mapped[str | None] = mapped_column(String, nullable=True)
     upstream_proxy_routing_enabled: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
