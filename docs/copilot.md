@@ -23,3 +23,12 @@ Changing the connector invalidates pending flows and writes an audit event witho
 The stored account is derived from the verified numeric GitHub user ID and carries the GitHub subject, organization and dashboard owner. The same GitHub identity cannot be claimed by another dashboard user. Reauthentication by the same owner preserves the account lifecycle.
 
 The [Copilot SDK execution boundary](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/subscription-release-scope/context.md#copilot-p01-user-scoped-sdk-execution-decision-2026-12-30) remains a separate decision. Onboarding alone does not create an SDK client, session or model request. See the official [GitHub OAuth](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth) and [multi-user](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy) guidance.
+
+## Use an owner-scoped session
+
+1. Call `POST /api/provider-accounts/copilot/sessions` with `{"accountKey":"<stored account key>","model":"<public model ID>"}`. This creates a durable session owned by the current dashboard user.
+2. Send the first turn to `POST /api/provider-accounts/copilot/sessions/{sessionId}/turns` with `{"prompt":"<text>"}`. Later turns resume the same session and return its current turn count.
+3. Read public model IDs through `GET /api/provider-accounts/copilot/models?accountKey=<stored account key>`. Each catalog uses that account's token.
+4. Cancel through `POST /api/provider-accounts/copilot/sessions/{sessionId}/cancel`. Abort and deletion happen once; later turns are refused.
+
+Only the custom `echo_marker` tool is enabled. No ambient CLI tool, shared runtime token, BYOK or paid overage is enabled. Every operation rechecks ownership, account lifecycle and token expiry before runtime work. Another dashboard user receives safe not-found and cannot resume or cancel the session.

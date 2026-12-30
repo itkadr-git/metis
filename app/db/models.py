@@ -2966,6 +2966,40 @@ class ProviderAccount(Base):
     )
 
 
+class CopilotSessionRecord(Base):
+    __tablename__ = "copilot_sessions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["provider_key", "account_key"],
+            ["provider_accounts.provider_key", "provider_accounts.account_key"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_copilot_sessions_owner_user_id", "owner_user_id"),
+        Index("ix_copilot_sessions_last_used_at", "last_used_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    provider_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_key: Mapped[str] = mapped_column(String, nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("dashboard_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    state: Mapped[str] = mapped_column(String(32), default="active", server_default="active", nullable=False)
+    turn_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class ProviderActivation(Base):
     """Durable activation record for one program on one provider account.
 

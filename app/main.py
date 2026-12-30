@@ -93,7 +93,9 @@ from app.db.session import (
 )
 from app.modules.account_providers import api as account_providers_api
 from app.modules.account_providers import copilot_auth as account_providers_copilot_auth
+from app.modules.account_providers import copilot_session_api as account_providers_copilot_session_api
 from app.modules.account_providers import grok_auth as account_providers_grok_auth
+from app.modules.account_providers.copilot_sessions import CopilotSessionManager
 from app.modules.account_providers.cursor_approval import CursorApprovals
 from app.modules.account_providers.gemini_pilot import GeminiPilot
 from app.modules.accounts import api as accounts_api
@@ -1311,6 +1313,11 @@ def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
     app.state.copilot_flow_store = account_providers_copilot_auth.CopilotDeviceFlowStore()
     app.include_router(
         account_providers_copilot_auth.router,
+        dependencies=[Depends(accounts_api.require_preset_admin)],
+    )
+    app.state.copilot_session_manager = CopilotSessionManager()
+    app.include_router(
+        account_providers_copilot_session_api.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],
     )
     # Backup export/restore carry credential ciphertext and sensitive
