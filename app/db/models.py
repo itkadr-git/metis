@@ -2998,6 +2998,13 @@ class CopilotSessionRecord(Base):
         nullable=False,
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    premium_request_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_nano_aiu: Mapped[float | None] = mapped_column(Float, nullable=True)
+    usage_recorded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class ProviderActivation(Base):

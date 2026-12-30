@@ -32,7 +32,17 @@ BILLING_SNAPSHOTS_REVISION = "20261224_010000_grok_billing_snapshots"
 OWNER_REVISION = "20261230_010000_provider_account_owner"
 COPILOT_OAUTH_REVISION = "20261230_020000_copilot_oauth_config"
 COPILOT_SESSIONS_REVISION = "20261230_030000_copilot_sessions"
-CURRENT_HEAD = COPILOT_SESSIONS_REVISION
+COPILOT_USAGE_REVISION = "20261230_040000_copilot_session_usage"
+CURRENT_HEAD = COPILOT_USAGE_REVISION
+COPILOT_USAGE_COLUMNS = {
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "premium_request_cost",
+    "total_nano_aiu",
+    "usage_recorded_at",
+}
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 PRE_ATTRIBUTION_COLUMNS = {
@@ -870,5 +880,86 @@ async def test_copilot_sessions_migration_round_trip(tmp_path: Path):
             ).one()
             assert retained[0] == "owner-a"
             assert retained[1] is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_copilot_usage_migration_preserves_existing_sessions(tmp_path: Path):
+    from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'copilot-usage.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, COPILOT_SESSIONS_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO dashboard_users (id, username, role_id) VALUES (:id, :username, :role_id)"),
+                {
+                    "id": "owner-a",
+                    "username": "owner-a",
+                    "role_id": PRESET_ROLE_IDS[PresetRoleSlug.ADMIN],
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts ("
+                    "provider_key, account_key, state, access_token_encrypted, last_refresh, owner_user_id"
+                    ") VALUES ('github_copilot', 'account-a', 'active', x'6761414141', "
+                    "'2026-12-30 00:00:00', 'owner-a')"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO copilot_sessions (id, provider_key, account_key, owner_user_id, model) "
+                    "VALUES ('session-1', 'github_copilot', 'account-a', 'owner-a', 'gpt-test')"
+                )
+            )
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]
+                for column in await conn.run_sync(lambda db: sa_inspect(db).get_columns("copilot_sessions"))
+            }
+            assert not COPILOT_USAGE_COLUMNS & columns
+
+        await to_thread.run_sync(lambda: run_upgrade(db_url, COPILOT_USAGE_REVISION, bootstrap_legacy=False))
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]
+                for column in await conn.run_sync(lambda db: sa_inspect(db).get_columns("copilot_sessions"))
+            }
+            assert COPILOT_USAGE_COLUMNS <= columns
+            values = (
+                await conn.execute(
+                    text(
+                        "SELECT input_tokens, output_tokens, premium_request_cost, usage_recorded_at "
+                        "FROM copilot_sessions WHERE id = 'session-1'"
+                    )
+                )
+            ).one()
+            assert values == (None, None, None, None)
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE copilot_sessions SET input_tokens = 100 WHERE id = 'session-1'"))
+        await to_thread.run_sync(lambda: run_upgrade(db_url, COPILOT_USAGE_REVISION, bootstrap_legacy=False))
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT input_tokens FROM copilot_sessions WHERE id = 'session-1'")) == 100
+
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), COPILOT_SESSIONS_REVISION))
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]
+                for column in await conn.run_sync(lambda db: sa_inspect(db).get_columns("copilot_sessions"))
+            }
+            assert not COPILOT_USAGE_COLUMNS & columns
+            retained = (
+                await conn.execute(
+                    text(
+                        "SELECT s.owner_user_id, a.access_token_encrypted FROM copilot_sessions s "
+                        "JOIN provider_accounts a ON a.provider_key = s.provider_key "
+                        "AND a.account_key = s.account_key WHERE s.id = 'session-1'"
+                    )
+                )
+            ).one()
+            assert retained[0] == "owner-a" and retained[1] is not None
     finally:
         await engine.dispose()

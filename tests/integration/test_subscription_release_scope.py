@@ -54,6 +54,7 @@ async def test_only_released_provider_specific_routes_are_exposed(async_client: 
     assert "post" in paths[f"{_ACCOUNTS}/copilot/sessions/{{session_id}}/turns"]
     assert "post" in paths[f"{_ACCOUNTS}/copilot/sessions/{{session_id}}/cancel"]
     assert "get" in paths[f"{_ACCOUNTS}/copilot/models"]
+    assert "get" in paths[f"{_ACCOUNTS}/copilot/usage"]
     prefixes = tuple(f"{_ACCOUNTS}/{provider}" for provider in ("gemini", "antigravity"))
     excluded = {path for path in paths if any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)}
     assert not excluded

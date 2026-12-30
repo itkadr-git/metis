@@ -4,11 +4,12 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import AccountQuotaSnapshot, PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session_events import AssistantMessageData, PermissionRequestCustomTool
 
 from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
 from app.core.crypto import TokenEncryptor
+from app.core.exceptions import DashboardNotFoundError
 from app.core.utils.time import utcnow
 from app.db.models import DashboardUser, ProviderAccount
 from app.db.session import SessionLocal
@@ -23,11 +24,68 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _BASE = "/api/provider-accounts/copilot"
 
 
+def _quota(
+    *,
+    remaining: float = 50,
+    used: int = 50,
+    entitlement: int = 100,
+    overage_allowed: bool = False,
+    usage_allowed: bool = True,
+) -> AccountQuotaSnapshot:
+    return AccountQuotaSnapshot(
+        entitlement_requests=entitlement,
+        is_unlimited_entitlement=False,
+        overage=0,
+        overage_allowed_with_exhausted_quota=overage_allowed,
+        remaining_percentage=remaining,
+        usage_allowed_with_exhausted_quota=usage_allowed,
+        used_requests=used,
+        reset_date="2027-01-01T00:00:00Z",
+    )
+
+
+class _FakeAccountApi:
+    def __init__(self, client):
+        self.client = client
+
+    async def get_quota(self, params):
+        token = params.git_hub_token
+        self.client.quota_tokens.append(token)
+        if self.client.quota_error is not None:
+            raise self.client.quota_error
+        snapshot = self.client.quota_by_token.get(token) or _quota()
+        return SimpleNamespace(quota_snapshots={"premium_interactions": snapshot})
+
+
+class _FakeUsageApi:
+    def __init__(self, session):
+        self.session = session
+
+    async def get_metrics(self):
+        client = self.session.client
+        client.metrics_calls += 1
+        if client.metrics_error is not None:
+            raise client.metrics_error
+        turns = self.session.turns
+        usage = SimpleNamespace(
+            input_tokens=100 * turns,
+            output_tokens=10 * turns,
+            cache_read_tokens=7 * turns,
+            cache_write_tokens=3 * turns,
+        )
+        return SimpleNamespace(
+            model_metrics={"gpt-test": SimpleNamespace(usage=usage)},
+            total_premium_request_cost=1.5 * turns,
+            total_nano_aiu=1_000_000_000 * turns,
+        )
+
+
 class _FakeSession:
     def __init__(self, client, session_id):
         self.client = client
         self.session_id = session_id
         self.turns = 0
+        self.rpc = SimpleNamespace(usage=_FakeUsageApi(self))
 
     async def send_and_wait(self, prompt, **kwargs):
         self.turns += 1
@@ -62,8 +120,18 @@ class _FakeClient:
         self.aborts = 0
         self.deleted = []
         self.stopped = 0
+        self.create_calls = 0
+        self.resume_calls = 0
+        self.token_providers = []
+        self.quota_tokens = []
+        self.quota_by_token = {}
+        self.quota_error = None
+        self.metrics_error = None
+        self.metrics_calls = 0
+        self.rpc = SimpleNamespace(account=_FakeAccountApi(self))
 
     async def create_session(self, **kwargs):
+        self.create_calls += 1
         token = await self._token(kwargs)
         self.tokens.append(token)
         self.tool_definition = kwargs["tools"]["definitions"][0]
@@ -73,6 +141,7 @@ class _FakeClient:
         return session
 
     async def resume_session(self, session_id, **kwargs):
+        self.resume_calls += 1
         token = await self._token(kwargs)
         self.tokens.append(token)
         self.tool_definition = kwargs["tools"]["definitions"][0]
@@ -80,7 +149,9 @@ class _FakeClient:
         return self.sessions[session_id]
 
     async def _token(self, kwargs):
-        result = await kwargs["github"]["token_provider"]({"host": "github.com"})
+        provider = kwargs["github"]["token_provider"]
+        self.token_providers.append(provider)
+        result = await provider({"host": "github.com"})
         assert result["kind"] == "token" and result["expiresIn"] > 0
         return result["accessToken"]
 
@@ -201,3 +272,166 @@ async def test_expired_account_stops_before_sdk(ready):
 
     assert response.status_code == 401
     assert sdk.deleted == [] and sdk.tokens == ["token-a"]
+
+
+async def test_revocation_is_isolated_and_reauthentication_uses_rotated_token(ready):
+    client, sdk = ready
+    created_a = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_a = created_a.json()["sessionId"]
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-b"))
+    created_b = await client.post(_BASE + "/sessions", json={"accountKey": "account-b", "model": "gpt-test"})
+    session_b = created_b.json()["sessionId"]
+
+    async with SessionLocal() as db, db.begin():
+        account = await db.get(ProviderAccount, (ProviderKey.GITHUB_COPILOT.value, "account-a"))
+        assert account is not None
+        account.state = ProviderAccountState.REAUTH_REQUIRED.value
+
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-a"))
+    revoked = await client.post(_BASE + f"/sessions/{session_a}/turns", json={"prompt": "revoked"})
+    assert revoked.status_code == 404
+    assert sdk.resume_calls == 0
+
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-b"))
+    allowed_b = await client.post(_BASE + f"/sessions/{session_b}/turns", json={"prompt": "allowed"})
+    assert allowed_b.status_code == 200
+    assert sdk.resume_calls == 1
+
+    async with SessionLocal() as db:
+        await ProviderAccountRepository(db, TokenEncryptor()).upsert(
+            ProviderAccountSnapshot(
+                provider=DEFAULT_REGISTRY.get(ProviderKey.GITHUB_COPILOT),
+                account_key="account-a",
+                state=ProviderAccountState.ACTIVE,
+            ),
+            access_token="token-a-new",
+            identity_subject="1001",
+            provider_project_id="required-org",
+            owner_user_id="user-a",
+            access_expires_at=utcnow() + timedelta(hours=2),
+        )
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-a"))
+    reauthenticated = await client.post(_BASE + f"/sessions/{session_a}/turns", json={"prompt": "fresh"})
+    assert reauthenticated.status_code == 200, reauthenticated.text
+    assert sdk.tokens[-1] == "token-a-new"
+    assert sdk.quota_tokens[-1] == "token-a-new"
+
+
+async def test_exhausted_quota_and_overage_stop_create_and_resume(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_id = created.json()["sessionId"]
+    sdk.quota_by_token["token-a"] = _quota(remaining=0, used=100, overage_allowed=True)
+
+    turn = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "exhausted"})
+    assert turn.status_code == 403
+    assert turn.json()["error"]["code"] == "copilot_quota_exhausted"
+    assert sdk.resume_calls == 0
+
+    another = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    assert another.status_code == 403
+    assert sdk.create_calls == 1
+
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-b"))
+    allowed_b = await client.post(_BASE + "/sessions", json={"accountKey": "account-b", "model": "gpt-test"})
+    assert allowed_b.status_code == 200
+
+
+async def test_quota_unavailable_stops_before_session_work(ready):
+    client, sdk = ready
+    sdk.quota_error = RuntimeError("quota offline")
+
+    response = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "copilot_quota_unavailable"
+    assert sdk.create_calls == 0
+
+
+async def test_token_provider_rechecks_revocation_instead_of_using_cached_grant(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    assert created.status_code == 200
+    provider = sdk.token_providers[-1]
+    async with SessionLocal() as db, db.begin():
+        account = await db.get(ProviderAccount, (ProviderKey.GITHUB_COPILOT.value, "account-a"))
+        assert account is not None
+        account.state = ProviderAccountState.REAUTH_REQUIRED.value
+
+    with pytest.raises(DashboardNotFoundError):
+        await provider({"host": "github.com"})
+
+
+async def test_owner_usage_replaces_snapshots_and_survives_revocation(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_id = created.json()["sessionId"]
+    first = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "first"})
+    assert first.status_code == 200 and first.json()["usage"]["inputTokens"] == 100
+    second = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "second"})
+    assert second.status_code == 200
+    assert second.json()["usage"] == {
+        "inputTokens": 200,
+        "outputTokens": 20,
+        "cacheReadTokens": 14,
+        "cacheWriteTokens": 6,
+        "premiumRequestCost": 3.0,
+        "totalNanoAiu": 2_000_000_000,
+    }
+
+    response = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["accountKey"] == "account-a" and body["sessionCount"] == 1 and body["turnCount"] == 2
+    assert body["inputTokens"] == 200 and body["outputTokens"] == 20
+    assert body["premiumRequestCost"] == 3.0 and body["totalNanoAiu"] == 2_000_000_000
+    assert body["sessions"][0]["sessionId"] == session_id
+    assert body["sessions"][0]["inputTokens"] == 200
+    assert "content" not in body["sessions"][0]
+    metrics_calls = sdk.metrics_calls
+    resume_calls = sdk.resume_calls
+
+    async with SessionLocal() as db, db.begin():
+        account = await db.get(ProviderAccount, (ProviderKey.GITHUB_COPILOT.value, "account-a"))
+        assert account is not None
+        account.state = ProviderAccountState.REAUTH_REQUIRED.value
+
+    history = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    assert history.status_code == 200
+    assert history.json()["inputTokens"] == 200 and history.json()["turnCount"] == 2
+    assert sdk.metrics_calls == metrics_calls and sdk.resume_calls == resume_calls
+    denied = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "revoked"})
+    assert denied.status_code == 404
+
+    client.cookies.set(DASHBOARD_SESSION_COOKIE, _session("user-b"))
+    other = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    assert other.status_code == 404
+    created_b = await client.post(_BASE + "/sessions", json={"accountKey": "account-b", "model": "gpt-test"})
+    session_b = created_b.json()["sessionId"]
+    await client.post(_BASE + f"/sessions/{session_b}/turns", json={"prompt": "first"})
+    usage_b = await client.get(_BASE + "/usage", params={"accountKey": "account-b"})
+    assert usage_b.status_code == 200 and usage_b.json()["inputTokens"] == 100
+    assert usage_b.json()["sessionCount"] == 1 and usage_b.json()["turnCount"] == 1
+
+
+async def test_metrics_failure_preserves_previous_snapshot_without_repeating_turn(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_id = created.json()["sessionId"]
+    first = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "first"})
+    assert first.status_code == 200
+    before = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    observed_at = before.json()["sessions"][0]["usageRecordedAt"]
+    sdk.metrics_error = RuntimeError("metrics offline")
+
+    second = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "second"})
+
+    assert second.status_code == 200 and second.json()["content"] == "answer-2"
+    assert second.json()["turnCount"] == 2 and second.json()["usageError"] == "copilot_usage_unavailable"
+    assert "usage" not in second.json()
+    assert sdk.sessions[session_id].turns == 2 and sdk.metrics_calls == 2
+    after = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    assert after.status_code == 200
+    assert after.json()["turnCount"] == 2 and after.json()["inputTokens"] == 100
+    assert after.json()["sessions"][0]["lastError"] == "copilot_usage_unavailable"
+    assert after.json()["sessions"][0]["usageRecordedAt"] == observed_at

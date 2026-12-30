@@ -32,3 +32,11 @@ The [Copilot SDK execution boundary](https://github.com/itkadr-git/metis/blob/fe
 4. Cancel through `POST /api/provider-accounts/copilot/sessions/{sessionId}/cancel`. Abort and deletion happen once; later turns are refused.
 
 Only the custom `echo_marker` tool is enabled. No ambient CLI tool, shared runtime token, BYOK or paid overage is enabled. Every operation rechecks ownership, account lifecycle and token expiry before runtime work. Another dashboard user receives safe not-found and cannot resume or cancel the session.
+
+Before create and turn, the adapter calls `account.getQuota` with the current user's GitHub token. Finite exhausted premium-interactions quota is refused, including when the provider would permit paid overage. `copilot_quota_unavailable` reports a quota read failure without creating or resuming model work; it is not treated as exhaustion. The token provider reloads the current grant on every invocation, so revocation stops new work and successful reauthentication uses the rotated token rather than cached ciphertext. See the official [usage and billing](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) guidance.
+
+## Read owner usage
+
+Call `GET /api/provider-accounts/copilot/usage?accountKey=<stored account key>` to read per-session and aggregate token, cache, premium-request and nano-AIU values owned by the current dashboard user. Another owner receives safe not-found. Revoking model access does not erase this history and reading it performs no SDK call.
+
+After each valid assistant response, the adapter reads `session.usage.getMetrics` and replaces the cumulative session snapshot rather than adding it again. A metrics failure returns the assistant response with `usageError=copilot_usage_unavailable`, preserves the previous snapshot and does not repeat the prompt. Missing values remain null. `premiumRequestCost` is a premium-request multiplier and `totalNanoAiu` uses the SDK's nano-AI units; neither is a dollar amount.
