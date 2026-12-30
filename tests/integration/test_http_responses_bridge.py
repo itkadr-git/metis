@@ -25,6 +25,7 @@ from sqlalchemy import select, update
 import app.core.middleware.dashboard_overrides as dashboard_overrides_middleware_module
 import app.modules.proxy.load_balancer as load_balancer_module
 import app.modules.proxy.service as proxy_module
+from app.core.balancer import PERMANENT_FAILURE_CODES, reauth_reason_blocks_routing
 from app.core.clients.proxy import ProxyResponseError
 from app.core.clients.proxy_websocket import (
     UPSTREAM_WEBSOCKET_LIVENESS_TIMEOUT_CODE,
@@ -1918,6 +1919,120 @@ def _make_api_key_data(
         ),
         assigned_account_ids=assigned_account_ids,
     )
+
+
+@pytest.mark.asyncio
+async def test_v1_responses_http_bridge_retires_revoked_handshake_and_fails_over(
+    async_client,
+    monkeypatch,
+):
+    _install_bridge_settings(monkeypatch, enabled=True)
+    first_account_id = await _import_account(
+        async_client,
+        "acc_http_bridge_handshake_revoked_a",
+        "http-bridge-handshake-revoked-a@example.com",
+    )
+    second_account_id = await _import_account(
+        async_client,
+        "acc_http_bridge_handshake_revoked_b",
+        "http-bridge-handshake-revoked-b@example.com",
+    )
+    async with SessionLocal() as db:
+        await db.execute(
+            update(Account)
+            .where(Account.id == first_account_id)
+            .values(
+                status=AccountStatus.REAUTH_REQUIRED,
+                deactivation_reason=PERMANENT_FAILURE_CODES["refresh_token_invalidated"],
+            )
+        )
+        await db.commit()
+
+    upstreams = [_FakeBridgeUpstreamWebSocket(), _FakeBridgeUpstreamWebSocket()]
+    connect_calls: list[str | None] = []
+    selected_ids: list[str] = []
+
+    async def fake_select_account_with_budget(self, deadline, *, exclude_account_ids=None, **kwargs):
+        del self, deadline, kwargs
+        excluded = set(exclude_account_ids or set())
+        for account_id in (first_account_id, second_account_id):
+            account = await _get_account(account_id)
+            if account.id in excluded:
+                continue
+            if account.status == AccountStatus.ACTIVE or (
+                account.status == AccountStatus.REAUTH_REQUIRED
+                and not reauth_reason_blocks_routing(account.deactivation_reason)
+            ):
+                selected_ids.append(account.id)
+                return AccountSelection(account=account, error_message=None, error_code=None)
+        return AccountSelection(account=None, error_message="No accounts", error_code="no_accounts")
+
+    async def fake_ensure_fresh_with_budget(self, target, *, force=False, timeout_seconds):
+        del self, force, timeout_seconds
+        return target
+
+    async def fake_open_upstream_websocket_with_budget(self, target, headers, *, timeout_seconds):
+        del self, headers, timeout_seconds
+        connect_calls.append(target.id)
+        if target.id == first_account_id:
+            raise proxy_module.ProxyResponseError(
+                502,
+                proxy_module.openai_error(
+                    "token_revoked",
+                    "Upstream websocket handshake failed with HTTP 401",
+                ),
+                failure_phase="connect",
+            )
+        return upstreams[len(connect_calls) - 2]
+
+    async def fail_legacy_stream(*args, **kwargs):
+        raise AssertionError("revoked handshake must fail over inside the HTTP bridge")
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_select_account_with_budget", fake_select_account_with_budget)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fake_ensure_fresh_with_budget)
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_open_upstream_websocket_with_budget",
+        fake_open_upstream_websocket_with_budget,
+    )
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fail_legacy_stream)
+
+    events = await _collect_sse_events(
+        async_client,
+        "/v1/responses",
+        json_body={
+            "model": "gpt-5.4",
+            "instructions": "Return exactly OK.",
+            "input": "first turn",
+            "prompt_cache_key": "http-bridge-handshake-revoked-first",
+            "stream": True,
+        },
+    )
+
+    _assert_created_text_delta_completed(events)
+    assert connect_calls == [first_account_id, second_account_id]
+    assert selected_ids == [first_account_id, second_account_id]
+    assert [len(upstream.sent_text) for upstream in upstreams] == [1, 0]
+    revoked = await _get_account(first_account_id)
+    assert revoked.status == AccountStatus.REAUTH_REQUIRED
+    assert revoked.deactivation_reason == PERMANENT_FAILURE_CODES["token_revoked"]
+
+    next_events = await _collect_sse_events(
+        async_client,
+        "/v1/responses",
+        json_body={
+            "model": "gpt-5.4",
+            "instructions": "Return exactly OK.",
+            "input": "independent turn",
+            "prompt_cache_key": "http-bridge-handshake-revoked-independent",
+            "stream": True,
+        },
+    )
+
+    _assert_created_text_delta_completed(next_events)
+    assert connect_calls == [first_account_id, second_account_id, second_account_id]
+    assert selected_ids[-1] == second_account_id
+    assert [len(upstream.sent_text) for upstream in upstreams] == [1, 1]
 
 
 @pytest.mark.asyncio

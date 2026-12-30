@@ -1005,6 +1005,7 @@ class _HTTPBridgeCompletedDeliveryScope:
 class _DeferredAccountBackoffLifecycle:
     reservation: ApiKeyUsageReservationData | None
     pending_backoffs: dict[str, Account] = field(default_factory=dict)
+    pending_health: list[_DeferredKeyedStreamHealthPenalty] = field(default_factory=list)
     settlement_owned: bool = False
     settlement_confirmed: bool = False
 

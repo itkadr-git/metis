@@ -65,6 +65,7 @@ from app.modules.proxy._service.http_bridge import accepted_replay as http_bridg
 from app.modules.proxy._service.http_bridge import helpers as http_bridge_helpers_module
 from app.modules.proxy._service.http_bridge import mixin as http_bridge_mixin_module
 from app.modules.proxy._service.http_bridge import owner_forwarding as http_bridge_owner_forwarding_module
+from app.modules.proxy._service.http_bridge import proxy_failover as http_bridge_proxy_failover_module
 from app.modules.proxy._service.http_bridge import quarantine as http_bridge_quarantine_module
 from app.modules.proxy._service.http_bridge import request_submit as http_bridge_request_submit_module
 from app.modules.proxy._service.http_bridge import retry_circuit as http_bridge_retry_circuit_module
@@ -15158,6 +15159,14 @@ def _pre_dispatch_proxy_error(message: str = "sanitized proxy connect failure") 
     )
 
 
+def _revoked_handshake_error() -> ProxyResponseError:
+    return ProxyResponseError(
+        502,
+        openai_error("token_revoked", "Upstream websocket handshake failed with HTTP 401"),
+        failure_phase="connect",
+    )
+
+
 def _bridge_selection_settings() -> SimpleNamespace:
     return SimpleNamespace(
         prefer_earlier_reset_accounts=False,
@@ -15255,6 +15264,152 @@ async def test_create_http_bridge_session_defers_confirmed_proxy_backoff_until_r
     assert settlement_order == ["settle", "backoff"]
     assert lease_a in released_leases
     assert lease_b not in released_leases
+
+
+@pytest.mark.asyncio
+async def test_create_http_bridge_session_defers_revoked_handshake_health_until_reservation_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    account_a = cast(Any, SimpleNamespace(id="acc-revoked-a", status=AccountStatus.REAUTH_REQUIRED, plan_type="plus"))
+    account_b = cast(Any, SimpleNamespace(id="acc-revoked-b", status=AccountStatus.ACTIVE, plan_type="plus"))
+    lease_a = proxy_service.AccountLease("lease-revoked-a", account_a.id, "stream", time.monotonic())
+    lease_b = proxy_service.AccountLease("lease-revoked-b", account_b.id, "stream", time.monotonic())
+    selections: list[set[str]] = []
+    released_leases: list[proxy_service.AccountLease] = []
+    settlement_order: list[str] = []
+    reservation = proxy_service.ApiKeyUsageReservationData(
+        reservation_id="resv-http-bridge-revoked",
+        key_id="key-http-bridge-revoked",
+        model="gpt-5.4",
+    )
+    lifecycle = proxy_support_module._DeferredAccountBackoffLifecycle(reservation=reservation)
+    upstream = cast(Any, SimpleNamespace(response_header=lambda _name: None, close=AsyncMock()))
+
+    async def select_account(_deadline: float, **kwargs: object) -> proxy_service.AccountSelection:
+        excluded = set(cast(set[str], kwargs["exclude_account_ids"]))
+        selections.append(excluded)
+        if not excluded:
+            return proxy_service.AccountSelection(account=account_a, error_message=None, lease=lease_a)
+        return proxy_service.AccountSelection(account=account_b, error_message=None, lease=lease_b)
+
+    async def release_account_lease(lease: proxy_service.AccountLease | None) -> None:
+        if lease is not None:
+            released_leases.append(lease)
+
+    async def quarantine(_load_balancer: object, account: object, code: str) -> bool:
+        assert account is account_a
+        assert code == "token_revoked"
+        assert lease_a in released_leases
+        settlement_order.append("quarantine")
+        return True
+
+    async def handle_stream_error(account: object, error: object, code: str, http_status=None) -> None:
+        assert account is account_a
+        assert code == "token_revoked"
+        assert http_status is None
+        assert settlement_order == ["quarantine", "settle"]
+        settlement_order.append("health")
+
+    async def release_reservation(candidate: object) -> None:
+        assert candidate is reservation
+        settlement_order.append("settle")
+
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
+    monkeypatch.setattr(
+        proxy_service,
+        "get_settings_cache",
+        lambda: SimpleNamespace(get=AsyncMock(return_value=_bridge_selection_settings())),
+    )
+    monkeypatch.setattr(service, "_select_account_with_budget_compatible", select_account)
+    monkeypatch.setattr(service, "_ensure_fresh_with_budget", AsyncMock(side_effect=[account_a, account_b]))
+    monkeypatch.setattr(
+        service,
+        "_open_upstream_websocket_with_budget",
+        AsyncMock(side_effect=[_revoked_handshake_error(), upstream]),
+    )
+    monkeypatch.setattr(service._load_balancer, "release_account_lease", release_account_lease)
+    monkeypatch.setattr(service, "_handle_stream_error", handle_stream_error)
+    monkeypatch.setattr(service, "_release_websocket_reservation", release_reservation)
+    monkeypatch.setattr(service, "_relay_http_bridge_upstream_messages", AsyncMock())
+    monkeypatch.setattr(http_bridge_proxy_failover_module, "quarantine_permanent_failure", quarantine)
+
+    session = await service._create_http_bridge_session(
+        proxy_service._HTTPBridgeSessionKey("session_header", "sid-revoked-failover", None),
+        headers={},
+        affinity=proxy_service._AffinityPolicy(key="sid-revoked-failover"),
+        api_key=None,
+        request_model="gpt-5.4",
+        idle_ttl_seconds=120.0,
+        deferred_account_backoff_lifecycle=lifecycle,
+        defer_account_health_writes=True,
+    )
+
+    assert session.account is account_b
+    assert selections == [set(), {account_a.id}]
+    assert settlement_order == ["quarantine"]
+    assert [(penalty.account, penalty.code) for penalty in lifecycle.pending_health] == [(account_a, "token_revoked")]
+    request_state = proxy_support_module._WebSocketRequestState(
+        request_id="req-revoked-handshake",
+        model="gpt-5.4",
+        service_tier=None,
+        reasoning_effort=None,
+        api_key_reservation=reservation,
+        started_at=time.monotonic(),
+        deferred_account_backoff_lifecycle=lifecycle,
+        deferred_keyed_stream_health=lifecycle.pending_health,
+    )
+    await service._release_websocket_request_state_reservation(request_state)
+
+    assert settlement_order == ["quarantine", "settle", "health"]
+    assert lifecycle.pending_health == []
+    assert lease_a in released_leases
+    assert lease_b not in released_leases
+
+
+@pytest.mark.asyncio
+async def test_create_http_bridge_session_revoked_handshake_keeps_hard_owner_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    account = cast(Any, SimpleNamespace(id="acc-revoked-owner", status=AccountStatus.ACTIVE, plan_type="plus"))
+    lease = proxy_service.AccountLease("lease-revoked-owner", account.id, "stream", time.monotonic())
+    select_account = AsyncMock(
+        return_value=proxy_service.AccountSelection(account=account, error_message=None, lease=lease)
+    )
+    release_account_lease = AsyncMock()
+    handle_proxy_error = AsyncMock()
+    original_error = _revoked_handshake_error()
+
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
+    monkeypatch.setattr(
+        proxy_service,
+        "get_settings_cache",
+        lambda: SimpleNamespace(get=AsyncMock(return_value=_bridge_selection_settings())),
+    )
+    monkeypatch.setattr(service, "_select_account_with_budget_compatible", select_account)
+    monkeypatch.setattr(service, "_ensure_fresh_with_budget", AsyncMock(return_value=account))
+    monkeypatch.setattr(service, "_open_upstream_websocket_with_budget", AsyncMock(side_effect=original_error))
+    monkeypatch.setattr(service._load_balancer, "release_account_lease", release_account_lease)
+    monkeypatch.setattr(service, "_handle_proxy_error", handle_proxy_error)
+
+    with pytest.raises(ProxyResponseError) as exc_info:
+        await service._create_http_bridge_session(
+            proxy_service._HTTPBridgeSessionKey("turn_state_header", "turn-revoked-owner", None, strength="hard"),
+            headers={"x-codex-turn-state": "turn-revoked-owner"},
+            affinity=proxy_service._AffinityPolicy(key="turn-revoked-owner"),
+            api_key=None,
+            request_model="gpt-5.4",
+            idle_ttl_seconds=120.0,
+            preferred_account_id=account.id,
+            require_preferred_account=True,
+            fallback_on_preferred_account_unavailable=False,
+        )
+
+    assert exc_info.value is original_error
+    select_account.assert_awaited_once()
+    handle_proxy_error.assert_awaited_once_with(account, original_error)
+    assert release_account_lease.await_args_list[0].args == (lease,)
 
 
 @pytest.mark.asyncio

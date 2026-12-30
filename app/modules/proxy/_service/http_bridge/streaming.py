@@ -1868,9 +1868,15 @@ class _HTTPBridgeStreamingMixin:
                 if previous_lifecycle is not None and not previous_lifecycle.settlement_owned and same_reservation
                 else {}
             )
+            pending_health = (
+                previous_lifecycle.pending_health
+                if previous_lifecycle is not None and not previous_lifecycle.settlement_owned and same_reservation
+                else []
+            )
             lifecycle = _DeferredAccountBackoffLifecycle(
                 reservation=reservation,
                 pending_backoffs=pending_backoffs,
+                pending_health=pending_health,
             )
             deferred_account_backoff_tracker.current_lifecycle = lifecycle
             return lifecycle
@@ -1920,6 +1926,7 @@ class _HTTPBridgeStreamingMixin:
             request_state.deferred_account_error_backoffs = lifecycle.pending_backoffs
             request_state.deferred_account_backoff_tracker = deferred_account_backoff_tracker
             request_state.deferred_account_backoff_lifecycle = lifecycle
+            request_state.deferred_keyed_stream_health = lifecycle.pending_health
             request_state.durable_owner_dead = dead_owner_anchor
             request_state.durable_owner_bound_full_resend = durable_full_resend_requires_bridge_owner
             return request_state, text_data
@@ -1944,7 +1951,10 @@ class _HTTPBridgeStreamingMixin:
                 return
             await self._release_websocket_reservation(lifecycle.reservation)
             lifecycle.settlement_confirmed = True
-            await self._drain_deferred_account_error_backoffs(lifecycle.pending_backoffs)
+            try:
+                await self._drain_deferred_account_error_backoffs(lifecycle.pending_backoffs)
+            finally:
+                await self._drain_deferred_keyed_stream_health_penalties(lifecycle.pending_health)
 
         raw_incoming_turn_state_header = _sticky_key_from_turn_state_header(headers)
         incoming_turn_state_header = raw_incoming_turn_state_header if not forwarded_request else None

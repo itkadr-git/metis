@@ -32,6 +32,13 @@ refresh failure excludes the account only from that request's remaining movable
 retries. Paused, deactivated, deleted, and security-ineligible accounts retain
 their hard exclusions.
 
+A structured access-token rejection during WebSocket setup is stronger evidence
+than that warning: the bridge applies guarded routing quarantine even when the
+handshake is externally sanitized to 502. Movable, undispatched turns may select
+a replacement; response, turn-state and file owners remain fail-closed. Reason-
+only quarantine is immediate, while full health writes wait for API-key
+reservation settlement.
+
 ## Replica-local soft health
 
 Error counts, backoff, health tiers, and probe streaks are advisory signals.

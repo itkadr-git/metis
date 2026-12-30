@@ -31,6 +31,7 @@ from app.modules.api_keys.service import (
 from app.modules.proxy._service.support import (
     _ApiKeyReservationTouchState,
     _consume_api_key_reservation_heartbeat_result,
+    _DeferredKeyedStreamHealthPenalty,
     _signal_propagated_responses_service_cleanup_ready,
     _StreamSettlement,
     _WebSocketRequestState,
@@ -196,6 +197,9 @@ class _ApiKeyUsageMixin:
         pending_backoffs = (
             lifecycle.pending_backoffs if lifecycle is not None else request_state.deferred_account_error_backoffs
         )
+        if lifecycle is not None and lifecycle.pending_health is not request_state.deferred_keyed_stream_health:
+            request_state.deferred_keyed_stream_health.extend(lifecycle.pending_health)
+            lifecycle.pending_health.clear()
         try:
             if pending_backoffs:
                 await self._drain_deferred_account_error_backoffs(pending_backoffs)
@@ -225,6 +229,12 @@ class _ApiKeyUsageMixin:
         self,
         request_state: _WebSocketRequestState,
     ) -> None:
+        await self._drain_deferred_keyed_stream_health_penalties(request_state.deferred_keyed_stream_health)
+
+    async def _drain_deferred_keyed_stream_health_penalties(
+        self,
+        penalties: list[_DeferredKeyedStreamHealthPenalty],
+    ) -> None:
         """Apply health writes deferred until reservation settlement.
 
         Each entry is claimed atomically (popped without an intervening
@@ -250,7 +260,6 @@ class _ApiKeyUsageMixin:
         """
         proxy = cast(_ApiKeyUsageServiceProtocol, self)
         deferred_cancellation: asyncio.CancelledError | None = None
-        penalties = request_state.deferred_keyed_stream_health
         # The anyio shield keeps a level-cancelled Starlette scope from
         # re-raising into every ``await``, which would otherwise busy-spin
         # this loop until the owned task completes; the inner wait loop
