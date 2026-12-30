@@ -36,6 +36,7 @@ from app.core.config.key_fingerprint import compute_encryption_key_fingerprint
 from app.db.models import (
     Account,
     DashboardSettings,
+    DashboardUser,
     ProviderAccount,
     ProviderAccountModelSync,
     ProviderActivation,
@@ -305,13 +306,17 @@ class BackupService:
     async def _restore_provider_account_row(self, item: dict[str, Any]) -> tuple[tuple[str, str], bool]:
         """Restore one composite identity without decrypting or re-encrypting credentials."""
         identity = (cast("str", item["provider_key"]), cast("str", item["account_key"]))
+        values = dict(item)
+        owner_user_id = values.get("owner_user_id")
         async with self._session_factory() as session:
+            if owner_user_id is not None and await session.get(DashboardUser, owner_user_id) is None:
+                values["owner_user_id"] = None
             existing = await session.get(ProviderAccount, identity, with_for_update=True)
             if existing is None:
-                session.add(_build_transient_provider_account(item))
+                session.add(_build_transient_provider_account(values))
             else:
-                inventory_changed = _provider_inventory_changed(existing, item)
-                _apply_provider_account_values(existing, item)
+                inventory_changed = _provider_inventory_changed(existing, values)
+                _apply_provider_account_values(existing, values)
                 if inventory_changed:
                     await session.flush()
                     await invalidate_project_inventory(session, *identity)
@@ -543,6 +548,8 @@ def _apply_provider_account_values(row: ProviderAccount, item: dict[str, Any]) -
         row.provider_project_id = None
     if row.provider_key == ProviderKey.GEMINI.value and "identity_subject" not in item:
         row.identity_subject = None
+    if "owner_user_id" not in item:
+        row.owner_user_id = None
     for key, value in item.items():
         if key not in _PROVIDER_ACCOUNT_IDENTITY_COLUMNS:
             setattr(row, key, value)

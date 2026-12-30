@@ -16,6 +16,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import cast
 from uuid import uuid4
 
 from sqlalchemy import Select, delete, or_, select, text, update
@@ -30,6 +31,8 @@ from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.errors import AccountProviderError
 from app.modules.account_providers.registry import DEFAULT_REGISTRY, ProviderRegistry
 from app.modules.account_providers.states import ProviderAccountState, transition_account_state
+
+_PRESERVE_OWNER = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +150,7 @@ class ProviderAccountRepository:
         last_refresh: datetime | None = None,
         access_expires_at: datetime | None = None,
         provider_project_id: str | None = None,
+        owner_user_id: str | None | object = _PRESERVE_OWNER,
         commit: bool = True,
     ) -> ProviderAccount:
         """Insert or fully replace the store row for `snapshot`'s identity.
@@ -191,6 +195,7 @@ class ProviderAccountRepository:
                 last_refresh=refreshed_at,
                 access_expires_at=access_expires_at,
                 provider_project_id=provider_project_id,
+                owner_user_id=None if owner_user_id is _PRESERVE_OWNER else cast("str | None", owner_user_id),
             )
             self._session.add(row)
         else:
@@ -209,6 +214,8 @@ class ProviderAccountRepository:
             row.last_refresh = refreshed_at
             row.access_expires_at = access_expires_at
             row.provider_project_id = provider_project_id
+            if owner_user_id is not _PRESERVE_OWNER:
+                row.owner_user_id = cast("str | None", owner_user_id)
         await self._session.flush()
         if retire_inventory:
             await invalidate_project_inventory(self._session, provider_key, snapshot.account_key)
@@ -226,6 +233,23 @@ class ProviderAccountRepository:
         """
 
         row = await self._session.get(ProviderAccount, (self._resolve_provider_key(provider_key), account_key))
+        if row is not None:
+            self._declared_state(row)
+        return row
+
+    async def get_for_owner(
+        self,
+        provider_key: ProviderKey | str,
+        account_key: str,
+        owner_user_id: str,
+    ) -> ProviderAccount | None:
+        row = await self._session.scalar(
+            select(ProviderAccount).where(
+                ProviderAccount.provider_key == self._resolve_provider_key(provider_key),
+                ProviderAccount.account_key == account_key,
+                ProviderAccount.owner_user_id == owner_user_id,
+            )
+        )
         if row is not None:
             self._declared_state(row)
         return row

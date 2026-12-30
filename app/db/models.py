@@ -2916,7 +2916,10 @@ class ProviderAccount(Base):
     """
 
     __tablename__ = "provider_accounts"
-    __table_args__ = (Index("uq_provider_accounts_request_log_ref", "request_log_ref", unique=True),)
+    __table_args__ = (
+        Index("uq_provider_accounts_request_log_ref", "request_log_ref", unique=True),
+        Index("ix_provider_accounts_owner_user_id", "owner_user_id"),
+    )
 
     provider_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     account_key: Mapped[str] = mapped_column(String, primary_key=True)
@@ -2927,6 +2930,15 @@ class ProviderAccount(Base):
     email: Mapped[str | None] = mapped_column(String, nullable=True)
     display_name: Mapped[str | None] = mapped_column(String, nullable=True)
     identity_subject: Mapped[str | None] = mapped_column(String, nullable=True)
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey(
+            "dashboard_users.id",
+            ondelete="SET NULL",
+            name="fk_provider_accounts_owner_user_id",
+        ),
+        nullable=True,
+    )
     state: Mapped[str] = mapped_column(
         String(32),
         default=ProviderAccountState.ACTIVE.value,

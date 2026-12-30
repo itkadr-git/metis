@@ -29,7 +29,8 @@ OPTIONAL_REFRESH_REVISION = "20261220_080000_optional_provider_account_refresh_t
 MODEL_CAPABILITIES_REVISION = "20261222_010000_provider_model_capabilities"
 ATTRIBUTION_REVISION = "20261222_040000_grok_request_attribution"
 BILLING_SNAPSHOTS_REVISION = "20261224_010000_grok_billing_snapshots"
-CURRENT_HEAD = BILLING_SNAPSHOTS_REVISION
+OWNER_REVISION = "20261230_010000_provider_account_owner"
+CURRENT_HEAD = OWNER_REVISION
 TABLE_NAME = "provider_accounts"
 ACTIVATIONS_TABLE_NAME = "provider_activations"
 PRE_ATTRIBUTION_COLUMNS = {
@@ -49,7 +50,7 @@ PRE_ATTRIBUTION_COLUMNS = {
     "updated_at",
 }
 BASE_PROVIDER_ACCOUNT_COLUMNS = PRE_ATTRIBUTION_COLUMNS - {"access_expires_at", "provider_project_id"}
-EXPECTED_COLUMNS = PRE_ATTRIBUTION_COLUMNS | {"request_log_ref"}
+EXPECTED_COLUMNS = PRE_ATTRIBUTION_COLUMNS | {"request_log_ref", "owner_user_id"}
 
 
 def _script_heads() -> set[str]:
@@ -626,7 +627,7 @@ async def test_grok_billing_snapshots_migration_round_trip_and_scoped_cascade(tm
             )
 
         result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-        assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+        assert result.current_revision == CURRENT_HEAD
         async with engine.begin() as conn:
             columns = await conn.run_sync(lambda db: sa_inspect(db).get_columns(snapshots.name))
             assert {column["name"] for column in columns} == {
@@ -663,8 +664,106 @@ async def test_grok_billing_snapshots_migration_round_trip_and_scoped_cascade(tm
             assert (await conn.execute(text("SELECT account_key FROM provider_accounts"))).all() == [("retained",)]
 
         result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
-        assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+        assert result.current_revision == CURRENT_HEAD
         async with engine.connect() as conn:
             assert (await conn.execute(snapshots.select())).all() == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_provider_account_owner_migration_round_trip_preserves_rows(tmp_path: Path):
+    from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'provider-account-owner.sqlite'}"
+    await to_thread.run_sync(lambda: run_upgrade(db_url, BILLING_SNAPSHOTS_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.begin() as conn:
+            columns = {
+                column["name"]
+                for column in await conn.run_sync(lambda sync_conn: sa_inspect(sync_conn).get_columns(TABLE_NAME))
+            }
+            assert "owner_user_id" not in columns
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts ("
+                    "provider_key, account_key, state, access_token_encrypted, last_refresh"
+                    ") VALUES ('github_copilot', 'legacy-ownerless', 'active', x'6761414141', '2026-12-30 00:00:00')"
+                )
+            )
+    finally:
+        await engine.dispose()
+
+    await to_thread.run_sync(lambda: run_upgrade(db_url, OWNER_REVISION, bootstrap_legacy=False))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.connect() as conn:
+            columns, indexes, foreign_keys = await conn.run_sync(
+                lambda sync_conn: (
+                    sa_inspect(sync_conn).get_columns(TABLE_NAME),
+                    sa_inspect(sync_conn).get_indexes(TABLE_NAME),
+                    sa_inspect(sync_conn).get_foreign_keys(TABLE_NAME),
+                )
+            )
+            assert "owner_user_id" in {column["name"] for column in columns}
+            assert "ix_provider_accounts_owner_user_id" in {index["name"] for index in indexes}
+            assert any(
+                key["referred_table"] == "dashboard_users" and key["constrained_columns"] == ["owner_user_id"]
+                for key in foreign_keys
+            )
+            legacy_owner = (
+                await conn.execute(
+                    text("SELECT owner_user_id FROM provider_accounts WHERE account_key = 'legacy-ownerless'")
+                )
+            ).scalar_one()
+            assert legacy_owner is None
+
+        role_id = PRESET_ROLE_IDS[PresetRoleSlug.ADMIN]
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO dashboard_users (id, username, role_id) VALUES (:id, :username, :role_id)"),
+                {"id": "owner-a", "username": "owner-a", "role_id": role_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO provider_accounts ("
+                    "provider_key, account_key, state, access_token_encrypted, last_refresh, owner_user_id"
+                    ") VALUES ('github_copilot', 'owned-account', 'active', x'6761414141', "
+                    "'2026-12-30 00:00:00', 'owner-a')"
+                )
+            )
+            await conn.execute(text("DELETE FROM dashboard_users WHERE id = 'owner-a'"))
+            detached_owner = (
+                await conn.execute(
+                    text("SELECT owner_user_id FROM provider_accounts WHERE account_key = 'owned-account'")
+                )
+            ).scalar_one()
+            retained_credentials = (
+                await conn.execute(
+                    text("SELECT access_token_encrypted FROM provider_accounts WHERE account_key = 'owned-account'")
+                )
+            ).scalar_one()
+            assert detached_owner is None
+            assert retained_credentials is not None
+    finally:
+        await engine.dispose()
+
+    await to_thread.run_sync(lambda: run_upgrade(db_url, OWNER_REVISION, bootstrap_legacy=False))
+    await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), BILLING_SNAPSHOTS_REVISION))
+    engine = _fk_enforcing_engine(db_url)
+    try:
+        async with engine.connect() as conn:
+            columns = {
+                column["name"]
+                for column in await conn.run_sync(lambda sync_conn: sa_inspect(sync_conn).get_columns(TABLE_NAME))
+            }
+            assert "owner_user_id" not in columns
+            identities = (
+                (await conn.execute(text("SELECT account_key FROM provider_accounts ORDER BY account_key")))
+                .scalars()
+                .all()
+            )
+            assert identities == ["legacy-ownerless", "owned-account"]
     finally:
         await engine.dispose()

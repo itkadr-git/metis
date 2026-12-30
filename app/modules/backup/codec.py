@@ -110,6 +110,7 @@ _PROVIDER_ACCOUNT_BACKUP_COLUMNS: tuple[str, ...] = (
     "email",
     "display_name",
     "identity_subject",
+    "owner_user_id",
     "state",
     "access_token_encrypted",
     "refresh_token_encrypted",

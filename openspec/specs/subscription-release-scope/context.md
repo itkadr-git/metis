@@ -25,3 +25,11 @@ Verify upgrades with an isolated pre-upgrade SQLite backup, compare stored rows 
 For live acceptance, record the client and runtime versions, approved owner and billing mode, opaque task ID, ordered events, permission decision, verified output and usage source. Exercise cancellation, reconnect without duplicate work, expiry and cross-user denial. Reconcile an unknown outcome before retrying; count one terminal result and one settlement per task. Check that disabling Antigravity leaves existing Codex and Gemini conversations usable.
 
 Offline controls: `tests/integration/test_gemini_project_source.py` checks that even matching account, project and model observations plus both local Antigravity activations cannot substitute for Gemini confirmation. `tests/integration/test_provider_existing_rows.py` compares the original rows with both filtered and unfiltered views. These checks cover isolation only.
+
+## Copilot P01 — user-scoped SDK execution decision (2026-12-30)
+
+The active 1.30 work uses the [official GitHub OAuth flow](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth) and Copilot SDK, with one user identity and token per session. The [multi-user boundary](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy) requires `mode: "empty"`, an explicit tool allowlist, application-owned session IDs and ownership checks before resume or deletion. There is no shared service token, ambient CLI tool set or generic model pool.
+
+Each execution runs on the authenticated user's Copilot subscription. Verify the GitHub user, required organization membership and current quota before creating or resuming a session. Administrative installation tokens, BYOK and paid overages are outside the pilot. [Usage and billing](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) data comes from the user's models, quota and session metrics; `assistant.usage.cost` is a multiplier, not a dollar amount.
+
+The current release route boundary remains until OAuth onboarding is implemented and reviewed. Live acceptance must separately establish the organization, member licenses, permitted models, tool policy and disabled paid overages. Provider accounts gain a nullable dashboard owner first; ownerless historical rows do not authorize a user session.
