@@ -73,6 +73,7 @@ from app.modules.account_providers.onboarding import (
     ProviderAccountImport,
     ProviderAccountOnboardingService,
     gemini_manual_conflict,
+    is_gemini_enrollment_key,
 )
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.schemas import (
@@ -175,7 +176,9 @@ def _view(repository: ProviderAccountRepository, row: ProviderAccount) -> Provid
         state=snapshot.state,
         email=row.email,
         display_name=row.display_name,
-        identity_subject=row.identity_subject,
+        identity_subject=None
+        if row.provider_key == ProviderKey.GEMINI.value and is_gemini_enrollment_key(row.account_key)
+        else row.identity_subject,
         last_refresh=row.last_refresh,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -203,19 +206,23 @@ async def list_provider_accounts(
         raise _dashboard_error(exc) from exc
     grok_setups = await grok_source_setups(context.session, rows)
     cursor_setups = await cursor_source_setups(context.session, rows)
+    pilot = getattr(request.app.state, "gemini_pilot", None)
+    gemini_setups = None
+    if pilot is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        gemini_setups = await pilot.account_setups(request, principal, context.session, rows)
+    # The pilot refreshes stored grants. Render lifecycle and setup from the same rows.
     accounts = [_view(context.repository, row) for row in rows]
     for account, row in zip(accounts, rows, strict=True):
         if account.provider == ProviderKey.GROK.value:
             account.source_setup = grok_setups.get(account.account_key)
         elif account.provider == ProviderKey.CURSOR.value:
             account.source_setup = cursor_setups.get(account.account_key)
+        elif account.provider == ProviderKey.GEMINI.value and gemini_setups is not None:
+            account.gemini_setup = gemini_setups.get(account.account_key)
         if account.source_setup is not None and principal.has(Permission.ACCOUNTS_WRITE):
             account.provider_account_ref = row.request_log_ref
-    pilot = getattr(request.app.state, "gemini_pilot", None)
-    if pilot is not None and await pilot.offered(request, principal, context.session):
-        response.headers["Cache-Control"] = "private, no-store"
-        return ProviderAccountsResponse(accounts=accounts, gemini_onboarding=True)
-    return ProviderAccountsResponse(accounts=accounts)
+    return ProviderAccountsResponse(accounts=accounts, gemini_onboarding=True if gemini_setups is not None else None)
 
 
 @router.get("/activations", response_model=ProviderActivationsResponse)

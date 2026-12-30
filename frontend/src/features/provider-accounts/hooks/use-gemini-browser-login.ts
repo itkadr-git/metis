@@ -141,6 +141,7 @@ export function useGeminiBrowserLogin() {
       showSource(attempt, { phase: "failed", ...failure });
     } finally {
       offer.busy = false;
+      void invalidateProviderAccounts(client);
     }
   }
 

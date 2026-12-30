@@ -145,6 +145,24 @@ class GrokProbeResponse(DashboardModel):
     error_code: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+type GeminiSetupStatus = Literal[
+    "configured",
+    "not_configured",
+    "account_inactive",
+    "reauth_required",
+    "source_disabled",
+    "not_synced",
+    "review_required",
+]
+
+
+class GeminiSourceSetup(DashboardModel):
+    label: str
+    billing: Literal["free_tier", "paid_api"]
+    status: GeminiSetupStatus
+    models: list[str] = Field(default_factory=list)
+
+
 class ProviderAccountView(DashboardModel):
     """One stored provider account: identity, metadata, lifecycle, timestamps.
 
@@ -164,6 +182,7 @@ class ProviderAccountView(DashboardModel):
     source_setup: GrokSourceSetup | CursorSourceSetup | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    gemini_setup: GeminiSourceSetup | None = Field(default=None, exclude_if=lambda value: value is None)
     provider_account_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 

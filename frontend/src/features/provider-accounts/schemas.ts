@@ -122,6 +122,16 @@ export type GrokCatalogPreview = z.infer<typeof GrokCatalogPreviewSchema>;
 
 export const ProviderAccountRefSchema = z.string().length(32).regex(/^[0-9a-f]+$/);
 
+const GeminiSetupSchema = z.strictObject({
+  label: z.string().regex(/^[\p{L}\p{N}_ .()-]{1,64}$/u).refine((text) => text.trim() === text && text.length > 0),
+  billing: z.enum(["free_tier", "paid_api"]),
+  status: z.enum([
+    "configured", "not_configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required",
+  ]),
+  models: z.array(z.string().regex(/^gemini\/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$/)
+    .refine((name) => !name.includes(".."))).max(100),
+}).refine(({ status, models }) => (status === "configured") === (models.length > 0) && new Set(models).size === models.length);
+
 export const ProviderAccountSchema = z.object({
   provider: z.string(),
   accountKey: z.string(),
@@ -134,6 +144,7 @@ export const ProviderAccountSchema = z.object({
   createdAt: z.iso.datetime({ offset: true }).nullable().optional(),
   updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   sourceSetup: GrokSourceSetupSchema.nullish(),
+  geminiSetup: GeminiSetupSchema.optional().catch(undefined),
 });
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
 

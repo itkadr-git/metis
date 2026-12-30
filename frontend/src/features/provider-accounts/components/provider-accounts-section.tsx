@@ -69,8 +69,30 @@ function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t
   return option ? t(option.labelKey) : provider;
 }
 
+function GeminiSetupSummary({ account }: { account: ProviderAccount }) {
+  const { t } = useTranslation();
+  const setup = account.geminiSetup;
+  if (!setup || account.provider !== "gemini" || !/^gemini-api-[a-f0-9]{32}$/.test(account.accountKey)) return null;
+  if (setup.status === "configured" && account.state !== "active") return null;
+  return (
+    <div className="mt-1 w-56 space-y-1 text-xs whitespace-normal [overflow-wrap:anywhere]">
+      <p className="font-medium">{setup.label} · {t(setup.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}</p>
+      <p>{t(`providerAccounts.geminiSetup.${setup.status}`)}</p>
+      {setup.status === "configured" && (
+        <>
+          <ul className="max-h-32 overflow-y-auto font-mono">
+            {setup.models.map((name) => <li key={name}>{name}</li>)}
+          </ul>
+          <p className="text-muted-foreground">{t("providerAccounts.gemini.next")}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ProviderAccountRow({
   account,
+  showGeminiSetup,
   canWrite,
   deleteBusy,
   stateBusy,
@@ -79,6 +101,7 @@ function ProviderAccountRow({
   onReviewGrokAccess,
 }: {
   account: ProviderAccount;
+  showGeminiSetup: boolean;
   canWrite: boolean;
   deleteBusy: boolean;
   stateBusy: boolean;
@@ -113,6 +136,7 @@ function ProviderAccountRow({
       <TableCell className="max-w-56 truncate font-mono text-xs">{account.accountKey}</TableCell>
       <TableCell>
         <Badge variant="outline">{stateLabel}</Badge>
+        {showGeminiSetup && <GeminiSetupSummary account={account} />}
         {isGrok && account.state === "reauth_required" ? (
           <p
             data-testid="provider-account-reauth-hint"
@@ -313,6 +337,7 @@ export function ProviderAccountsSection() {
                 <ProviderAccountRow
                   key={`${account.provider}:${account.accountKey}`}
                   account={account}
+                  showGeminiSetup={Boolean(geminiOperatorId)}
                   canWrite={canWrite}
                   onReviewGrokAccess={canReviewGrokAccess ? reviewGrokAccess : undefined}
                   deleteBusy={deleteMutation.isPending}

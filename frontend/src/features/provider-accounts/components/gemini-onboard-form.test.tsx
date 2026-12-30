@@ -25,6 +25,8 @@ const authorizationUrl = `https://accounts.google.com/o/oauth2/v2/auth?${paramet
 const flow = { flowId, authorizationUrl, expiresInSeconds: 600 };
 const preview = { ref: "x".repeat(43), label: first.label, billing: first.billing, model: "gemini/flash" };
 const prepared = { status: "prepared", model: preview.model };
+const setup = { label: first.label, billing: first.billing, status: "configured", models: [preview.model] };
+const enrolledAccount = { provider: "gemini", accountKey: `gemini-api-${"a".repeat(32)}`, state: "active", geminiSetup: setup };
 const userSetup = () => userEvent.setup();
 type User = ReturnType<typeof userSetup>;
 
@@ -79,6 +81,75 @@ async function choose(user: User) {
   expect(submit).toBeEnabled();
   return { dialog, project, model, check, submit };
 }
+
+describe("Gemini pilot account list", () => {
+  it.each([
+    ["not_configured", "Источник не настроен"], ["account_inactive", "Учётная запись неактивна"],
+    ["reauth_required", "Повторно подтвердите доступ"], ["not_synced", "Проверьте каталог моделей"],
+    ["source_disabled", "Источник или модель отключены"], ["review_required", "Проверьте привязки моделей"],
+  ])("describes %s separately from account state", async (status, message) => {
+    mount();
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({
+      accounts: [{ ...enrolledAccount, geminiSetup: { ...setup, status, models: [] } }], geminiOnboarding: true,
+    })));
+    const row = await screen.findByTestId("provider-account-row");
+    expect(row).toHaveTextContent(message);
+    expect(row).toHaveTextContent("Первый · Бесплатная квота API");
+    expect(row).not.toHaveTextContent(preview.model);
+  });
+
+  it("restricts the summary to a current administrator, the enrolled row and a valid response", async () => {
+    const { client } = mount();
+    let offer = true;
+    const rows = [enrolledAccount, { ...enrolledAccount, accountKey: "manual" },
+      { ...enrolledAccount, provider: "antigravity" },
+      { ...enrolledAccount, accountKey: `gemini-api-${"b".repeat(32)}`, state: "paused" },
+      ...[{ models: [] }, { status: "unknown" }, { models: ["gemini/../private-marker"] },
+        { models: [preview.model, preview.model] }, { sourceId: "private-marker" }, { billing: "unknown" },
+      ].map((extra, i) => ({ ...enrolledAccount, accountKey: `gemini-api-${String(i).repeat(32)}`, geminiSetup: { ...setup, ...extra } })),
+    ];
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: rows, geminiOnboarding: offer })));
+    await act(async () => { await client.invalidateQueries({ queryKey: ["provider-accounts"] }); });
+    expect(await screen.findAllByText(preview.model)).toHaveLength(1);
+    expect(screen.getAllByTestId("provider-account-row")).toHaveLength(rows.length);
+    expect(document.body.innerHTML).not.toContain("private-marker");
+    act(() => useAuthStore.setState({ canWrite: false }));
+    expect(screen.queryByText(preview.model)).toBeNull();
+    offer = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["provider-accounts"] }); });
+    act(() => useAuthStore.setState({ canWrite: true }));
+    expect(screen.queryByText(preview.model)).toBeNull();
+  });
+
+  it.each([true, false])("reads back a committed model after confirmation (lost reply: %s)", async (lost) => {
+    const user = userSetup();
+    const { cancel } = mount();
+    let saved = false;
+    const writes = vi.fn();
+    server.use(
+      http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: saved ? [enrolledAccount] : [], geminiOnboarding: true })),
+      http.post(`${base}/start`, () => HttpResponse.json(flow)),
+      http.post(`${base}/poll`, () => HttpResponse.json({ status: "success", model: "flash" })),
+      http.post(`${base}/source/preview`, () => HttpResponse.json(preview)),
+      http.post(`${base}/source/confirm`, () => {
+        writes(); saved = true;
+        return lost ? HttpResponse.error() : HttpResponse.json(prepared);
+      }),
+    );
+    const { dialog, submit } = await choose(user);
+    await user.click(submit);
+    await user.click(await dialog.findByRole("button", { name: "Настроить источник" }, { timeout: 3500 }));
+    if (lost) expect(await dialog.findByRole("alert")).toHaveTextContent("Результат настройки неизвестен");
+    else expect(await dialog.findByText("Источник настроен")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Готово" }));
+    const row = await screen.findByTestId("provider-account-row");
+    expect(row).toHaveTextContent("Настроенные модели проекта");
+    expect(row).toHaveTextContent(preview.model);
+    expect(row).toHaveTextContent("Доступ для клиентских API-ключей настраивается отдельно");
+    expect(writes).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+});
 
 describe("Gemini API project consent", () => {
   it.each([null, false, "true", 1])("hides the action without explicit server approval (%s)", async (offer) => {

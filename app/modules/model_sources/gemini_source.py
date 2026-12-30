@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import REAL_SCHEDULER, Scheduler
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GEMINI_API
+from app.core.utils.time import utcnow
 from app.db.models import (
     ApiKeyModelSourceAssignment,
     ModelSource,
@@ -24,10 +25,16 @@ from app.db.models import (
 )
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import confirmed_provider_models
+from app.modules.account_providers.schemas import GeminiSetupStatus
 from app.modules.account_providers.serving import ServingOwner
+from app.modules.account_providers.states import ProviderAccountState
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyInvalidError, ApiKeysService
-from app.modules.model_sources.forwarding import SOURCE_CONNECT_DEADLINE_SECONDS, SourceTerminalFailure
+from app.modules.model_sources.forwarding import (
+    SOURCE_CONNECT_DEADLINE_SECONDS,
+    ModelSourceForwardingError,
+    SourceTerminalFailure,
+)
 from app.modules.model_sources.gemini_catalog import ProjectApproval, approved_gemini_project
 from app.modules.model_sources.gemini_mapping import (
     GEMINI_API_BASE,
@@ -91,6 +98,52 @@ def _mappings(source: ModelSource) -> dict[str, GeminiMapping]:
         by_name[row.model] = mapping
         native.add(mapping.upstream)
     return by_name
+
+
+def gemini_setup_state(
+    account: ProviderAccount,
+    project: str,
+    source: ModelSource | None,
+    sync: ProviderAccountModelSync | None,
+    observed: set[str],
+    permitted: set[str],
+) -> tuple[GeminiSetupStatus, list[str]]:
+    if account.state == ProviderAccountState.REAUTH_REQUIRED.value:
+        return "reauth_required", []
+    if account.state != ProviderAccountState.ACTIVE.value:
+        return "account_inactive", []
+    if account.access_expires_at is None or account.access_expires_at <= utcnow():
+        return "reauth_required", []
+    if sync is None or sync.grant_refreshed_at != account.last_refresh or sync.last_success_at is None:
+        return "not_synced", []
+    confirmed = observed & permitted
+    if not confirmed:
+        return "not_synced", []
+    if source is None:
+        return "not_configured", []
+    if not matches_gemini_project(source, project):
+        return "review_required", []
+    if not source.is_enabled:
+        return "source_disabled", []
+    try:
+        mappings = _mappings(source)
+    except ModelSourceForwardingError:
+        return "review_required", []
+    enabled: list[str] = []
+    missing: GeminiSetupStatus = "not_configured"
+    for row in source.models:
+        native = mappings[row.model].upstream
+        if native not in permitted and row.model.removeprefix(GEMINI_PREFIX) not in permitted:
+            continue
+        if row.model != GEMINI_PREFIX + native:
+            return "review_required", []
+        if native not in confirmed:
+            missing = "not_synced"
+        elif not row.is_enabled:
+            missing = "source_disabled"
+        else:
+            enabled.append(row.model)
+    return ("configured", sorted(enabled)) if enabled else (missing, [])
 
 
 def _missing(

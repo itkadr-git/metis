@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from time import time
@@ -13,6 +13,7 @@ from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Request
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import shutdown
@@ -21,8 +22,10 @@ from app.core.auth.dashboard_mode import DashboardAuthMode
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardConflictError, DashboardNotFoundError, DashboardPermissionError
 from app.core.upstream_proxy import ResolvedUpstreamRoute
-from app.db.models import DashboardUser, DashboardUserStatus
+from app.db.models import DashboardUser, DashboardUserStatus, ModelSource, ProviderAccount
 from app.db.session import SessionLocal
+from app.modules.account_providers.catalog_repository import model_observations
+from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.gemini_auth import GeminiOwnerError, GeminiOwnerFlow
 from app.modules.account_providers.gemini_enrollment import (
     GeminiCatalogApproval,
@@ -30,11 +33,18 @@ from app.modules.account_providers.gemini_enrollment import (
     GeminiEnrollmentError,
     enroll_gemini,
 )
+from app.modules.account_providers.onboarding import is_gemini_enrollment_key
+from app.modules.account_providers.schemas import GeminiSourceSetup
 from app.modules.account_providers.serving import ServingOwner
 from app.modules.dashboard_auth.service import DASHBOARD_SESSION_COOKIE, get_dashboard_session_store
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
-from app.modules.model_sources.gemini_mapping import GEMINI_PREFIX, valid_gemini_project, valid_gemini_slug
-from app.modules.model_sources.gemini_source import GeminiProjectSource
+from app.modules.model_sources.gemini_mapping import (
+    GEMINI_PREFIX,
+    gemini_source_id,
+    valid_gemini_project,
+    valid_gemini_slug,
+)
+from app.modules.model_sources.gemini_source import GeminiProjectSource, gemini_setup_state
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -153,13 +163,93 @@ class GeminiPilot:
         self._logins: dict[str, _Login] = {}
         self._offers: dict[str, _SourceOffer] = {}
 
-    async def offered(self, request: Request, principal: DashboardPrincipal, db: AsyncSession) -> bool:
+    def _permitted_models(self, operator: Operator, subject: str | None, choice: GeminiProject) -> set[str]:
+        if not subject or (self._subject is not None and subject != self._subject):
+            return set()
+        try:
+            return {
+                model
+                for model in choice.models
+                if self._approved(operator.user_id, GeminiCatalogApproval(subject, choice.project, model, None)) is True
+            }
+        except Exception:
+            return set()
+
+    async def account_setups(
+        self, request: Request, principal: DashboardPrincipal, db: AsyncSession, rows: Sequence[ProviderAccount]
+    ) -> dict[str, GeminiSourceSetup] | None:
         try:
             operator = self._operator(request, principal)
             await operator.verify(db)
         except (DashboardPermissionError, GeminiEnrollmentError):
-            return False
-        return bool(self._policy(operator))
+            return None
+        choices = {choice.project: choice for choice in self._policy(operator)}
+        if not choices:
+            return None
+        candidates: dict[str, tuple[ServingOwner, GeminiProject, set[str]]] = {}
+        for row in rows:
+            if row.provider_key != ProviderKey.GEMINI.value or not is_gemini_enrollment_key(row.account_key):
+                continue
+            choice = choices.get(row.provider_project_id or "")
+            if choice is None or not (allowed := self._permitted_models(operator, row.identity_subject, choice)):
+                continue
+            owner = ServingOwner.from_grant(
+                row.provider_key,
+                row.account_key,
+                row.last_refresh,
+                row.access_token_encrypted,
+                row.provider_project_id,
+                identity_subject=row.identity_subject,
+            )
+            candidates[row.account_key] = owner, choice, allowed
+        if not candidates:
+            return {}
+        syncs, models = await model_observations(db, ProviderKey.GEMINI, list(candidates))
+        source_ids = {gemini_source_id(choice.project) for _, choice, _ in candidates.values()}
+        sources = {
+            source.id: source for source in await db.scalars(select(ModelSource).where(ModelSource.id.in_(source_ids)))
+        }
+        current = await db.scalars(
+            select(ProviderAccount)
+            .where(
+                ProviderAccount.provider_key == ProviderKey.GEMINI.value,
+                ProviderAccount.account_key.in_(list(candidates)),
+            )
+            .execution_options(populate_existing=True)
+        )
+        try:
+            await operator.verify(db)
+        except GeminiEnrollmentError:
+            return None
+        policy = self._policy(operator)
+        if not policy:
+            return None
+        result: dict[str, GeminiSourceSetup] = {}
+        for account in current:
+            key = account.account_key
+            owner, choice, allowed = candidates[key]
+            if choice not in policy or not owner.matches(
+                account.provider_key,
+                key,
+                account.last_refresh,
+                account.access_token_encrypted,
+                account.provider_project_id,
+                identity_subject=account.identity_subject,
+            ):
+                continue
+            allowed &= self._permitted_models(operator, account.identity_subject, choice)
+            if not allowed:
+                continue
+            status, public = gemini_setup_state(
+                account,
+                choice.project,
+                sources.get(gemini_source_id(choice.project)),
+                syncs.get(key),
+                models.get(key, set()),
+                allowed,
+            )
+            result[key] = GeminiSourceSetup(label=choice.label, billing=choice.billing, status=status, models=public)
+        return result
 
     async def _current_route(self, db: AsyncSession) -> ResolvedUpstreamRoute | None:
         if self._resolve is None:
