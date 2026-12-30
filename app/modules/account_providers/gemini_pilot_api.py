@@ -4,22 +4,27 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request, Response, Security
 from fastapi.responses import PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, field_validator
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
-from app.core.auth.dashboard_access import DashboardPrincipal
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
     require_dashboard_admin_access,
+    require_dashboard_permission,
     require_dashboard_write_access,
     set_dashboard_error_format,
+    set_openai_error_format,
     validate_dashboard_session,
 )
-from app.core.exceptions import DashboardBadRequestError, DashboardConflictError
+from app.core.exceptions import DashboardBadRequestError, DashboardConflictError, ProxyAuthError, ProxyModelNotAllowed
 from app.modules.account_providers.gemini_auth import GeminiOwnerError
 from app.modules.account_providers.gemini_enrollment import GeminiEnrollmentError
 from app.modules.account_providers.gemini_pilot import GeminiPilot, Operator
+from app.modules.account_providers.gemini_pilot_access import ACCESS_SECONDS, PREVIEW_SECONDS, CatalogTarget
+from app.modules.proxy.schemas import ModelListItem, ModelListResponse
 from app.modules.shared.schemas import DashboardModel
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
@@ -51,6 +56,29 @@ class _Preview(DashboardModel):
     label: str
     billing: Literal["free_tier", "paid_api"]
     model: str
+
+
+_KEY_ID = r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+
+
+class _AccessRequest(DashboardModel, extra="forbid", validate_by_name=False):
+    api_key_id: str = Field(pattern=_KEY_ID, repr=False)
+    account_key: str = Field(pattern=r"^gemini-api-[a-f0-9]{32}$", repr=False)
+    model: str = Field(min_length=8, max_length=135)
+
+
+class _AccessPreview(_Preview):
+    expires_in_seconds: int = PREVIEW_SECONDS
+
+
+class _AccessGranted(DashboardModel):
+    status: Literal["granted"] = "granted"
+    model: str
+    expires_in_seconds: int = ACCESS_SECONDS
+
+
+class _Revoke(_Consent):
+    api_key_id: str = Field(pattern=_KEY_ID, repr=False)
 
 
 class _Claim(DashboardModel, extra="forbid", validate_by_name=False):
@@ -171,9 +199,87 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
         )
         return {"status": "prepared", "model": model}
 
+    access = APIRouter(
+        prefix="/access",
+        dependencies=[
+            Depends(require_dashboard_permission(Permission.API_KEYS_READ)),
+            Depends(require_dashboard_permission(Permission.API_KEYS_ASSIGN)),
+        ],
+    )
+
+    @access.post("/preview")
+    async def preview_access(payload: _AccessRequest, actor: Operator = Depends(operator)) -> _AccessPreview:
+        target = CatalogTarget(payload.api_key_id, payload.account_key, payload.model)
+        ref, decision = await pilot.catalog.preview(actor, target)
+        return _AccessPreview(
+            ref=ref, label=decision.choice.label, billing=decision.choice.billing, model=decision.target.model
+        )
+
+    @access.post("/confirm")
+    async def confirm_access(
+        payload: _Confirm,
+        request: Request,
+        actor: Operator = Depends(operator),
+        principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    ) -> _AccessGranted:
+        decision = await pilot.catalog.confirm(actor, payload.ref)
+        AuditService.log_async(
+            "gemini_catalog_access_granted",
+            actor_ip=request.client.host if request.client else None,
+            actor=AuditActor.from_principal(principal),
+            target=AuditTarget("api_key", decision.target.key_id),
+            details={"provider": "gemini", "model": decision.target.model},
+        )
+        return _AccessGranted(model=decision.target.model)
+
+    @access.post("/revoke")
+    async def revoke_access(
+        payload: _Revoke,
+        request: Request,
+        actor: Operator = Depends(operator),
+        principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    ) -> dict[str, str]:
+        if pilot.catalog.revoke(actor, payload.api_key_id):
+            AuditService.log_async(
+                "gemini_catalog_access_revoked",
+                actor_ip=request.client.host if request.client else None,
+                actor=AuditActor.from_principal(principal),
+                target=AuditTarget("api_key", payload.api_key_id),
+                details={"provider": "gemini"},
+            )
+        return {"status": "revoked"}
+
+    router.include_router(access)
+
     @router.post("/cancel")
     async def cancel(payload: _Claim, actor: Operator = Depends(operator)) -> dict[str, str]:
         pilot.cancel(actor, payload.flow_id)
         return {"status": "cancelled"}
+
+    return router
+
+
+def pilot_catalog_router(pilot: GeminiPilot) -> APIRouter:
+    router = APIRouter(prefix="/api/gemini-pilot/v1", dependencies=[Depends(set_openai_error_format)])
+
+    @router.get("/models", response_model_exclude_none=True)
+    @router.get("/models/", response_model_exclude_none=True, include_in_schema=False)
+    async def models(
+        request: Request,
+        response: Response,
+        credentials: HTTPAuthorizationCredentials | None = Security(HTTPBearer(auto_error=False)),
+    ) -> ModelListResponse:
+        if not pilot.is_origin(request):
+            raise ProxyModelNotAllowed("Use the configured pilot origin.")
+        if credentials is None or len(request.headers.getlist("authorization")) != 1:
+            raise ProxyAuthError("A single bearer key is required.")
+        key = await pilot.catalog.authenticate(credentials.credentials.strip())
+        decision = await pilot.catalog.discover(key.id, credentials.credentials.strip())
+        response.headers.update(_PRIVATE)
+        response.headers["Vary"] = "Authorization"
+        if decision is None:
+            return ModelListResponse(data=[])
+        item = ModelListItem(id=decision.target.model, created=decision.created, owned_by="metis")
+        return ModelListResponse(data=[item])
 
     return router

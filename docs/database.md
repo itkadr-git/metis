@@ -73,6 +73,19 @@ After a successful poll, an HTTPS dashboard client on the same worker can reques
 
 For `gemini_source_assigned`, review the existing client assignments before expanding the source. For `gemini_source_disabled` or `gemini_source_conflict`, review the existing mapping and its operator settings. For `gemini_model_unavailable` or `gemini_api_not_approved`, check the stored grant, project permit and inventory. After a refused confirmation, obtain a fresh preview if the offer is current. A new sign-in, worker restart or `gemini_source_offer_expired` requires reviewing the saved account separately. Do not repeat enrollment to recover a missing confirmation.
 
+### Check one client's private Gemini catalog
+
+Use the [temporary catalog grant](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-gemini-pilot-catalog-access-is-a-separate-one-model-decision) on the same single-worker HTTPS pilot. Use the designated administrator session with API key read and assignment permissions. The dashboard API takes the existing client key's UUID, the enrolled account's server-issued `accountKey` from the account list and the exact configured public name. Keep the bearer credential on the client.
+
+The following administrative POST requests use the `/api/provider-accounts/gemini/auth/access` prefix:
+
+1. `/preview` with `{"apiKeyId":"<key UUID>","accountKey":"<enrolled account key>","model":"gemini/<slug>"}`. Review the project label, declared API billing mode and public name. A new preview replaces the previous reference for this key in this session.
+2. `/confirm` with `{"ref":"<preview reference>","confirmed":true}` within five minutes. `granted` permits discovery for at most 15 minutes, bounded by the administrator session, key, account and pilot permit. Revoke a current grant before changing the model.
+3. Have the client request `GET /api/gemini-pilot/v1/models` using its normal bearer credential. The [private list](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-private-gemini-discovery-rechecks-current-authority) contains the selected model or an empty `data` array. The check is local and rechecks the bearer and saved policy without resetting key limits. It neither sends a generation request nor approves API charges.
+4. `/revoke` with `{"apiKeyId":"<key UUID>","confirmed":true}` clears a pending preview or active grant. Verify an empty list with the same client. Worker shutdown also clears temporary decisions.
+
+For `gemini_catalog_access_unavailable`, verify the current account and mapping, key restrictions, existing grants and permit. A source-restricted key must already allow the project source. A monetary limit requires configured text prices. The pilot has room for 64 pending and active decisions combined. Keep the same worker and session for preview and confirmation.
+
 ### Troubleshoot Gemini enrollment
 
 Use the [recovery message](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-enrollment-failures-identify-the-recovery-action) to choose the next step. Refreshing the project list clears the previous selection and consent.

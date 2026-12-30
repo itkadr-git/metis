@@ -76,15 +76,21 @@ class GeminiToolScope:
         return "gemini_" + sha256(b"metis:gemini:conversation:v1\0" + identity).hexdigest()
 
     @staticmethod
-    def permits(key: ApiKeyData, owner: ServingOwner, source_id: str, public_model: str) -> bool:
+    def permits_model(key: ApiKeyData, owner: ServingOwner, public_model: str) -> bool:
         return (
             key.is_active
             and (key.expires_at is None or to_utc_naive(key.expires_at) > utcnow())
-            and key.source_assignment_scope_enabled
-            and source_id in key.assigned_source_ids
             and (not key.allowed_models or public_model in key.allowed_models)
             and (not key.enforced_model or key.enforced_model == public_model)
             and (not key.account_assignment_scope_enabled or owner.account_key in key.assigned_account_ids)
+        )
+
+    @classmethod
+    def permits(cls, key: ApiKeyData, owner: ServingOwner, source_id: str, public_model: str) -> bool:
+        return (
+            key.source_assignment_scope_enabled
+            and source_id in key.assigned_source_ids
+            and cls.permits_model(key, owner, public_model)
         )
 
     @classmethod

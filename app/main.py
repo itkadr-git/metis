@@ -1292,9 +1292,10 @@ def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
     app.include_router(accounts_api.router)
     app.state.gemini_pilot = gemini_pilot
     if gemini_pilot is not None:
-        from app.modules.account_providers.gemini_pilot_api import pilot_router
+        from app.modules.account_providers.gemini_pilot_api import pilot_catalog_router, pilot_router
 
         app.include_router(pilot_router(gemini_pilot), dependencies=[Depends(accounts_api.require_preset_admin)])
+        app.include_router(pilot_catalog_router(gemini_pilot))
     app.include_router(
         account_providers_api.router,
         dependencies=[Depends(accounts_api.require_preset_admin)],

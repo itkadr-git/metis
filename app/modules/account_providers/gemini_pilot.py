@@ -33,6 +33,7 @@ from app.modules.account_providers.gemini_enrollment import (
     GeminiEnrollmentError,
     enroll_gemini,
 )
+from app.modules.account_providers.gemini_pilot_access import GeminiPilotCatalog
 from app.modules.account_providers.onboarding import is_gemini_enrollment_key
 from app.modules.account_providers.schemas import GeminiSourceSetup
 from app.modules.account_providers.serving import ServingOwner
@@ -162,6 +163,15 @@ class GeminiPilot:
         self._choices: dict[str, tuple[float, dict[str, GeminiProject]]] = {}
         self._logins: dict[str, _Login] = {}
         self._offers: dict[str, _SourceOffer] = {}
+        self.catalog = GeminiPilotCatalog(self._client_choice)
+
+    def _client_choice(self, actor: Operator, owner: ServingOwner, model: str) -> GeminiProject | None:
+        for choice in self._policy(actor):
+            if choice.project == owner.provider_project_id and model in self._permitted_models(
+                actor, owner.identity_subject, choice
+            ):
+                return choice
+        return None
 
     def _permitted_models(self, operator: Operator, subject: str | None, choice: GeminiProject) -> set[str]:
         if not subject or (self._subject is not None and subject != self._subject):
@@ -263,12 +273,14 @@ class GeminiPilot:
             raise GeminiOwnerError("gemini_owner_route_required")
         return route
 
+    def is_origin(self, request: Request) -> bool:
+        return request.url.scheme == "https" and request.url.netloc == urlsplit(self._flow.callback_uri).netloc
+
     def _operator(self, request: Request, principal: DashboardPrincipal) -> Operator:
         cookie = request.cookies.get(DASHBOARD_SESSION_COOKIE)
         session = get_dashboard_session_store().get(cookie)
         if (
-            request.url.scheme != "https"
-            or request.url.netloc != urlsplit(self._flow.callback_uri).netloc
+            not self.is_origin(request)
             or principal.auth_mode != DashboardAuthMode.STANDARD
             or principal.role_slug != PresetRoleSlug.ADMIN.value
             or not principal.has(Permission.ACCOUNTS_WRITE)
@@ -369,6 +381,7 @@ class GeminiPilot:
         for binding in list(self._offers):
             self._discard_offer(binding)
         self._choices.clear()
+        self.catalog.close()
 
     def _discard_offer(self, binding: str) -> None:
         offer = self._offers.pop(binding, None)

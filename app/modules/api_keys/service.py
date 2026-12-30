@@ -957,6 +957,23 @@ class ApiKeysService:
             raise ApiKeyInvalidError("API key has expired")
         return _to_api_key_data(row)
 
+    async def review_bearer(self, bearer: str) -> tuple[ApiKeyData, bytes]:
+        row = _ensure_valid_api_key_row(await self._repository.get_by_hash(_hash_key(bearer)))
+        return self._review_row(row)
+
+    async def review_access(self, key_id: str, *, bearer: str | None = None) -> tuple[ApiKeyData, bytes]:
+        row = _ensure_valid_api_key_row(await self._repository.get_by_id(key_id))
+        if bearer is not None and not secrets.compare_digest(_hash_key(bearer), row.key_hash):
+            raise ApiKeyInvalidError("Invalid API key")
+        return self._review_row(row)
+
+    @staticmethod
+    def _review_row(row: ApiKey) -> tuple[ApiKeyData, bytes]:
+        if row.expires_at is not None and row.expires_at <= utcnow():
+            raise ApiKeyInvalidError("API key has expired")
+        identity = json.dumps([row.key_hash, row.owner_user_id, row.created_at.isoformat()]).encode()
+        return _to_api_key_data(row), sha256(identity).digest()
+
     async def enforce_limits_for_request(
         self,
         key_id: str,
