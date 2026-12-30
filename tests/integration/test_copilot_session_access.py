@@ -85,9 +85,13 @@ class _FakeSession:
         self.client = client
         self.session_id = session_id
         self.turns = 0
+        self.send_calls = 0
         self.rpc = SimpleNamespace(usage=_FakeUsageApi(self))
 
     async def send_and_wait(self, prompt, **kwargs):
+        self.send_calls += 1
+        if prompt == "disconnect":
+            raise ConnectionError("connection lost after prompt submission")
         self.turns += 1
         if prompt == "echo":
             permission = self.client.permission_handler(
@@ -110,6 +114,8 @@ class _FakeSession:
 
     async def abort(self):
         self.client.aborts += 1
+        if self.client.abort_error is not None:
+            raise self.client.abort_error
 
 
 class _FakeClient:
@@ -128,6 +134,8 @@ class _FakeClient:
         self.quota_error = None
         self.metrics_error = None
         self.metrics_calls = 0
+        self.resume_error = None
+        self.abort_error = None
         self.rpc = SimpleNamespace(account=_FakeAccountApi(self))
 
     async def create_session(self, **kwargs):
@@ -146,6 +154,8 @@ class _FakeClient:
         self.tokens.append(token)
         self.tool_definition = kwargs["tools"]["definitions"][0]
         self.permission_handler = kwargs["permissions"]["on_request"]
+        if self.resume_error is not None:
+            raise self.resume_error
         return self.sessions[session_id]
 
     async def _token(self, kwargs):
@@ -435,3 +445,47 @@ async def test_metrics_failure_preserves_previous_snapshot_without_repeating_tur
     assert after.json()["turnCount"] == 2 and after.json()["inputTokens"] == 100
     assert after.json()["sessions"][0]["lastError"] == "copilot_usage_unavailable"
     assert after.json()["sessions"][0]["usageRecordedAt"] == observed_at
+
+
+async def test_resume_failure_can_be_retried_without_sending_prompt(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_id = created.json()["sessionId"]
+    sdk.resume_error = ConnectionError("resume connection lost")
+
+    failed = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "first"})
+
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "copilot_resume_unavailable"
+    assert sdk.sessions[session_id].send_calls == 0 and sdk.sessions[session_id].turns == 0
+    assert sdk.deleted == [] and sdk.aborts == 0
+
+    sdk.resume_error = None
+    recovered = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "first"})
+    assert recovered.status_code == 200 and recovered.json()["turnCount"] == 1
+    assert sdk.sessions[session_id].send_calls == 1 and sdk.sessions[session_id].turns == 1
+
+
+async def test_unconfirmed_turn_disables_session_without_replaying_prompt(ready):
+    client, sdk = ready
+    created = await client.post(_BASE + "/sessions", json={"accountKey": "account-a", "model": "gpt-test"})
+    session_id = created.json()["sessionId"]
+    sdk.abort_error = ConnectionError("abort connection lost")
+
+    failed = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "disconnect"})
+
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "copilot_turn_unconfirmed"
+    assert sdk.sessions[session_id].send_calls == 1 and sdk.sessions[session_id].turns == 0
+    assert sdk.aborts == 1 and sdk.deleted == [session_id]
+    history = await client.get(_BASE + "/usage", params={"accountKey": "account-a"})
+    session = history.json()["sessions"][0]
+    assert session["state"] == "cancelled" and session["lastError"] == "copilot_turn_unconfirmed"
+    assert session["turnCount"] == 0 and "content" not in session
+    resume_calls = sdk.resume_calls
+
+    later = await client.post(_BASE + f"/sessions/{session_id}/turns", json={"prompt": "later"})
+    assert later.status_code == 404 and sdk.resume_calls == resume_calls
+    cancelled = await client.post(_BASE + f"/sessions/{session_id}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    assert sdk.aborts == 1 and sdk.deleted == [session_id]

@@ -40,3 +40,7 @@ Before create and turn, the adapter calls `account.getQuota` with the current us
 Call `GET /api/provider-accounts/copilot/usage?accountKey=<stored account key>` to read per-session and aggregate token, cache, premium-request and nano-AIU values owned by the current dashboard user. Another owner receives safe not-found. Revoking model access does not erase this history and reading it performs no SDK call.
 
 After each valid assistant response, the adapter reads `session.usage.getMetrics` and replaces the cumulative session snapshot rather than adding it again. A metrics failure returns the assistant response with `usageError=copilot_usage_unavailable`, preserves the previous snapshot and does not repeat the prompt. Missing values remain null. `premiumRequestCost` is a premium-request multiplier and `totalNanoAiu` uses the SDK's nano-AI units; neither is a dollar amount.
+
+## Handle connection failure
+
+A resume failure before prompt submission returns `copilot_resume_unavailable`, leaves the session active and sends no prompt, so a later resume can proceed safely. After prompt submission begins, an SDK exception returns `copilot_turn_unconfirmed`: the adapter attempts abort and deletion independently, marks the session cancelled and never replays that prompt. Later turns are refused and repeated cancellation does not resume the disabled session. Owner usage reports `state=cancelled` and the safe `lastError` without claiming whether the remote turn completed.

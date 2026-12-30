@@ -59,6 +59,7 @@ class CopilotUsageResponse(DashboardModel):
 class CopilotSessionUsageResponse(CopilotUsageResponse):
     session_id: str
     model: str
+    state: str
     turn_count: int
     created_at: datetime
     last_used_at: datetime | None
@@ -110,6 +111,7 @@ def _session_usage(record: CopilotSessionRecord) -> CopilotSessionUsageResponse:
     return CopilotSessionUsageResponse(
         session_id=record.id,
         model=record.model,
+        state=record.state,
         turn_count=record.turn_count,
         created_at=record.created_at,
         last_used_at=record.last_used_at,

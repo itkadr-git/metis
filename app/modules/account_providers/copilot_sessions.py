@@ -40,6 +40,7 @@ _ACTIVE = "active"
 _CANCELLED = "cancelled"
 _IDLE_SECONDS = 900
 _USAGE_UNAVAILABLE = "copilot_usage_unavailable"
+_TURN_UNCONFIRMED = "copilot_turn_unconfirmed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +148,9 @@ class CopilotSessionRepository:
         await self._session.refresh(row)
         return row
 
-    async def cancel(self, row: CopilotSessionRecord) -> CopilotSessionRecord:
+    async def cancel(self, row: CopilotSessionRecord, last_error: str | None = None) -> CopilotSessionRecord:
         row.state = _CANCELLED
+        row.last_error = last_error
         await self._session.commit()
         await self._session.refresh(row)
         return row
@@ -305,10 +307,34 @@ class CopilotSessionManager:
         usage_error: str | None = None
         try:
             await self._check_quota(client, account.account_key, owner_user_id)
-            session = await client.resume_session(
-                record.id, **self._resume_options(account, owner_user_id, record.model)
-            )
-            event = await session.send_and_wait(prompt)
+            try:
+                session = await client.resume_session(
+                    record.id, **self._resume_options(account, owner_user_id, record.model)
+                )
+            except AppError:
+                raise
+            except Exception:
+                raise DashboardServiceUnavailableError(
+                    "Copilot session could not be resumed", code="copilot_resume_unavailable"
+                ) from None
+            try:
+                event = await session.send_and_wait(prompt)
+            except Exception:
+                try:
+                    await session.abort()
+                except Exception:
+                    pass
+                try:
+                    await client.delete_session(record.id)
+                except Exception:
+                    pass
+                async with SessionLocal() as db:
+                    current = await CopilotSessionRepository(db).get_for_owner(session_id, owner_user_id)
+                    if current is not None:
+                        await CopilotSessionRepository(db).cancel(current, _TURN_UNCONFIRMED)
+                raise DashboardServiceUnavailableError(
+                    "Copilot turn outcome is unconfirmed; session disabled", code=_TURN_UNCONFIRMED
+                ) from None
             if event is None or not isinstance(event.data, AssistantMessageData):
                 raise DashboardServiceUnavailableError(
                     "Copilot returned no assistant message", code="copilot_empty_response"
