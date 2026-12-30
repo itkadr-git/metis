@@ -203,6 +203,16 @@ The local Metis RC image build SHALL require an explicit `vX.Y.Z-rc.N` target an
 - **WHEN** the clean source revision matches the requested candidate version, allowing PEP 440 spelling in the lockfile
 - **THEN** the local build uses the version and revision in its image name and checks the package version without writing release metadata
 
+### Requirement: Copilot runtime is a verified build artifact
+
+The standard and distroless image builds SHALL obtain the Copilot runtime through the SDK-pinned downloader with release checksum verification and SHALL copy the resulting complete bundle into the final image. Runtime startup MUST NOT download a CLI or depend on builder caches.
+
+#### Scenario: Candidate image is self-contained for local runtime startup
+
+- **GIVEN** a successfully built standard or distroless candidate
+- **WHEN** its default SDK runtime is started with networking disabled
+- **THEN** the preinstalled compatible runtime answers local ping and stops without downloading assets
+
 ### Requirement: Failed release publishing withdraws public release metadata
 
 If the Release workflow is triggered by a public GitHub Release event and any required publishing job fails, the workflow SHALL make that GitHub Release draft again before exiting. This prevents `/releases/latest` and dashboard update checks from advertising a version whose PyPI, Docker, or Helm artifacts are incomplete.

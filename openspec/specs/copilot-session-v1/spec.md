@@ -125,6 +125,25 @@ Owner session usage SHALL include the durable lifecycle `state` alongside the ex
 - **WHEN** the owner reads usage after an unconfirmed send
 - **THEN** the session reports `state=cancelled` and `lastError=copilot_turn_unconfirmed` with its previous metrics and no content
 
+### Requirement: Packaged Copilot runtime starts without downloading itself
+
+The Copilot runtime image SHALL include the SDK-compatible wrapper, native in-process library and runtime assets before startup. `COPILOT_CLI_PATH` SHALL select that bundle and automatic runtime downloads SHALL be disabled. Constructing and starting the default client with `mode=empty` SHALL NOT require network access, ambient credentials or a writable SDK download cache.
+
+#### Scenario: Real runtime starts offline
+
+- **GIVEN** the candidate image with no network, provider token or ambient login
+- **WHEN** the default Copilot client is constructed, started, pinged locally and stopped
+- **THEN** construction does not attempt a download, local ping succeeds and shutdown completes without a model request
+
+### Requirement: Both runtime image variants carry the same Copilot boundary
+
+Standard and distroless Docker builds SHALL provision the runtime with the SDK-pinned `download-runtime --in-process` mechanism and verified release checksums. The final image SHALL contain the complete bundle rather than builder caches or account state. A missing compatible bundle SHALL fail explicitly instead of silently downloading another version.
+
+#### Scenario: Docker packaging remains pinned
+
+- **WHEN** either Dockerfile is inspected or built
+- **THEN** the SDK downloader runs only in a build stage, the complete bundle is copied into the runtime and `COPILOT_SKIP_CLI_DOWNLOAD=1` prevents a later fallback download
+
 ### Requirement: SDK sessions use explicit authentication and tools
 
 The adapter SHALL use `mode: empty`, per-session GitHub token providers and only explicitly registered tools. It MUST NOT use ambient CLI authentication, a shared service token, BYOK, ambient filesystem tools or skills. Token plaintext SHALL NOT enter logs, API responses or audit details.

@@ -56,11 +56,21 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && apt-get purge -y --auto-remove gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
+FROM python-build AS copilot-runtime-build
+
+RUN COPILOT_CLI_EXTRACT_DIR=/opt/copilot-runtime-download python -m copilot download-runtime --in-process \
+    && cli_path=$(COPILOT_CLI_EXTRACT_DIR=/opt/copilot-runtime-download python -c 'from copilot._cli_download import get_cached_cli_path; print(get_cached_cli_path() or "")') \
+    && test -n "$cli_path" \
+    && mkdir -p /opt/copilot \
+    && cp -a "$(dirname "$cli_path")/." /opt/copilot/
+
 FROM python:3.15-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    COPILOT_CLI_PATH=/opt/copilot/copilot \
+    COPILOT_SKIP_CLI_DOWNLOAD=1
 
 WORKDIR /app
 
@@ -85,6 +95,7 @@ RUN adduser --disabled-password --gecos "" app \
     && chown -R app:app /var/lib/codex-lb
 
 COPY --from=python-build /opt/venv /opt/venv
+COPY --from=copilot-runtime-build /opt/copilot /opt/copilot
 COPY --from=cursor-login /opt/metis/cursor-login /opt/metis/cursor-login
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
 COPY --chown=app:app app app

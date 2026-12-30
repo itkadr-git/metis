@@ -75,11 +75,21 @@ RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel || true \
         /usr/local/lib/python*/site-packages/setuptools* \
         /usr/local/lib/python*/site-packages/wheel*
 
+FROM python-build AS copilot-runtime-build
+
+RUN COPILOT_CLI_EXTRACT_DIR=/opt/copilot-runtime-download python -m copilot download-runtime --in-process \
+    && cli_path=$(COPILOT_CLI_EXTRACT_DIR=/opt/copilot-runtime-download python -c 'from copilot._cli_download import get_cached_cli_path; print(get_cached_cli_path() or "")') \
+    && test -n "$cli_path" \
+    && mkdir -p /opt/copilot \
+    && cp -a "$(dirname "$cli_path")/." /opt/copilot/
+
 FROM gcr.io/distroless/base-debian13:nonroot AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:/usr/local/bin:$PATH"
+    PATH="/opt/venv/bin:/usr/local/bin:$PATH" \
+    COPILOT_CLI_PATH=/opt/copilot/copilot \
+    COPILOT_SKIP_CLI_DOWNLOAD=1
 
 WORKDIR /app
 
@@ -87,6 +97,7 @@ COPY --from=python-build /staged-libs/lib/ /lib/
 COPY --from=python-build /staged-libs/usr/lib/ /usr/lib/
 COPY --from=python-build /usr/local /usr/local
 COPY --from=python-build /opt/venv /opt/venv
+COPY --from=copilot-runtime-build /opt/copilot /opt/copilot
 COPY --from=cursor-login /opt/metis/cursor-login /opt/metis/cursor-login
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
 COPY --from=python-build --chown=nonroot:nonroot /var/lib/codex-lb /var/lib/codex-lb

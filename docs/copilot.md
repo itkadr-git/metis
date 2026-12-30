@@ -44,3 +44,7 @@ After each valid assistant response, the adapter reads `session.usage.getMetrics
 ## Handle connection failure
 
 A resume failure before prompt submission returns `copilot_resume_unavailable`, leaves the session active and sends no prompt, so a later resume can proceed safely. After prompt submission begins, an SDK exception returns `copilot_turn_unconfirmed`: the adapter attempts abort and deletion independently, marks the session cancelled and never replays that prompt. Later turns are refused and repeated cancellation does not resume the disabled session. Owner usage reports `state=cancelled` and the safe `lastError` without claiming whether the remote turn completed.
+
+## Runtime packaging
+
+Standard and distroless images include the complete Copilot runtime selected by `COPILOT_CLI_PATH=/opt/copilot/copilot`. The build uses the SDK-pinned `python -m copilot download-runtime --in-process` mechanism, including release checksum verification. `COPILOT_SKIP_CLI_DOWNLOAD=1` prevents an unplanned runtime download. Starting the default local runtime requires no network, ambient login or provider token; live model execution still requires the owner-bound account and separate provider acceptance.
