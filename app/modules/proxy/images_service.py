@@ -54,6 +54,12 @@ _UPSTREAM_RESPONSE_COMPLETED_EVENT: Final[str] = "response.completed"
 _UPSTREAM_RESPONSE_FAILED_EVENT: Final[str] = "response.failed"
 _UPSTREAM_RESPONSE_INCOMPLETE_EVENT: Final[str] = "response.incomplete"
 _UPSTREAM_ERROR_EVENT: Final[str] = "error"
+_TERMINAL_EVENTS: Final = (
+    _UPSTREAM_RESPONSE_COMPLETED_EVENT,
+    _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
+    _UPSTREAM_RESPONSE_FAILED_EVENT,
+    _UPSTREAM_ERROR_EVENT,
+)
 
 #: OpenAI Images SSE event names we *emit* to the client.
 # Downstream OpenAI Images SSE event names. ``/v1/images/generations``
@@ -286,33 +292,15 @@ async def images_response_from_responses(response: Mapping[str, JsonValue]) -> V
             error_type="server_error",
         )
 
-    # Surface the first failed image_generation_call as an error envelope.
     for item in items:
-        status = item.get("status")
-        if isinstance(status, str) and status == "failed":
-            error = item.get("error")
-            if is_json_mapping(error):
-                message = error.get("message")
-                code = error.get("code")
-                error_type = error.get("type")
-                return openai_error(
-                    code if isinstance(code, str) and code else "image_generation_failed",
-                    message if isinstance(message, str) and message else "Image generation failed",
-                    error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
-                )
-            return openai_error(
-                "image_generation_failed",
-                "Upstream image_generation_call reported status=failed",
-                error_type="server_error",
-            )
+        if error := _image_item_error(item):
+            return error
 
     if budget_error := _image_budget_error(items):
         return openai_error("invalid_response", budget_error, error_type="server_error")
     data_entries: list[V1ImageData] = []
     output_format = None
     for item in items:
-        if item.get("status") not in (None, "completed") or item.get("error") is not None:
-            return openai_error("invalid_response", "Upstream image item was incomplete", error_type="server_error")
         result = item.get("result")
         if not isinstance(result, str) or not result:
             return openai_error("image_generation_failed", "Upstream returned no image data", error_type="server_error")
@@ -362,12 +350,7 @@ def _stash_image_usage_tokens(captured: dict[str, object], usage: V1ImageUsage) 
 
 
 def _terminal_image_usage(payload: Mapping[str, JsonValue] | None) -> V1ImageUsage | None:
-    if payload is None or payload.get("type") not in (
-        _UPSTREAM_RESPONSE_COMPLETED_EVENT,
-        _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
-        _UPSTREAM_RESPONSE_FAILED_EVENT,
-        _UPSTREAM_ERROR_EVENT,
-    ):
+    if payload is None or payload.get("type") not in _TERMINAL_EVENTS:
         return None
     response = payload.get("response")
     return _extract_image_usage(response) if is_json_mapping(response) else None
@@ -453,67 +436,36 @@ def _coerce_created_at(value: JsonValue | None) -> int:
     return int(time.time())
 
 
-def _build_error_event(
-    code: str,
-    message: str,
+def _upstream_image_error(
+    detail: JsonValue,
     *,
-    error_type: str = "server_error",
-    param: str | None = None,
-) -> dict[str, JsonValue]:
-    envelope = openai_error(code, message, error_type=error_type)
-    if param:
-        envelope["error"]["param"] = param
-    event: dict[str, JsonValue] = {"type": _DOWNSTREAM_ERROR_EVENT}
-    for key, value in envelope.items():
-        event[key] = cast(JsonValue, value)
-    return event
-
-
-def _failed_image_item_error_event(item: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    error_value = item.get("error")
-    if is_json_mapping(error_value):
-        code = error_value.get("code")
-        message = error_value.get("message")
-        error_type = error_value.get("type")
-        return _build_error_event(
-            code if isinstance(code, str) and code else "image_generation_failed",
-            message if isinstance(message, str) and message else "Image generation failed",
-            error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
-        )
-    return _build_error_event(
-        "image_generation_failed",
-        "Upstream image_generation_call reported status=failed",
+    default_code: str = "upstream_error",
+    default_message: str = "Upstream image generation failed",
+) -> OpenAIErrorEnvelope:
+    if not is_json_mapping(detail):
+        return openai_error(default_code, default_message)
+    code = detail.get("code")
+    message = detail.get("message")
+    error_type = detail.get("type")
+    return openai_error(
+        code if isinstance(code, str) and code else default_code,
+        message if isinstance(message, str) and message else default_message,
+        error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
     )
 
 
-def _response_failed_to_error_event(payload: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    response = payload.get("response")
-    if is_json_mapping(response):
-        error_value = response.get("error")
-        if is_json_mapping(error_value):
-            code = error_value.get("code")
-            message = error_value.get("message")
-            error_type = error_value.get("type")
-            return _build_error_event(
-                code if isinstance(code, str) and code else "upstream_error",
-                message if isinstance(message, str) and message else "Upstream image generation failed",
-                error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
-            )
-    return _build_error_event("upstream_error", "Upstream image generation failed")
-
-
-def _error_event_to_error_event(payload: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    error_value = payload.get("error")
-    if is_json_mapping(error_value):
-        code = error_value.get("code")
-        message = error_value.get("message")
-        error_type = error_value.get("type")
-        return _build_error_event(
-            code if isinstance(code, str) and code else "upstream_error",
-            message if isinstance(message, str) and message else "Upstream image generation failed",
-            error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
+def _image_item_error(item: Mapping[str, JsonValue]) -> OpenAIErrorEnvelope | None:
+    detail = item.get("error")
+    if item.get("status") == "failed" or is_json_mapping(detail):
+        return _upstream_image_error(
+            detail, default_code="image_generation_failed", default_message="Image generation failed"
         )
-    return _build_error_event("upstream_error", "Upstream image generation failed")
+    if item.get("status") not in (None, "completed") or detail is not None:
+        return openai_error("invalid_response", "Upstream image item was incomplete")
+    result = item.get("result")
+    if "result" in item and (not isinstance(result, str) or not result):
+        return openai_error("image_generation_failed", "Upstream returned no image data")
+    return None
 
 
 async def _validate_frame(event: dict[str, JsonValue]) -> bool:
@@ -527,48 +479,114 @@ async def _validate_frame(event: dict[str, JsonValue]) -> bool:
     return True
 
 
-def _stage_image(
-    pending: dict[str | int, Mapping[str, JsonValue]],
-    item: Mapping[str, JsonValue],
-    output_index: JsonValue,
-) -> dict[str, JsonValue] | None:
-    if item.get("status") == "failed" or is_json_mapping(item.get("error")):
-        return _failed_image_item_error_event(item)
-    if item.get("status") not in (None, "completed"):
-        return _build_error_event("image_generation_failed", "Upstream image item was incomplete")
-    item_id = item.get("id")
-    index = output_index if type(output_index) is int else len(pending)
-    key = item_id if isinstance(item_id, str) and item_id else index
-    previous = pending.get(key)
-    pending[key] = {**previous, **item} if previous is not None else item
-    if budget_error := _image_budget_error(pending.values()):
-        return _build_error_event("image_generation_failed", budget_error)
-    return None
+@dataclass(slots=True)
+class _PendingImage:
+    index: int | None
+    item: dict[str, JsonValue]
 
 
-async def _confirmed_images(
-    pending: dict[str | int, Mapping[str, JsonValue]],
-    response: Mapping[str, JsonValue],
-    event_type: str,
-) -> tuple[list[dict[str, JsonValue]], dict[str, JsonValue] | None]:
-    if response.get("status") not in (None, "completed") or is_json_mapping(response.get("error")):
-        return [], _response_failed_to_error_event({"response": response})
-    output = response.get("output")
-    if isinstance(output, list):
+class _PendingImages:
+    def __init__(self) -> None:
+        self.items: list[_PendingImage] = []
+        self.error: OpenAIErrorEnvelope | None = None
+
+    def stage(self, item: JsonValue, output_index: JsonValue) -> OpenAIErrorEnvelope | None:
+        if self.error or not is_json_mapping(item) or item.get("type") != "image_generation_call":
+            return self.error
+        self.error = _image_item_error(item) or self._merge(item, output_index)
+        if self.error:
+            self.items.clear()
+        return self.error
+
+    def _merge(self, item: Mapping[str, JsonValue], output_index: JsonValue) -> OpenAIErrorEnvelope | None:
+        item_id = item.get("id")
+        if item_id is not None and not isinstance(item_id, str):
+            return openai_error("invalid_response", "Invalid upstream image ID")
+        if output_index is not None and (type(output_index) is not int or output_index < 0):
+            return openai_error("invalid_response", "Invalid upstream image position")
+
+        # Never invent a position for an unindexed item: slot zero may arrive later.
+        by_id = next((p for p in self.items if item_id and p.item.get("id") == item_id), None)
+        by_index = next((p for p in self.items if output_index is not None and p.index == output_index), None)
+        if by_id and output_index is not None and by_id.index not in (None, output_index):
+            return openai_error("invalid_response", "Conflicting upstream image positions")
+        if by_index and (
+            (by_id and by_id is not by_index) or (item_id and by_index.item.get("id") not in (None, item_id))
+        ):
+            return openai_error("invalid_response", "Conflicting upstream image identities")
+        slot = by_id or by_index
+        if slot is None:
+            slot = _PendingImage(output_index, {"type": "image_generation_call"})
+            self.items.append(slot)
+        elif output_index is not None:
+            slot.index = output_index
+
+        previous = slot.item.get("result")
+        if previous is not None and "result" in item and item["result"] != previous:
+            return openai_error("invalid_response", "Conflicting upstream image results")
+        if item_id:
+            slot.item["id"] = item_id
+        for key in (
+            "result",
+            "status",
+            "revised_prompt",
+            "created_at",
+            "size",
+            "quality",
+            "background",
+            "output_format",
+        ):
+            if key in item:
+                slot.item[key] = item[key]
+        if budget_error := _image_budget_error([p.item for p in self.items]):
+            return openai_error("invalid_response", budget_error)
+        return None
+
+    def confirm(self, payload: Mapping[str, JsonValue]) -> OpenAIErrorEnvelope | None:
+        event_type = payload.get("type")
+        response = payload.get("response")
+        if event_type == _UPSTREAM_ERROR_EVENT:
+            return _upstream_image_error(payload.get("error"))
+        if event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
+            return _upstream_image_error(response.get("error") if is_json_mapping(response) else None)
+        if event_type != _UPSTREAM_RESPONSE_COMPLETED_EVENT or not is_json_mapping(response):
+            return openai_error("image_generation_failed", "Upstream image response was incomplete")
+        if is_json_mapping(response.get("error")):
+            return _upstream_image_error(response.get("error"))
+        if response.get("status") not in (None, "completed") or response.get("error") is not None:
+            return openai_error("invalid_response", "Upstream image response was incomplete")
+        if self.error:
+            return self.error
+        output = response.get("output", [])
+        if not isinstance(output, list):
+            return openai_error("invalid_response", "Invalid upstream image output")
+        prior_count = len(self.items)
         for index, item in enumerate(output):
-            if is_json_mapping(item) and item.get("type") == "image_generation_call":
-                error = _stage_image(pending, item, index)
-                if error is not None:
-                    return [], error
-    if not pending:
-        return [], _build_error_event("image_generation_failed", "Upstream stream completed without an image result")
+            if not is_json_mapping(item) or not isinstance(item.get("type"), str):
+                return openai_error("invalid_response", "Invalid upstream output item")
+            if item.get("type") != "image_generation_call" and any(p.index == index for p in self.items):
+                return openai_error("invalid_response", "Conflicting upstream output types")
+            if error := self.stage(item, index):
+                return error
+        if not self.items:
+            return openai_error("image_generation_failed", "Upstream stream completed without an image result")
+        # A later terminal entry can still resolve an unindexed item by ID.
+        for prior in self.items[:prior_count]:
+            if prior.index is None and any(
+                not prior.item.get("id") or not new.item.get("id") for new in self.items[prior_count:]
+            ):
+                return openai_error("invalid_response", "Ambiguous upstream image identity")
+        return None
+
+
+async def _completed_events(items: list[_PendingImage], event_type: str) -> list[dict[str, JsonValue]]:
     events: list[dict[str, JsonValue]] = []
-    for item in pending.values():
-        event = _build_completed_event(item, event_type=event_type)
+    for slot in items:
+        event = _build_completed_event(slot.item, event_type=event_type)
         if event is None or not await _validate_frame(event):
-            return [], _build_error_event("invalid_response", "Upstream returned an unreadable image")
+            return []
         events.append(event)
-    return events, None
+    return events
 
 
 async def translate_responses_stream_to_images_stream(
@@ -595,8 +613,8 @@ async def translate_responses_stream_to_images_stream(
     """
     partial_event_type = _EDIT_PARTIAL_EVENT if is_edit else _GENERATION_PARTIAL_EVENT
     completed_event_type = _EDIT_COMPLETED_EVENT if is_edit else _GENERATION_COMPLETED_EVENT
-    pending: dict[str | int, Mapping[str, JsonValue]] = {}
-    error: dict[str, JsonValue] | None = None
+    pending = _PendingImages()
+    error: OpenAIErrorEnvelope | None = None
     outcome = "truncated"
     async for line in upstream:
         if line.strip() == "data: [DONE]":
@@ -605,7 +623,6 @@ async def translate_responses_stream_to_images_stream(
         if payload is None:
             continue
         event_type = payload.get("type")
-        response = payload.get("response")
         usage = capture_image_metadata(captured if captured is not None else {}, payload)
 
         if event_type == _UPSTREAM_PARTIAL_IMAGE_EVENT:
@@ -614,43 +631,33 @@ async def translate_responses_stream_to_images_stream(
                 yield format_sse_event(preview)
             continue
         if event_type == _UPSTREAM_OUTPUT_ITEM_DONE_EVENT:
-            item = payload.get("item")
-            if error is None and is_json_mapping(item) and item.get("type") == "image_generation_call":
-                error = _stage_image(pending, item, payload.get("output_index"))
-                if error is not None:
-                    pending.clear()
+            pending.stage(payload.get("item"), payload.get("output_index"))
             continue
-        if event_type not in (
-            _UPSTREAM_RESPONSE_COMPLETED_EVENT,
-            _UPSTREAM_RESPONSE_INCOMPLETE_EVENT,
-            _UPSTREAM_RESPONSE_FAILED_EVENT,
-            _UPSTREAM_ERROR_EVENT,
-        ):
+        if event_type not in _TERMINAL_EVENTS:
             continue
 
         outcome = "image_error"
-        if event_type == _UPSTREAM_ERROR_EVENT:
-            error = _error_event_to_error_event(payload)
-        elif event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
-            error = _response_failed_to_error_event(payload)
-        elif event_type == _UPSTREAM_RESPONSE_INCOMPLETE_EVENT or not is_json_mapping(response):
-            error = _build_error_event("image_generation_failed", "Upstream image response was incomplete")
-        elif error is None:
-            events, error = await _confirmed_images(pending, response, completed_event_type)
-            if error is None:
-                if usage is not None:
-                    events[-1]["usage"] = usage.model_dump(mode="json", exclude_none=True)
-                for event in events:
-                    yield format_sse_event(event)
-                outcome = "success"
+        error = pending.confirm(payload)
+        if error is not None:
+            break
+        events = await _completed_events(pending.items, completed_event_type)
+        if not events:
+            error = openai_error("invalid_response", "Upstream returned an unreadable image")
+            break
+        if usage is not None:
+            events[-1]["usage"] = usage.model_dump(mode="json", exclude_none=True)
+        for event in events:
+            yield format_sse_event(event)
+        outcome = "success"
         break
 
     if captured is not None:
         captured["image_stream_outcome"] = outcome
     if outcome != "success":
-        yield format_sse_event(
-            error or _build_error_event("image_generation_failed", "Image stream ended before confirmation")
+        error = (
+            error or pending.error or openai_error("image_generation_failed", "Image stream ended before confirmation")
         )
+        yield format_sse_event({"type": _DOWNSTREAM_ERROR_EVENT, "error": cast(JsonValue, error["error"])})
     yield "data: [DONE]\n\n"
 
 
@@ -661,133 +668,37 @@ async def collect_responses_stream_for_images(
 ) -> tuple[dict[str, JsonValue] | None, OpenAIErrorEnvelope | None]:
     """Drain a Responses SSE stream and return the final ``response`` payload.
 
-    Returns ``(response_mapping, None)`` when the upstream stream emits a
-    ``response.completed`` event; ``(None, error_envelope)`` when it emits
-    ``response.failed`` / ``error`` / closes early.
-
-    When ``captured`` is provided, stores the first upstream response ID
-    and terminal image usage for the caller.
+    Return the confirmed image items for JSON validation or an error envelope.
+    Store the first response ID and terminal image usage even on rejection.
     """
-    output_items: dict[int, dict[str, JsonValue]] = {}
-    fallback_items: list[dict[str, JsonValue]] = []
-    budget_error: str | None = None
+    pending = _PendingImages()
     final_response: dict[str, JsonValue] | None = None
-    terminal_error: OpenAIErrorEnvelope | None = None
 
     async for line in upstream:
-        if not line:
+        # Drain success for the request log. On failure the route closes the upstream during settlement.
+        if final_response is not None:
             continue
         if line.strip() == "data: [DONE]":
-            continue
+            break
         payload = parse_sse_data_json(line)
         if payload is None:
             continue
         event_type = payload.get("type")
-        if not isinstance(event_type, str):
-            continue
-
-        if final_response is not None:
-            continue
         if captured is not None:
             capture_image_metadata(captured, payload)
-
         if event_type == _UPSTREAM_OUTPUT_ITEM_DONE_EVENT:
-            output_index = payload.get("output_index")
-            item = payload.get("item")
-            if budget_error or not is_json_mapping(item) or item.get("type") != "image_generation_call":
-                continue
-            if type(output_index) is int:
-                output_items[output_index] = dict(item)
-            else:
-                fallback_items.append(dict(item))
-            budget_error = _image_budget_error((*output_items.values(), *fallback_items))
-            if budget_error:
-                output_items.clear()
-                fallback_items.clear()
-            continue
+            pending.stage(payload.get("item"), payload.get("output_index"))
+        elif event_type in _TERMINAL_EVENTS:
+            if error := pending.confirm(payload):
+                return None, error
+            response = payload.get("response")
+            assert is_json_mapping(response)
+            ordered = sorted(pending.items, key=lambda p: (p.index is None, p.index or 0))
+            final_response = {**response, "output": [p.item for p in ordered]}
 
-        if event_type == _UPSTREAM_RESPONSE_COMPLETED_EVENT:
-            if budget_error:
-                return None, openai_error("invalid_response", budget_error, error_type="server_error")
-            response_value = payload.get("response")
-            base: dict[str, JsonValue]
-            if is_json_mapping(response_value):
-                base = dict(response_value)
-            else:
-                base = {}
-            existing_output = base.get("output")
-            if not (isinstance(existing_output, list) and existing_output):
-                merged_output: list[JsonValue] = [item for _, item in sorted(output_items.items())]
-                merged_output.extend(fallback_items)
-                base["output"] = merged_output
-            final_response = base
-            # Don't break — keep draining so the upstream stream_responses
-            # generator finalizes (which writes the request log) before we
-            # return control to the caller. Once we have ``final_response``
-            # we still skip processing of any subsequent events.
-            continue
-
-        if event_type == _UPSTREAM_RESPONSE_INCOMPLETE_EVENT and terminal_error is None:
-            # Match the streaming translator: an incomplete upstream
-            # response is surfaced as an error envelope rather than a
-            # 200 response carrying a half-finished image.
-            terminal_error = openai_error(
-                "image_generation_failed",
-                "Upstream response was incomplete before the image was generated",
-                error_type="server_error",
-            )
-            break
-
-        if event_type == _UPSTREAM_RESPONSE_FAILED_EVENT:
-            response_value = payload.get("response")
-            error_value: JsonValue | None = None
-            if is_json_mapping(response_value):
-                error_value = response_value.get("error")
-            if is_json_mapping(error_value):
-                code = error_value.get("code")
-                message = error_value.get("message")
-                error_type = error_value.get("type")
-                envelope = openai_error(
-                    code if isinstance(code, str) and code else "upstream_error",
-                    message if isinstance(message, str) and message else "Upstream image generation failed",
-                    error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
-                )
-            else:
-                envelope = openai_error(
-                    "upstream_error",
-                    "Upstream image generation failed",
-                    error_type="server_error",
-                )
-            terminal_error = envelope
-            break
-
-        if event_type == _UPSTREAM_ERROR_EVENT:
-            error_value = payload.get("error")
-            if is_json_mapping(error_value):
-                code = error_value.get("code")
-                message = error_value.get("message")
-                error_type = error_value.get("type")
-                envelope = openai_error(
-                    code if isinstance(code, str) and code else "upstream_error",
-                    message if isinstance(message, str) and message else "Upstream image generation failed",
-                    error_type=error_type if isinstance(error_type, str) and error_type else "server_error",
-                )
-            else:
-                envelope = openai_error(
-                    "upstream_error",
-                    "Upstream image generation failed",
-                    error_type="server_error",
-                )
-            terminal_error = envelope
-            break
-
-    if terminal_error is not None:
-        return None, terminal_error
     if final_response is None:
-        return None, openai_error(
-            "image_generation_failed",
-            "Upstream stream truncated before a terminal event",
-            error_type="server_error",
+        return None, pending.error or openai_error(
+            "image_generation_failed", "Upstream stream truncated before a terminal event"
         )
     return final_response, None
 

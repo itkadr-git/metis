@@ -22,11 +22,10 @@ from app.db.session import SessionLocal
 from app.dependencies import get_proxy_service_for_app
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeysService
-from app.modules.proxy import service as proxy_module
 from app.modules.proxy.source_dispatch import SourceStreamingResponse
 from tests.integration.test_grok_subscription_path import gateway as gateway
 from tests.integration.test_model_source_dispatch import _reservations
-from tests.integration.test_proxy_images import _enable_api_key_auth, _import_account
+from tests.integration.test_proxy_images import _import_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _PATHS = [f"{root}/images/{method}" for root in ("/v1", "/backend-api/codex") for method in ("generations", "edits")]
@@ -78,13 +77,8 @@ class _Provider:
     disconnected: asyncio.Event = field(default_factory=asyncio.Event)
     mode: str = "success"
 
-    async def serve(self, request: web.Request) -> web.StreamResponse:
-        self.calls.append(await request.json())
-        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await response.prepare(request)
-        await response.write(
-            _event({"type": "response.created", "response": {"id": "resp_frames", "status": "in_progress"}})
-        )
+    def _frames(self) -> tuple[dict[str, Any], ...]:
+        created = {"type": "response.created", "response": {"id": "resp_frames", "status": "in_progress"}}
         preview = {
             "type": "response.image_generation_call.partial_image",
             "item_id": "ig_frames",
@@ -93,12 +87,6 @@ class _Provider:
             "partial_image_b64": base64.b64encode(_PREVIEW).decode(),
             **_SETTINGS,
         }
-        await _write_split(response, _event(preview))
-        try:
-            await asyncio.wait_for(self.preview_seen.wait(), 12)
-        except asyncio.CancelledError:
-            self.disconnected.set()
-            raise
         item = {
             "type": "image_generation_call",
             "id": "ig_frames",
@@ -107,7 +95,57 @@ class _Provider:
             "revised_prompt": "синий квадрат",
             **_SETTINGS,
         }
-        block = _event({"type": "response.output_item.done", "output_index": 0, "item": item})
+        provisional = dict(item)
+        if self.mode == "late_id":
+            provisional.pop("id")
+        elif self.mode == "earlier_incomplete":
+            provisional["status"] = "incomplete"
+        if self.mode == "terminal_failure":
+            item = {**item, "status": "failed", "error": {"code": "image_rejected", "message": "Rejected"}}
+        elif self.mode == "early_id":
+            item.pop("id")
+        elif self.mode == "metadata_only":
+            item.pop("result")
+            item["revised_prompt"] = "финальный квадрат"
+        elif self.mode == "conflict_id":
+            item["id"] = "ig_changed"
+        elif self.mode == "conflict_file":
+            item["result"] = base64.b64encode(_PREVIEW).decode()
+        terminal = {
+            "id": "resp_frames",
+            "status": "completed",
+            "output": [item],
+            "tool_usage": {"image_gen": _USAGE},
+        }
+        return (
+            created,
+            preview,
+            {"type": "response.output_item.done", "output_index": 0, "item": provisional},
+            {"type": "response.completed", "response": terminal},
+        )
+
+    async def serve_websocket(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.calls.append(await ws.receive_json(timeout=8))
+        for frame in self._frames():
+            await ws.send_json(frame)
+        await ws.close()
+        return ws
+
+    async def serve(self, request: web.Request) -> web.StreamResponse:
+        self.calls.append(await request.json())
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        created, preview, item, terminal = self._frames()
+        await response.write(_event(created))
+        await _write_split(response, _event(preview))
+        try:
+            await asyncio.wait_for(self.preview_seen.wait(), 12)
+        except asyncio.CancelledError:
+            self.disconnected.set()
+            raise
+        block = _event(item)
         if self.mode == "mid_item":
             await response.write(block[: len(block) // 2])
             await response.write_eof()
@@ -115,15 +153,10 @@ class _Provider:
         if self.mode != "terminal_only":
             await _write_split(response, block)
         if self.mode != "after_item":
-            if self.mode == "terminal_failure":
-                item = {**item, "status": "failed", "error": {"code": "image_rejected", "message": "Rejected"}}
-            terminal = {
-                "id": "resp_frames",
-                "status": "completed",
-                "output": [item],
-                "tool_usage": {"image_gen": _USAGE},
-            }
-            await _write_split(response, _event({"type": "response.completed", "response": terminal}))
+            if self.mode == "metadata_only":
+                await response.write(_event(terminal))
+            else:
+                await _write_split(response, _event(terminal))
         await response.write_eof()
         return response
 
@@ -133,6 +166,7 @@ async def provider(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> Asy
     state = _Provider()
     server = web.Application()
     server.router.add_post("/backend-api/codex/responses", state.serve)
+    server.router.add_get("/backend-api/codex/responses", state.serve_websocket)
     async with TestServer(server) as upstream:
         monkeypatch.setattr(get_settings(), "upstream_base_url", str(upstream.make_url("/backend-api")))
         yield state
@@ -159,8 +193,17 @@ def _request(path: str) -> dict[str, Any]:
     return {"json": params}
 
 
-async def _frame_access(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, dict[str, str]]:
-    await _enable_api_key_auth(gateway)
+async def _frame_access(gateway: AsyncClient, *, transport: str = "http") -> tuple[str, str, dict[str, str]]:
+    settings = await gateway.put(
+        "/api/settings",
+        json={
+            "stickyThreadsEnabled": False,
+            "preferEarlierResetAccounts": False,
+            "apiKeyAuthEnabled": True,
+            "upstreamStreamTransport": transport,
+        },
+    )
+    assert settings.status_code == 200 and settings.json()["upstreamStreamTransport"] == transport
     owner = await _import_account(gateway, "acc_frames", "frames@example.com")
     created = await gateway.post(
         "/api/api-keys/",
@@ -173,8 +216,6 @@ async def _frame_access(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -
     assert created.status_code == 200
     key = created.json()
     headers = {"Authorization": f"Bearer {key['key']}"}
-    settings = await proxy_module.get_settings_cache().get()
-    monkeypatch.setattr(settings, "upstream_stream_transport", "http")
     return owner, key["id"], headers
 
 
@@ -182,11 +223,9 @@ async def _frame_access(gateway: AsyncClient, monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.parametrize(
     "mode", ["success", "terminal_only", "mid_item", "after_item", "truncated_png", "incomplete", "terminal_failure"]
 )
-async def test_image_stream_live_frames(
-    app_instance, gateway: AsyncClient, provider: _Provider, path: str, mode: str, monkeypatch
-):
+async def test_image_stream_live_frames(app_instance, gateway: AsyncClient, provider: _Provider, path: str, mode: str):
     provider.mode = mode
-    _, key_id, headers = await _frame_access(gateway, monkeypatch)
+    _, key_id, headers = await _frame_access(gateway)
     prefix = "image_edit" if path.endswith("/edits") else "image_generation"
     try:
         async with gateway.stream("POST", path, headers=headers, **_request(path)) as response:
@@ -238,11 +277,86 @@ async def test_image_stream_live_frames(
         assert limit.current_value == (35 if reported else 0)
 
 
-@pytest.mark.parametrize("path", _PATHS)
-async def test_image_disconnect_after_delivered_preview(
-    app_instance, gateway: AsyncClient, provider: _Provider, path, monkeypatch
+@pytest.mark.parametrize("transport", ["http", "websocket"])
+@pytest.mark.parametrize(
+    ("path", "stream", "mode"),
+    [
+        ("/v1/images/generations", True, "late_id"),
+        ("/backend-api/codex/images/edits", True, "early_id"),
+        ("/v1/images/edits", False, "metadata_only"),
+        ("/v1/images/generations", False, "earlier_incomplete"),
+        ("/backend-api/codex/images/generations", True, "conflict_id"),
+        ("/v1/images/edits", True, "conflict_file"),
+    ],
+)
+async def test_image_terminal_copy_is_reconciled_once(
+    app_instance,
+    gateway: AsyncClient,
+    provider: _Provider,
+    path: str,
+    stream: bool,
+    mode: str,
+    transport: str,
 ):
-    owner, key_id, headers = await _frame_access(gateway, monkeypatch)
+    provider.mode = mode
+    provider.preview_seen.set()
+    owner, key_id, headers = await _frame_access(gateway, transport=transport)
+    request = _request(path)
+    if not stream:
+        fields = request.get("data", request.get("json"))
+        assert fields is not None
+        fields.pop("partial_images")
+        fields.pop("stream")
+    service = get_proxy_service_for_app(app_instance)
+    with patch.object(
+        ApiKeysService,
+        "finalize_usage_reservation",
+        autospec=True,
+        side_effect=ApiKeysService.finalize_usage_reservation,
+    ) as finalize:
+        response = await gateway.post(path, headers=headers, **request)
+        assert await service.drain_persistence_tasks(timeout_seconds=5)
+        finalize.assert_awaited_once()
+    (sent,) = provider.calls
+    assert (sent.get("type") == "response.create") == (transport == "websocket")
+    assert await service._load_balancer.account_pressure_snapshot(owner) == (0, 0, 0.0)
+    assert [row.status for row in await _reservations(key_id)] == ["finalized"]
+    async with SessionLocal() as db:
+        (limit,) = await ApiKeysRepository(db).get_limits_by_key(key_id)
+        assert limit.current_value == 35
+
+    if stream:
+        assert response.status_code == 200
+        events = [event async for event in _events(response)]
+        prefix = "image_edit" if path.endswith("/edits") else "image_generation"
+        rejected = mode in {"conflict_id", "conflict_file"}
+        assert [event["type"] for event in events] == [
+            f"{prefix}.partial_image",
+            "error" if rejected else f"{prefix}.completed",
+            "[DONE]",
+        ]
+        _check_file(events[0], preview=True)
+        if rejected:
+            assert "b64_json" not in events[1]
+        else:
+            _check_file(events[1], preview=False)
+            assert events[1]["usage"]["total_tokens"] == 35
+    elif mode == "metadata_only":
+        assert response.status_code == 200
+        body = response.json()
+        (item,) = body["data"]
+        assert base64.b64decode(item["b64_json"], validate=True) == _FINAL
+        assert item["revised_prompt"] == "финальный квадрат"
+        assert body["output_format"] == "png" and body["usage"]["total_tokens"] == 35
+    else:
+        assert response.status_code == 502
+        assert response.headers["x-should-retry"] == "false"
+        assert "data" not in response.json() and "b64_json" not in response.text
+
+
+@pytest.mark.parametrize("path", _PATHS)
+async def test_image_disconnect_after_delivered_preview(app_instance, gateway: AsyncClient, provider: _Provider, path):
+    owner, key_id, headers = await _frame_access(gateway)
     service = get_proxy_service_for_app(app_instance)
     prefix = "image_edit" if path.endswith("/edits") else "image_generation"
     returned = asyncio.Event()

@@ -868,6 +868,293 @@ class TestStreamingMultiImage:
         assert completed[1]["usage"]["output_tokens"] == 11
 
 
+class TestReconcileImageCompletions:
+    async def _assert_success(
+        self,
+        frames: list[str],
+        expected: list[tuple[str, str]],
+        *,
+        stream_expected: list[tuple[str, str]] | None = None,
+        output_format: str = "png",
+    ) -> None:
+        captured: dict[str, object] = {}
+        response, error = await images_service.collect_responses_stream_for_images(_stream(frames), captured=captured)
+        assert error is None and response is not None
+        result = _image_response(await images_service.images_response_from_responses(response))
+        assert [(entry.b64_json, entry.revised_prompt) for entry in result.data] == expected
+        assert result.output_format == output_format
+        assert result.usage is not None
+        assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens) == (9, 26, 35)
+        assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+        captured = {}
+        events = _events_from_translated_stream(
+            [
+                block
+                async for block in images_service.translate_responses_stream_to_images_stream(
+                    _stream(frames), captured=captured
+                )
+            ]
+        )
+        assert [event["type"] for event in events] == ["image_generation.completed"] * len(expected) + ["[DONE]"]
+        assert [(event["b64_json"], event["revised_prompt"]) for event in events[:-1]] == (
+            stream_expected if stream_expected is not None else expected
+        )
+        assert all(event["output_format"] == output_format for event in events[:-1])
+        assert [event["usage"] for event in events if "usage" in event] == [
+            {"input_tokens": 9, "output_tokens": 26, "total_tokens": 35}
+        ]
+        assert "usage" in events[-2]
+        assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+    async def _assert_error(self, frames: list[str], *, usage_known: bool = True, code: str | None = None) -> None:
+        captured: dict[str, object] = {}
+        response, error = await images_service.collect_responses_stream_for_images(_stream(frames), captured=captured)
+        if error is None:
+            assert response is not None
+            result = await images_service.images_response_from_responses(response)
+        else:
+            assert response is None
+            result = error
+        assert isinstance(result, dict) and "error" in result and "data" not in result
+        assert result["error"]["code"]
+        if code is not None:
+            assert result["error"]["code"] == code
+        if usage_known:
+            assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+        captured = {}
+        events = _events_from_translated_stream(
+            [
+                block
+                async for block in images_service.translate_responses_stream_to_images_stream(
+                    _stream(frames), captured=captured
+                )
+            ]
+        )
+        assert [event["type"] for event in events] == ["error", "[DONE]"]
+        assert "b64_json" not in events[0]
+        assert events[0]["error"]["code"]
+        if code is not None:
+            assert events[0]["error"]["code"] == code
+        if usage_known:
+            assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+    @pytest.mark.parametrize("id_on_terminal", [False, True])
+    @pytest.mark.parametrize("omit_result", [False, True])
+    async def test_reconciles_one_sided_id_at_explicit_index(self, id_on_terminal: bool, omit_result: bool) -> None:
+        image = raster_frame(51, "jpeg")
+        provisional = {"type": "image_generation_call", "status": "completed", "result": image}
+        terminal = {**provisional, "revised_prompt": "terminal prompt"}
+        (terminal if id_on_terminal else provisional)["id"] = "ig_one"
+        if omit_result:
+            del terminal["result"]
+        frames = [
+            _sse({"type": "response.output_item.done", "output_index": 1, "item": provisional}),
+            _sse(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "output": [{"type": "reasoning"}, terminal],
+                        "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+                    },
+                }
+            ),
+        ]
+        await self._assert_success(frames, [(image, "terminal prompt")], output_format="jpeg")
+
+    async def test_reconciles_stable_id_without_explicit_index(self) -> None:
+        first, second = raster_frame(52), raster_frame(53)
+        indexed = {"type": "image_generation_call", "result": first, "revised_prompt": "first"}
+        unindexed = {"type": "image_generation_call", "id": "ig_second", "result": second}
+        frames = [
+            _sse({"type": "response.output_item.done", "item": unindexed}),
+            _sse({"type": "response.output_item.done", "output_index": 0, "item": indexed}),
+            _sse(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "output": [
+                            indexed,
+                            {"type": "image_generation_call", "id": "ig_second", "revised_prompt": "second"},
+                        ],
+                        "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+                    },
+                }
+            ),
+        ]
+        await self._assert_success(
+            frames, [(first, "first"), (second, "second")], stream_expected=[(second, "second"), (first, "first")]
+        )
+
+    @pytest.mark.parametrize("budget", ["exact", "count", "bytes"])
+    async def test_budget_counts_retained_slots_even_with_identical_bytes(
+        self, budget: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        image = raster_frame(54)
+        monkeypatch.setattr(images_service, "_MAX_PENDING_IMAGES", 1 if budget == "count" else 2)
+        monkeypatch.setattr(images_service, "_MAX_PENDING_RESULT_BYTES", 2 * len(image) - (budget == "bytes"))
+        first = {"type": "image_generation_call", "result": image, "revised_prompt": "first"}
+        second = {**first, "id": "ig_second", "revised_prompt": "second"}
+        frames = [
+            _sse({"type": "response.output_item.done", "output_index": 0, "item": first}),
+            _sse({"type": "response.output_item.done", "output_index": 0, "item": {**first, "id": "ig_first"}}),
+            _sse(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "output": [first, second],
+                        "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+                    },
+                }
+            ),
+        ]
+        if budget == "exact":
+            await self._assert_success(frames, [(image, "first"), (image, "second")])
+        else:
+            await self._assert_error(frames)
+
+    @pytest.mark.parametrize("conflict", ["id", "bytes", "null", "invalid", "failed", "incomplete", "unknown-position"])
+    async def test_conflicting_completion_cannot_publish_image(self, conflict: str) -> None:
+        provisional: dict[str, object] = {
+            "type": "image_generation_call",
+            "id": "ig_one",
+            "status": "completed",
+            "result": raster_frame(55),
+        }
+        terminal = dict(provisional)
+        code = None
+        if conflict == "id":
+            terminal["id"] = "ig_other"
+        elif conflict == "bytes":
+            terminal["result"] = raster_frame(56)
+        elif conflict == "null":
+            terminal["result"] = None
+        elif conflict == "invalid":
+            terminal["result"] = "not-base64!"
+        elif conflict in ("failed", "incomplete"):
+            provisional["status"] = conflict
+            if conflict == "failed":
+                code = "content_policy_violation"
+                provisional["error"] = {"code": code, "message": "blocked", "type": "invalid_request_error"}
+        else:
+            del terminal["id"]
+            del terminal["result"]
+        done: dict[str, object] = {"type": "response.output_item.done", "item": provisional}
+        if conflict != "unknown-position":
+            done["output_index"] = 0
+        frames = [
+            _sse(done),
+            _sse(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "output": [terminal],
+                        "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+                    },
+                }
+            ),
+        ]
+        await self._assert_error(frames, code=code)
+
+    @pytest.mark.parametrize(
+        "output", [None, {}, [None], [{}], [{"type": "message"}]], ids=["null", "object", "empty", "untyped", "changed"]
+    )
+    async def test_invalid_terminal_output_cannot_confirm_pending_file(self, output: object) -> None:
+        item = {"type": "image_generation_call", "id": "ig_output", "result": raster_frame(60)}
+        terminal = {"output": output, "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}}}
+        await self._assert_error(
+            [
+                _sse({"type": "response.output_item.done", "output_index": 0, "item": item}),
+                _sse({"type": "response.completed", "response": terminal}),
+            ],
+            code="invalid_response",
+        )
+
+    @pytest.mark.parametrize("first_id, last_id", [(None, None), ("early", None), (None, "late"), ("one", "two")])
+    async def test_unindexed_item_needs_identity_to_disambiguate_terminal_file(
+        self, first_id: str | None, last_id: str | None
+    ) -> None:
+        image = raster_frame(62)
+        item = {"type": "image_generation_call", "result": image}
+        early = {**item, "id": first_id, "revised_prompt": "early"}
+        late = {**item, "id": last_id, "revised_prompt": "late"}
+        terminal = {"output": [late], "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}}}
+        frames = [
+            _sse({"type": "response.output_item.done", "item": early}),
+            _sse({"type": "response.completed", "response": terminal}),
+        ]
+        if first_id and last_id:
+            await self._assert_success(
+                frames, [(image, "late"), (image, "early")], stream_expected=[(image, "early"), (image, "late")]
+            )
+        else:
+            await self._assert_error(frames, code="invalid_response")
+
+    async def test_crossed_identity_cannot_merge_two_prior_slots(self) -> None:
+        item = {"type": "image_generation_call", "result": raster_frame(61)}
+        identified = {**item, "id": "ig_next"}
+        terminal = {"output": [identified], "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}}}
+        await self._assert_error(
+            [
+                _sse({"type": "response.output_item.done", "output_index": 0, "item": item}),
+                _sse({"type": "response.output_item.done", "item": identified}),
+                _sse({"type": "response.completed", "response": terminal}),
+            ],
+            code="invalid_response",
+        )
+
+    async def test_id_cannot_be_moved_to_free_a_position_for_another_image(self) -> None:
+        early = {"type": "image_generation_call", "id": "ig_a", "result": raster_frame(70)}
+        late = {"type": "image_generation_call", "id": "ig_b", "result": raster_frame(71)}
+        terminal = {
+            "output": [{"type": "image_generation_call", "id": "ig_a"}, late],
+            "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+        }
+        await self._assert_error(
+            [
+                _sse({"type": "response.output_item.done", "output_index": 1, "item": early}),
+                _sse({"type": "response.completed", "response": terminal}),
+            ],
+            code="invalid_response",
+        )
+
+    async def test_done_after_item_failure_preserves_cause(self) -> None:
+        failed = {
+            "type": "image_generation_call",
+            "status": "failed",
+            "error": {"code": "content_policy_violation", "message": "blocked"},
+        }
+        await self._assert_error(
+            [_sse({"type": "response.output_item.done", "item": failed}), "data: [DONE]\n\n"],
+            usage_known=False,
+            code="content_policy_violation",
+        )
+
+    async def test_terminal_failure_survives_transport_shutdown(self) -> None:
+        async def rejected() -> AsyncIterator[str]:
+            response = {
+                "error": {"code": "rate_limit_exceeded", "message": "slow down"},
+                "tool_usage": {"image_gen": {"input_tokens": 9, "output_tokens": 26}},
+            }
+            yield _sse({"type": "response.failed", "response": response})
+            raise ConnectionResetError("closed after failure")
+
+        captured: dict[str, object] = {}
+        response, error = await images_service.collect_responses_stream_for_images(rejected(), captured=captured)
+        assert response is None and error and error["error"]["code"] == "rate_limit_exceeded"
+        assert (captured["image_input_tokens"], captured["image_output_tokens"]) == (9, 26)
+
+    @pytest.mark.parametrize("terminal", [{}, {"response": None}, {"response": []}], ids=["missing", "null", "list"])
+    async def test_completion_without_response_object_does_not_confirm_image(self, terminal: dict[str, object]) -> None:
+        item = {"type": "image_generation_call", "status": "completed", "result": raster_frame(57)}
+        frames = [
+            _sse({"type": "response.output_item.done", "output_index": 0, "item": item}),
+            _sse({"type": "response.completed", **terminal}),
+        ]
+        await self._assert_error(frames, usage_known=False)
+
+
 class TestStreamingCapturesResponseId:
     @pytest.mark.asyncio
     async def test_translate_populates_captured_response_id(self) -> None:
