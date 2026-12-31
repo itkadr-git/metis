@@ -10,7 +10,7 @@ from alembic.config import Config
 from anyio import to_thread
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
 
 from app.core.auth import DEFAULT_PLAN
 from app.core.auth.dashboard_session_ttl import (
@@ -42,6 +42,7 @@ from app.db.migrate import (
 from app.db.models import Account, AccountStatus
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
+from tests.integration.test_provider_accounts_migration import _fk_enforcing_engine
 
 try:
     from app.db.migrate import check_migration_policy as _check_migration_policy
@@ -73,6 +74,33 @@ def _make_account(account_id: str, email: str, plan_type: str) -> Account:
         status=AccountStatus.ACTIVE,
         deactivation_reason=None,
     )
+
+
+async def _insert_legacy_account(conn: AsyncConnection, account_id: str) -> None:
+    await conn.execute(
+        text(
+            """
+            INSERT INTO accounts (
+                id, codex_installation_id, email, plan_type,
+                access_token_encrypted, refresh_token_encrypted, id_token_encrypted,
+                last_refresh, status
+            ) VALUES (
+                :id, :installation, :email, 'plus',
+                X'01', X'02', X'03', '2026-01-01 00:00:00', 'active'
+            )
+            """
+        ),
+        {"id": account_id, "installation": f"install-{account_id}", "email": f"{account_id}@example.invalid"},
+    )
+
+
+async def _assert_account_fk(conn: AsyncConnection, table: str) -> None:
+    fk = await conn.execute(
+        text("""SELECT "table", "to", on_delete FROM pragma_foreign_key_list(:table) WHERE "from" = 'account_id'"""),
+        {"table": table},
+    )
+    assert fk.one() == ("accounts", "id", "SET NULL")
+    assert (await conn.execute(text("PRAGMA foreign_key_check"))).all() == []
 
 
 @pytest.mark.asyncio
@@ -2251,10 +2279,16 @@ async def test_quota_warmup_claim_expiry_migration_upgrade_and_downgrade(tmp_pat
     parent_revision = "20260828_000000_add_accounts_chatgpt_identity_index"
     claim_revision = "20260830_000000_add_quota_warmup_claim_expiry"
 
+    async def _assert_claim_accounts(conn: AsyncConnection) -> None:
+        await _assert_account_fk(conn, "quota_planner_decisions")
+        rows = await conn.execute(text("SELECT id, account_id FROM quota_planner_decisions ORDER BY id"))
+        assert rows.all() == [("warmup-legacy-executing", "acc-legacy"), ("warmup-legacy-stranded", "acc-legacy")]
+
     await to_thread.run_sync(lambda: run_upgrade(db_url, parent_revision, bootstrap_legacy=False))
-    engine = create_async_engine(db_url, future=True)
+    engine = _fk_enforcing_engine(db_url)
     try:
         async with engine.begin() as conn:
+            await _insert_legacy_account(conn, "acc-legacy")
             # A claim that could still be mid-probe when the migration runs
             # (claim stamp = now) and one whose claim stamp is older than any
             # probe can run (genuinely stranded by a crash).
@@ -2283,9 +2317,10 @@ async def test_quota_warmup_claim_expiry_migration_upgrade_and_downgrade(tmp_pat
 
     await to_thread.run_sync(lambda: run_upgrade(db_url, claim_revision, bootstrap_legacy=False))
 
-    engine = create_async_engine(db_url, future=True)
+    engine = _fk_enforcing_engine(db_url)
     try:
         async with engine.connect() as conn:
+            await _assert_claim_accounts(conn)
             columns = await conn.run_sync(
                 lambda sync_conn: {
                     column["name"] for column in sa_inspect(sync_conn).get_columns("quota_planner_decisions")
@@ -2314,6 +2349,7 @@ async def test_quota_warmup_claim_expiry_migration_upgrade_and_downgrade(tmp_pat
 
         await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), parent_revision))
         async with engine.connect() as conn:
+            await _assert_claim_accounts(conn)
             columns_after = await conn.run_sync(
                 lambda sync_conn: {
                     column["name"] for column in sa_inspect(sync_conn).get_columns("quota_planner_decisions")
@@ -3104,7 +3140,7 @@ async def test_retired_prewarm_canary_columns_stay_insertable_for_legacy_replica
     # The ORM no longer maps the retired columns...
     assert not (retired_columns & set(RequestLog.__table__.columns.keys()))
 
-    engine = create_async_engine(db_url, future=True)
+    engine = _fk_enforcing_engine(db_url)
     try:
         async with engine.begin() as conn:
             head_columns = await conn.run_sync(
@@ -3115,6 +3151,7 @@ async def test_retired_prewarm_canary_columns_stay_insertable_for_legacy_replica
             # INSERT) keeps writing request logs while the migration Job has
             # already run ahead of the workload roll.
             assert retired_columns <= head_columns
+            await _insert_legacy_account(conn, "acc_prewarm_legacy")
             await conn.execute(
                 text(
                     """
@@ -3131,6 +3168,7 @@ async def test_retired_prewarm_canary_columns_stay_insertable_for_legacy_replica
                 )
             )
         async with engine.connect() as conn:
+            await _assert_account_fk(conn, "request_logs")
             row = (
                 await conn.execute(
                     text("SELECT account_id, model, status, prewarm_status FROM request_logs WHERE id = 1")
