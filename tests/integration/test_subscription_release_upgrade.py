@@ -16,10 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.db.migrate import _build_alembic_config, run_upgrade
 from tests.integration.test_provider_accounts_migration import (
     ATTRIBUTION_REVISION,
+    BILLING_SNAPSHOTS_REVISION,
+    COPILOT_OAUTH_REVISION,
+    COPILOT_SESSIONS_REVISION,
+    COPILOT_USAGE_REVISION,
     CURRENT_HEAD,
     EXPECTED_COLUMNS,
     MODEL_CAPABILITIES_REVISION,
     OPTIONAL_REFRESH_REVISION,
+    OWNER_REVISION,
     PRE_ATTRIBUTION_COLUMNS,
     _fk_enforcing_engine,
     _script_heads,
@@ -33,9 +38,15 @@ RELEASE_REVISIONS = (
     "20261222_020000_provider_model_source_bindings",
     "20261222_030000_report_cache_coverage",
     ATTRIBUTION_REVISION,
-    CURRENT_HEAD,
+    BILLING_SNAPSHOTS_REVISION,
+    OWNER_REVISION,
+    COPILOT_OAUTH_REVISION,
+    COPILOT_SESSIONS_REVISION,
+    COPILOT_USAGE_REVISION,
 )
 RELEASE_TABLES = {
+    "provider_account_billing_snapshots",
+    "copilot_sessions",
     "provider_account_model_sync",
     "provider_account_model_capabilities",
     "provider_model_source_bindings",

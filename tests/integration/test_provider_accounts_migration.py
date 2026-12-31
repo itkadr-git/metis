@@ -782,6 +782,120 @@ async def test_provider_account_owner_migration_round_trip_preserves_rows(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_grok_rows_survive_copilot_migration_round_trip(tmp_path: Path) -> None:
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'grok-copilot-round-trip.sqlite'}"
+    result = await to_thread.run_sync(lambda: run_upgrade(db_url, BILLING_SNAPSHOTS_REVISION, bootstrap_legacy=False))
+    assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+    engine = _fk_enforcing_engine(db_url)
+    identity = {"provider_key": "grok", "account_key": "fixture-grok"}
+    log_ref = "00000000000040008000000000000001"
+    refreshed_at = datetime(2026, 12, 24, 1)
+    observed_at = datetime(2026, 12, 24, 2)
+    models = [f"fixture-grok-model-{index}" for index in range(1, 5)]
+    request_id = "fixture-grok-request"
+    table_names = (
+        TABLE_NAME,
+        "provider_account_model_sync",
+        "provider_account_model_capabilities",
+        "provider_account_billing_snapshots",
+        "request_logs",
+    )
+
+    try:
+        async with engine.begin() as conn:
+            metadata = MetaData()
+            await conn.run_sync(lambda db: metadata.reflect(bind=db, only=table_names))
+            accounts, sync, capabilities, snapshots, logs = (metadata.tables[name] for name in table_names)
+            assert set(accounts.c.keys()) == PRE_ATTRIBUTION_COLUMNS | {"request_log_ref"}
+
+            await conn.execute(
+                accounts.insert().values(
+                    **identity,
+                    request_log_ref=log_ref,
+                    email="fixture@example.invalid",
+                    display_name="Fixture Grok",
+                    identity_subject="fixture-subject",
+                    state="active",
+                    access_token_encrypted=b"fixture-access",
+                    refresh_token_encrypted=b"fixture-refresh",
+                    id_token_encrypted=b"fixture-id",
+                    last_refresh=refreshed_at,
+                    access_expires_at=datetime(2026, 12, 24, 3),
+                    provider_project_id="fixture-project",
+                    created_at=refreshed_at,
+                    updated_at=observed_at,
+                )
+            )
+            await conn.execute(
+                sync.insert().values(
+                    **identity,
+                    attempt_id="fixture-attempt",
+                    attempted_at=observed_at,
+                    status="succeeded",
+                    last_success_at=observed_at,
+                    grant_refreshed_at=refreshed_at,
+                )
+            )
+            await conn.execute(capabilities.insert(), [{**identity, "upstream_model": model} for model in models])
+            await conn.execute(
+                snapshots.insert().values(
+                    **identity,
+                    snapshot_json='{"plan":"fixture-plan"}',
+                    observed_at=observed_at,
+                    grant_refreshed_at=refreshed_at,
+                )
+            )
+            await conn.execute(
+                logs.insert().values(
+                    request_id=request_id,
+                    requested_at=observed_at,
+                    model=models[0],
+                    status="success",
+                    input_tokens=31,
+                    provider_account_ref=log_ref,
+                    route_reason="rotation",
+                    usage_origin="provider",
+                )
+            )
+            queries = {
+                table.name: table.select().order_by(*table.primary_key.columns)
+                for table in (accounts, sync, capabilities, snapshots, logs)
+            }
+            original_rows = {name: (await conn.execute(query)).all() for name, query in queries.items()}
+            assert [len(rows) for rows in original_rows.values()] == [1, 1, 4, 1, 1]
+
+        async def assert_grok_rows(revision: str) -> None:
+            async with engine.connect() as conn:
+                assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == revision
+                for name, query in queries.items():
+                    assert (await conn.execute(query)).all() == original_rows[name], name
+                attribution = await conn.execute(
+                    text(
+                        "SELECT a.provider_key, a.account_key, a.request_log_ref, l.request_id "
+                        "FROM provider_accounts AS a JOIN request_logs AS l "
+                        "ON a.request_log_ref = l.provider_account_ref"
+                    )
+                )
+                assert attribution.all() == [(identity["provider_key"], identity["account_key"], log_ref, request_id)]
+                assert (await conn.execute(text("PRAGMA foreign_key_check"))).all() == []
+
+        await assert_grok_rows(BILLING_SNAPSHOTS_REVISION)
+
+        result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        assert result.current_revision == CURRENT_HEAD
+        await assert_grok_rows(CURRENT_HEAD)
+
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), BILLING_SNAPSHOTS_REVISION))
+        await assert_grok_rows(BILLING_SNAPSHOTS_REVISION)
+
+        result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        assert result.current_revision == CURRENT_HEAD
+        await assert_grok_rows(CURRENT_HEAD)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_copilot_oauth_config_migration_round_trip(tmp_path: Path):
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'copilot-oauth-config.sqlite'}"
     await to_thread.run_sync(lambda: run_upgrade(db_url, OWNER_REVISION, bootstrap_legacy=False))

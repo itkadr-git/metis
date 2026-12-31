@@ -7,6 +7,7 @@ from alembic.script import ScriptDirectory
 from anyio import to_thread
 
 from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrade
+from tests.integration.test_provider_accounts_migration import BILLING_SNAPSHOTS_REVISION, CURRENT_HEAD
 
 pytestmark = pytest.mark.integration
 DEPLOYED_CONTEXT = "20260905_120000_add_codex_context_ownership"
@@ -22,7 +23,6 @@ SCIM_HEAD = "20260914_000000_add_scim_tokens"
 OVERFLOW_WITHDRAWAL_HEAD = "20260914_000000_drop_subscription_overflow_schema"
 PREVIOUS_TELEMETRY_MERGE = "20261213_000000_merge_context_and_telemetry_heads"
 SUBSCRIPTION_INFO_HEAD = "20261214_010000_add_account_subscription_info"
-CURRENT_HEAD = "20261224_010000_grok_billing_snapshots"
 
 
 @pytest.mark.parametrize(
@@ -41,6 +41,7 @@ CURRENT_HEAD = "20261224_010000_grok_billing_snapshots"
         OVERFLOW_WITHDRAWAL_HEAD,
         PREVIOUS_TELEMETRY_MERGE,
         SUBSCRIPTION_INFO_HEAD,
+        BILLING_SNAPSHOTS_REVISION,
     ],
 )
 async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_path, starting_revision):
@@ -62,6 +63,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             PREVIOUS_AUTH_MERGE,
             PREVIOUS_OIDC_MERGE,
             PREVIOUS_TELEMETRY_MERGE,
+            BILLING_SNAPSHOTS_REVISION,
         }:
             db.execute(
                 "INSERT INTO codex_context_sessions VALUES ('00000000-0000-4000-8000-000000000011','key','owner')"
@@ -83,6 +85,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            BILLING_SNAPSHOTS_REVISION,
             SUBSCRIPTION_INFO_HEAD,
         }:
             db.execute(
@@ -100,6 +103,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            BILLING_SNAPSHOTS_REVISION,
             SUBSCRIPTION_INFO_HEAD,
         }:
             db.execute(
@@ -134,6 +138,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            BILLING_SNAPSHOTS_REVISION,
             SUBSCRIPTION_INFO_HEAD,
         }:
             assert db.execute("SELECT id FROM dashboard_users WHERE username = 'admin'").fetchone() == (

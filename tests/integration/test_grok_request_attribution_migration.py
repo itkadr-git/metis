@@ -10,12 +10,11 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from app.db.migrate import _build_alembic_config, run_upgrade
+from tests.integration.test_provider_accounts_migration import ATTRIBUTION_REVISION, CURRENT_HEAD
 
 pytestmark = pytest.mark.integration
 
 _PARENT = "20261222_030000_report_cache_coverage"
-_REVISION = "20261222_040000_grok_request_attribution"
-_HEAD = "20261224_010000_grok_billing_snapshots"
 _INDEX = "uq_provider_accounts_request_log_ref"
 _NEW_COLUMNS = {
     "provider_accounts": ("request_log_ref",),
@@ -143,7 +142,7 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
             foreign_keys = {table: inspect(conn).get_foreign_keys(table) for table in _NEW_COLUMNS}
             _assert_schema(conn, expanded=False)
 
-        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _HEAD
+        assert run_upgrade(url, ATTRIBUTION_REVISION, bootstrap_legacy=False).current_revision == ATTRIBUTION_REVISION
         with engine.begin() as conn:
             _assert_schema(conn, expanded=True)
             assert _legacy_rows(conn) == before
@@ -179,7 +178,7 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
             assert {table: inspect(conn).get_foreign_keys(table) for table in _NEW_COLUMNS} == foreign_keys
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
 
-        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == _HEAD
+        assert run_upgrade(url, ATTRIBUTION_REVISION, bootstrap_legacy=False).current_revision == ATTRIBUTION_REVISION
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             _assert_schema(conn, expanded=True)
@@ -189,7 +188,8 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
             new_refs = _references(conn, {"shared", "second", "old-writer"})
             assert set(new_refs.values()).isdisjoint(refs.values())
             conn.exec_driver_sql(
-                "UPDATE request_logs SET provider_account_ref = ? WHERE request_id = 'old-writer'",
+                "UPDATE request_logs SET provider_account_ref = ?, route_reason = 'rotation', "
+                "usage_origin = 'provider' WHERE request_id = 'old-writer'",
                 (new_refs["shared"],),
             )
             conn.exec_driver_sql("DELETE FROM provider_accounts WHERE provider_key = 'grok' AND account_key = 'shared'")
@@ -200,6 +200,18 @@ def test_grok_request_attribution_migration_round_trip(tmp_path: Path) -> None:
                 ).scalar_one()
                 == new_refs["shared"]
             )
+            assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+
+        assert run_upgrade(url, "head", bootstrap_legacy=False).current_revision == CURRENT_HEAD
+        with engine.connect() as conn:
+            _assert_schema(conn, expanded=True)
+            assert _references(conn, {"second", "old-writer"}) == {
+                key: new_refs[key] for key in ("second", "old-writer")
+            }
+            assert conn.exec_driver_sql(
+                "SELECT provider_account_ref, route_reason, usage_origin FROM request_logs "
+                "WHERE request_id = 'old-writer'"
+            ).one() == (new_refs["shared"], "rotation", "provider")
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
     finally:
         engine.dispose()
