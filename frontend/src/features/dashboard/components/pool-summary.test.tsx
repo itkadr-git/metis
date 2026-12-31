@@ -92,6 +92,25 @@ describe("PoolSummary", () => {
     expect(screen.queryByText("67")).not.toBeInTheDocument();
   });
 
+  it("shows the measured stop breakdown independently of live email challenges", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, autologinStoppedReasons: {
+      email_code: 2, account_blocked: 2, no_reason: 6, ambiguous_identity: 1,
+    } }} />);
+    expectCount("Automatic sign-in stopped", "11");
+    expectCount("Email verification required", "2");
+    expectCount("Provider reported an account block", "2");
+    expectCount("No reason saved", "6");
+    expectCount("Multiple matching records", "1");
+    expectCount("Email code needed", "3");
+  });
+
+  it("does not render a partial or unrecognized set of reasons as a reconciled total", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, autologinStoppedReasons: { no_reason: 4, unknown: 7 } }} />);
+    expectCount("Automatic sign-in stopped", "11");
+    expect(screen.queryByText("No reason saved")).not.toBeInTheDocument();
+    expect(screen.queryByText("unknown")).not.toBeInTheDocument();
+  });
+
   it("expands a separate console breakdown and computes other records from the total", async () => {
     renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, activeAccounts: 187, routableAccounts: 198,
       rateLimitedAccounts: 23, autologinAttentionAccounts: 66, autologinNeedsActionAccounts: 50, autologinErrorAccounts: 16,

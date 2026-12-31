@@ -185,6 +185,7 @@ const DashboardPoolSummarySchema = z.object({
   autologinReadyAccounts: z.number().int().nonnegative().default(0),
   autologinPendingAccounts: z.number().int().nonnegative().default(0),
   autologinStoppedAccounts: z.number().int().nonnegative().default(0),
+  autologinStoppedReasons: z.record(z.string(), z.number().int().nonnegative()).optional(),
   autologinAttentionAccounts: z.number().int().nonnegative().default(0),
   autologinNeedsActionAccounts: z.number().int().nonnegative().default(0),
   autologinErrorAccounts: z.number().int().nonnegative().default(0),

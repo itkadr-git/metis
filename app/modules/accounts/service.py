@@ -763,12 +763,20 @@ class AccountsService:
             get_account_selection_cache().invalidate()
         return result
 
-    async def delete_account(self, account_id: str, *, delete_history: bool = False) -> bool:
+    async def delete_account(
+        self,
+        account_id: str,
+        *,
+        delete_history: bool = False,
+        expected_status: AccountStatus | None = None,
+    ) -> bool:
         # Fast path: stamp the pending-deletion marker (terminal status, hidden
         # from listings, sticky/bridge cleanup) and return in milliseconds; the
         # background deletion worker drains the bulk rows and removes the
         # account row afterwards (see app.modules.accounts.deletion).
-        result = await self._repo.begin_delete(account_id, delete_history=delete_history)
+        result = await self._repo.begin_delete(
+            account_id, delete_history=delete_history, expected_status=expected_status
+        )
         if result:
             mark_account_routing_unavailable(account_id)
             get_account_selection_cache().invalidate()

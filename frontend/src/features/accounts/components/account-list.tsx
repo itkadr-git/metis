@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { AccountListItem } from "@/features/accounts/components/account-list-item";
 import { AddAccountDialog } from "@/features/accounts/components/add-account-dialog";
+import { PoolRemovalDialog, type PoolRemovalTarget } from "@/features/accounts/components/pool-removal-dialog";
 import { WindowsOauthHelp } from "@/features/accounts/components/windows-oauth-help";
 import type { AccountSummary } from "@/features/accounts/schemas";
 import {
@@ -96,8 +97,18 @@ export function AccountList({
     });
   }, [accounts, quotaDisplay, search, statusFilter, activeSortMode, selectedPlan]);
 
+  const eligible = useMemo(() => readOnly ? [] : filtered.map(({ accountId, displayName, email, status, storedStatus }) => ({
+    accountId, label: displayName && displayName !== email ? `${displayName} · ${email}` : email, status, storedStatus,
+  })), [filtered, readOnly]);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [review, setReview] = useState<PoolRemovalTarget[] | null>(null);
+  const selected = eligible.filter(({ accountId }) => checked.has(accountId));
+  const visibleChecked = new Set(selected.map(({ accountId }) => accountId));
+  if (visibleChecked.size < checked.size) setChecked(visibleChecked);
+  if (readOnly && review) setReview(null);
+
   return (
-    <div className="flex max-h-[calc(100dvh-14rem)] min-h-0 min-w-0 flex-1 flex-col gap-2">
+    <div className="flex max-h-[calc(100dvh-14rem)] min-h-0 min-w-0 flex-1 flex-col gap-2 max-sm:max-h-none">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="relative min-w-0">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" aria-hidden />
@@ -196,8 +207,32 @@ export function AccountList({
 
       {helpOpen && !readOnly ? <WindowsOauthHelp /> : null}
 
+      {!readOnly && accounts.length > 0 ? (
+        <div className="grid grid-cols-2 gap-1 [&_button]:h-auto [&_button]:min-h-8 [&_button]:whitespace-normal [&_button]:px-1">
+          <Button type="button" size="sm" variant="outline" disabled={selected.length === eligible.length}
+            onClick={() => setChecked(new Set(eligible.map(({ accountId }) => accountId)))}>
+            {t("accounts.bulk.selectFiltered")}
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!selected.length} onClick={() => setChecked(new Set())}>
+            {t("accounts.bulk.clear")}
+          </Button>
+          <Button type="button" size="sm" variant="outline" className="col-span-2 text-destructive"
+            disabled={!selected.length} onClick={() => setReview(selected)}>
+            {t("accounts.bulk.review", { count: selected.length })}
+          </Button>
+        </div>
+      ) : null}
+      {!readOnly && review ? (
+        <PoolRemovalDialog targets={review} eligible={eligible} onClose={() => setReview(null)}
+          onRemoved={(ids) => setChecked((previous) => {
+            const next = new Set(previous);
+            for (const id of ids) next.delete(id);
+            return next;
+          })} />
+      ) : null}
+
       <div
-        className="flex-1 min-h-0 space-y-0.5 overflow-y-auto p-1"
+        className="flex-1 min-h-0 space-y-0.5 overflow-y-auto p-1 max-sm:max-h-[55dvh]"
         data-testid="account-list-scroll-region"
       >
         {filtered.length === 0 ? (
@@ -211,14 +246,30 @@ export function AccountList({
           </div>
         ) : (
           filtered.map((account) => (
-            <AccountListItem
-              key={account.accountId}
-              account={account}
-              selected={account.accountId === selectedAccountId}
-              showAccountId={account.isEmailDuplicate === true}
-              showResetCreditBadge={showResetCreditBadges}
-              onSelect={onSelect}
-            />
+            <div key={account.accountId} className="flex min-w-0 items-center">
+              {!readOnly ? (
+                <label className="flex size-9 shrink-0 cursor-pointer items-center justify-center">
+                  <input type="checkbox" className="size-4 cursor-pointer accent-primary"
+                    aria-label={t("accounts.bulk.select", { id: account.accountId })}
+                    checked={checked.has(account.accountId)}
+                    onChange={(event) => {
+                      const next = new Set(checked);
+                      if (event.target.checked) next.add(account.accountId);
+                      else next.delete(account.accountId);
+                      setChecked(next);
+                    }} />
+                </label>
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <AccountListItem
+                  account={account}
+                  selected={account.accountId === selectedAccountId}
+                  showAccountId={account.isEmailDuplicate === true}
+                  showResetCreditBadge={showResetCreditBadges}
+                  onSelect={onSelect}
+                />
+              </div>
+            </div>
           ))
         )}
       {accounts.length > 0 ? (

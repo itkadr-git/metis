@@ -19,6 +19,7 @@ from app.modules.autologin.relogin import (
     MetisAccountView,
     email_recovery_target,
     linked_pool_accounts,
+    stop_reason,
 )
 from app.modules.autologin.service import AutologinClient, AutologinUpstreamError
 
@@ -166,7 +167,14 @@ class LocalAutologinClient(AutologinClient):
         links = linked_pool_accounts(accounts, identities)
         for row in rows:
             auto = row["auto"]
-            row["email_recovery_account_id"] = email_recovery_target(links.get(row["n"]), auto["state"], auto["step"])
+            account = links.get(row["n"])
+            if account is not None:
+                row["pool_status"] = account.status.value
+            row["email_recovery_account_id"] = email_recovery_target(account, auto["state"], auto["step"])
+            if not auto["attempt_active"] and (
+                auto["halt"] or auto["failures"] or auto["error"] or auto["state"] in {"failed", "rate_limited"}
+            ):
+                row["stop_reason"] = stop_reason(auto["state"], auto["step"], auto["failures"], bool(auto["error"]))
 
     def _require_supported(self, n: int) -> None:
         if self._store.supported_provider(self._store.get_account(n)) is None:

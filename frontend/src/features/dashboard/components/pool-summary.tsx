@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber } from "@/utils/formatters";
@@ -24,7 +25,7 @@ function PoolMetrics({ rows, highlight }: { rows: readonly Metric[]; highlight?:
               <Link to="/accounts?autologin=1&group=email" className="font-medium text-primary underline underline-offset-4">
                 {t(`dashboard.pool.${label}`)}
               </Link>
-            ) : t(`dashboard.pool.${label}`)}
+            ) : label.startsWith("autologin.stop.") ? t(label) : t(`dashboard.pool.${label}`)}
           </dt>
           <dd className={cn("text-sm font-semibold tabular-nums", label === "routable" && highlight)}>{value}</dd>
         </div>
@@ -45,6 +46,13 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
     ? undefined
     : Math.max(0, pool.autologinAttentionAccounts - autologinAttentionReauthRecords
       - autologinAttentionActiveRecords - autologinAttentionLimitedRecords);
+  const stops = pool.autologinStoppedReasons;
+  const reasons: Metric[] = [];
+  for (const key of STOP_REASONS) {
+    const count = stops?.[key];
+    if (count) reasons.push([`autologin.stop.${key}`, count, 2]);
+  }
+  const reconciled = reasons.reduce((sum, [, count]) => sum + Number(count), 0) === pool.autologinStoppedAccounts;
   const groups = [
     {
       title: "accounts", icon: Users, tone: "text-teal-700 dark:text-teal-300",
@@ -63,6 +71,7 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
         ["reauthRoutable", reauthRoutableAccounts, 1],
         ["reauthUnavailable", reauthUnavailable, 1],
         ["autologinStopped", pool.autologinStoppedAccounts, 1],
+        ...(reconciled ? reasons : []),
         ["missingSignin", pool.missingSigninCredentialsAccounts, 1],
         ["autologinReady", pool.autologinReadyAccounts, 1],
         ["autologinPending", pool.autologinPendingAccounts, 1],

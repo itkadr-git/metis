@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import i18n from "@/i18n";
+import i18n, { SUPPORTED_LANGUAGES } from "@/i18n";
+import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { ADMIN_PERMISSIONS, createProviderAccount } from "@/test/mocks/factories";
 import { AutologinPage } from "@/features/autologin/components/autologin-page";
@@ -513,6 +514,62 @@ describe("AutologinPage", () => {
     expect(screen.getByRole("button", { name: /^acc5/ })).toBeInTheDocument();
   });
 
+  it.each(SUPPORTED_LANGUAGES)("has translated stop reasons for %s", (locale) => {
+    const translations = i18n.getResourceBundle(locale, "translation");
+    for (const reason of STOP_REASONS) expect(translations[`autologin.stop.${reason}`]).toEqual(expect.any(String));
+  });
+
+  it("explains stopped attempts, separates historical failures and never treats an old onboarding as success", async () => {
+    await i18n.changeLanguage("ru");
+    const accounts = [
+      { n: 1, poolStatus: "reauth_required", state: "active", stopReason: "email_code",
+        auto: { state: "parked", step: "email_code", halt: true } },
+      { n: 2, poolStatus: "reauth_required", state: "active", stopReason: "no_reason",
+        auto: { state: "idle", halt: true } },
+      { n: 3, poolStatus: "active", state: "active", stopReason: "account_blocked",
+        auto: { state: "failed", step: "account_blocked", halt: true } },
+      { n: 4, poolStatus: "reauth_required", state: "active", auto: { state: "idle", attemptActive: true, halt: true } },
+      { n: 5, poolStatus: "reauth_required", state: "not_logged_in", stopReason: "account_blocked",
+        auto: { state: "failed", step: "account_blocked", halt: true } },
+    ];
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts, poolReauthCount: 6 })));
+    renderPage();
+    const row = (n: number) => screen.getByRole("button", { name: new RegExp(`^acc${n}\\b`) });
+    await screen.findByText("Учётка acc4");
+    expect(row(4)).toHaveTextContent("Выполняется вход");
+    expect(row(4)).not.toHaveTextContent("Причина");
+    expect(row(3)).toHaveTextContent("Учётка активна. Прошлая попытка");
+    fireEvent.click(screen.getByText("Остановлены при повторном входе · 3"));
+    expect(screen.queryByText("acc3")).not.toBeInTheDocument();
+    expect(screen.queryByText("acc4")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Провайдер запросил код из письма")).toHaveLength(2);
+    fireEvent.click(row(2));
+    expect(row(2)).not.toHaveTextContent("Работает");
+    expect(screen.getAllByText("Повторы отключены. Причина прошлой попытки не сохранена.")).toHaveLength(2);
+    fireEvent.click(row(5));
+    expect(screen.getAllByText("Провайдер сообщил о блокировке учётки")).toHaveLength(2);
+    fireEvent.click(screen.getByText("Все · 5"));
+    expect(row(3)).toBeInTheDocument();
+  });
+
+  it("uses known legacy steps, limits and saved errors without fabricating a diagnosis", async () => {
+    const accounts = [
+      { n: 1, state: "active", auto: { state: "parked", step: "email_code", halt: true } },
+      { n: 2, state: "not_logged_in", auto: { state: "failed", step: "future_step", failures: 3, halt: true } },
+      { n: 3, state: "not_logged_in", auto: { state: "failed", step: "bad_totp", halt: true, error: "Code expired" } },
+      { n: 4, state: "done", auto: { state: "done", step: "email_code" } },
+    ];
+    server.use(http.get("/api/autologin", () => HttpResponse.json({ accounts })));
+    renderPage();
+    await screen.findByText("Account acc1");
+    expect(screen.getAllByText("Email verification required")).toHaveLength(2);
+    expect(screen.getByText("Retry limit reached")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^acc3/ })).toHaveTextContent("Authenticator code rejected");
+    expect(screen.getByRole("button", { name: /^acc3/ })).toHaveTextContent("Code expired");
+    expect(screen.getByRole("button", { name: /^acc4/ })).toHaveTextContent("Signed in");
+    expect(screen.queryByText("future_step")).not.toBeInTheDocument();
+  });
+
   it("retries a failed account from its row action", async () => {
     let retried = false;
     const failedAccount = {
@@ -561,6 +618,46 @@ describe("AutologinPage", () => {
     expect(await screen.findByRole("button", { name: "Verify with OpenAI" })).toBeEnabled();
     expect(cancel).toHaveBeenCalledOnce();
     expect(onRecover).not.toHaveBeenCalled();
+  });
+
+  it("allows explicit selection only for inactive, uniquely linked email recoveries", async () => {
+    useAuthStore.setState(admin);
+    const user = userEvent.setup();
+    const accounts = [1, 2, 3, 4, 5, 6].map((n) => ({
+      n, state: "active", email: `test${n}@example.org`, poolStatus: n === 5 ? "active" : "reauth_required",
+      auto: { state: "parked", step: "email_code", attemptActive: n === 3, halt: true },
+      emailRecoveryAccountId: n === 4 ? null : `pool-${n}`,
+    }));
+    const writes: string[] = [];
+    server.use(
+      http.get("/api/autologin", () => HttpResponse.json({ accounts, poolReauthCount: 5 })),
+      http.delete("/api/accounts/:id", ({ request }) => {
+        const url = new URL(request.url);
+        writes.push(url.pathname + url.search);
+        return HttpResponse.json({ status: "deleted" });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><AutologinPage embedded emailGroup onRecover={vi.fn()} /></QueryClientProvider>);
+    const selectAll = await screen.findByRole("button", { name: "Select eligible (3)" });
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(screen.queryByText("test5@example.org")).not.toBeInTheDocument();
+    await user.click(selectAll);
+    await user.click(screen.getByRole("checkbox", { name: "Select acc6 for pool removal" }));
+    await user.click(screen.getByRole("button", { name: "Remove selected from pool (2)" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("test1@example.org");
+    expect(dialog).toHaveTextContent("test2@example.org");
+    expect(dialog).not.toHaveTextContent("test6@example.org");
+    expect(writes).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(writes).toEqual([]);
+    accounts[1].auto.attemptActive = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["autologin", "accounts"] }); });
+    await screen.findByText("Remove selected from pool (1)");
+    await user.click(screen.getByText("Clear selection"));
+    expect(screen.queryByRole("checkbox", { checked: true })).not.toBeInTheDocument();
+    expect(writes).toEqual([]);
   });
 
   it("partitions 224 records and protects a live email wait without a screen", async () => {

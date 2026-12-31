@@ -74,6 +74,18 @@ async def _call(operation: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         raise DashboardUpstreamError(exc.message, code="autologin_upstream_error") from exc
 
 
+def _strip_local_fields(row: dict[str, Any]) -> None:
+    for key in (
+        "emailRecoveryAccountId",
+        "email_recovery_account_id",
+        "poolStatus",
+        "pool_status",
+        "stopReason",
+        "stop_reason",
+    ):
+        row.pop(key, None)
+
+
 @router.get("", response_model=AutologinAccountsResponse)
 async def list_autologin_accounts(
     _admin_access=Depends(require_dashboard_admin_access),
@@ -90,8 +102,7 @@ async def list_autologin_accounts(
         result.pop("poolReauthCount", None)
         result.pop("pool_reauth_count", None)
         for row in result.get("accounts", []):
-            row.pop("emailRecoveryAccountId", None)
-            row.pop("email_recovery_account_id", None)
+            _strip_local_fields(row)
     return result
 
 

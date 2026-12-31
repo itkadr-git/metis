@@ -5,6 +5,8 @@ export const AutologinAccountSchema = z.object({
   label: z.string().default(""),
   provider: z.string().default("openai"),
   emailRecoveryAccountId: z.string().min(1).nullish(),
+  poolStatus: z.string().nullish(),
+  stopReason: z.string().nullish(),
   state: z.string(),
   stateRu: z.string().nullable().optional(),
   error: z.string().nullable().optional(),

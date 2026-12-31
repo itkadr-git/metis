@@ -179,12 +179,15 @@ export function consumeRateLimitResetCredit(
   );
 }
 
-export function deleteAccount(accountId: string, deleteHistory = false) {
-  const qs = deleteHistory ? "?delete_history=true" : "";
-  return del(
-    `${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}${qs}`,
-    AccountActionResponseSchema,
-  );
+export function deleteAccount(accountId: string, deleteHistory = false, expectedStatus?: string) {
+  const params = new URLSearchParams();
+  if (deleteHistory) params.set("delete_history", "true");
+  if (expectedStatus !== undefined) params.set("expected_status", expectedStatus);
+  const qs = params.size ? `?${params}` : "";
+  const path = `${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}${qs}`;
+  return expectedStatus === undefined
+    ? del(path, AccountActionResponseSchema)
+    : del(path, AccountActionResponseSchema, { timeoutMs: 15_000, skipStepUp: true });
 }
 
 export function startOauth(payload: unknown) {

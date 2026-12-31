@@ -708,6 +708,7 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     reauthRequiredAccounts: 14, reauthRoutableAccounts: 11, autologinReadyAccounts: 0,
     autologinPendingAccounts: 1, autologinRunningAccounts: 0, autologinQueuedAccounts: 0,
     autologinCooldownAccounts: 1, autologinStoppedAccounts: 11, missingSigninCredentialsAccounts: 2,
+    autologinStoppedReasons: { email_code: 1, account_blocked: 1, no_reason: 9 },
     autologinEmailCodeAccounts: 1, autologinBlockedAccounts: 1, autologinAttentionAccounts: 67,
     autologinNeedsActionAccounts: 52, autologinErrorAccounts: 15, autologinAttentionActiveRecords: 44,
     autologinAttentionLimitedRecords: 7, autologinAttentionReauthRecords: 12, grokReauthRequiredAccounts: 0,
@@ -718,7 +719,7 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     poolReauthCount: 14,
     accounts: accounts.map((account, i) => ({
       n: i + 1, email: account.email, state: "active", auto: { state: "parked", step: "email_code", halt: true },
-      emailRecoveryAccountId: i === 1 ? "target" : null,
+      poolStatus: account.status, stopReason: "email_code", emailRecoveryAccountId: i === 1 ? "target" : null,
     })),
   } }));
   const writes: string[] = [];
@@ -740,6 +741,7 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     await page.goto("/dashboard?lang=ru", { waitUntil: "domcontentloaded" });
     const pool = page.getByRole("region", { name: "Состояние пула" });
     await expect(pool.getByText("Недоступны до входа").locator("..")).toContainText("3");
+    await expect(pool.getByText("Причина не сохранена").locator("..")).toContainText("9");
     await pool.getByRole("button", { name: "Записи автовхода" }).click();
     await expect(pool.getByText("У активных учёток").locator("..")).toContainText("44");
     expect(await pool.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -755,6 +757,10 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     await group.getByRole("button", { name: "К очереди автовхода" }).click();
     const queue = page.getByTestId("autologin-dialog-scroll");
     await expect(queue.getByRole("button", { name: "Сохранить настройки провайдера" })).toBeVisible();
+    await expect(queue.getByRole("button", { name: /^acc1 / })).toContainText("Учётка активна. Прошлая попытка");
+    await queue.getByRole("button", { name: "Остановлены при повторном входе · 1" }).click();
+    await expect(queue.getByRole("button", { name: /^acc1 / })).toHaveCount(0);
+    await expect(queue.getByRole("button", { name: /^acc2 / })).toContainText("Провайдер запросил код из письма");
     expect(await queue.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await queue.getByRole("button", { name: "Код из письма · 1" }).click();
     await group.getByRole("button", { name: "Подтвердить в OpenAI" }).click();
@@ -765,6 +771,68 @@ test("Russian email recovery separates prior alerts and requires an explicit own
     await expect(dialog.getByRole("link", { name: "Открыть страницу входа" })).toHaveAttribute("href", "https://auth.openai.com/authorize?fixture=1");
     expect(writes.splice(0)).toEqual(["/api/oauth/start"]);
     expect(creditReads).toEqual([]);
+  }
+});
+
+test("Russian pool removal reviews only selected accounts and rechecks email waits", async ({ page }) => {
+  const accounts = Array.from({ length: 24 }, (_, i) => createAccountSummary({
+    accountId: `pool-${i}`, displayName: `Профиль ${i}`, email: `${"long-name-".repeat(5)}${i}@example.org`,
+    status: i ? "reauth_required" : "active",
+  }));
+  await installMobileContainmentFixtures(page, accounts);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const writes: string[] = [];
+  let nowRunning = false;
+  await page.route("**/api/autologin", (route) => route.fulfill({ json: {
+    poolReauthCount: 23,
+    accounts: accounts.slice(0, 4).map((a, n) => ({
+      n: n + 1, email: a.email, state: "active", poolStatus: a.status,
+      emailRecoveryAccountId: n ? a.accountId : null,
+      auto: { state: "parked", step: "email_code", halt: true, attemptActive: n === 3 || (n === 2 && nowRunning) },
+    })),
+  } }));
+  await page.route("**/api/accounts/*?expected_status=*", async (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    const url = new URL(route.request().url());
+    writes.push(url.pathname + url.search);
+    await route.fulfill({ json: { status: "deleted" } });
+  });
+  for (const width of [320, 1440]) {
+    nowRunning = false;
+    await resizeViewportAndSettle(page, { width, height: 900 });
+    await page.goto("/accounts?lang=ru", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Выбрать по фильтру" }).click();
+    await page.getByRole("button", { name: "Проверить перед удалением (24)" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog.getByRole("listitem")).toHaveCount(24);
+    const list = dialog.getByRole("list");
+    expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await dialog.getByRole("button", { name: "Отмена" }).click();
+    await page.getByRole("button", { name: "Снять выбор" }).click();
+    await page.getByRole("checkbox", { name: "Выбрать pool-1", exact: true }).check();
+    await page.getByRole("button", { name: "Проверить перед удалением (1)" }).click();
+    await expect(dialog.getByRole("listitem")).toHaveCount(1);
+    await expect(dialog.getByText("pool-1", { exact: true })).toBeVisible();
+    expect(writes).toEqual([]);
+    await dialog.getByRole("button", { name: "Удалить из пула", exact: true }).click();
+    await expect(dialog.getByText("Удалено: 1 · Не подтверждено: 0")).toBeVisible();
+    expect(writes.splice(0)).toEqual(["/api/accounts/pool-1?expected_status=reauth_required"]);
+    await dialog.getByRole("button", { name: "Закрыть" }).click();
+
+    await page.goto("/accounts?lang=ru&autologin=1&group=email", { waitUntil: "domcontentloaded" });
+    const group = page.getByRole("region", { name: "Код из письма" });
+    await expect(group.getByRole("checkbox")).toHaveCount(2);
+    await group.getByRole("button", { name: "Выбрать доступные (2)" }).click();
+    expect(await group.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await group.getByRole("button", { name: "Убрать выбранные из пула (2)" }).click();
+    await expect(dialog.getByRole("listitem")).toHaveCount(2);
+    nowRunning = true;
+    await dialog.getByRole("button", { name: "Удалить из пула", exact: true }).click();
+    await expect(dialog.getByText("Удалено: 1 · Не подтверждено: 1")).toBeVisible();
+    expect(writes.splice(0)).toEqual(["/api/accounts/pool-1?expected_status=reauth_required"]);
+    await dialog.getByRole("button", { name: "Закрыть" }).click();
+    await expect(group).toBeVisible();
   }
 });
 
@@ -1237,6 +1305,56 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
 
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+  }
+});
+
+test("reviewed pool removal persists only the chosen unchanged account deletion on the isolated backend", async ({ page, request, baseURL }) => {
+  expect(new URL(baseURL!).hostname).toBe("127.0.0.1");
+  const list = async () => {
+    const response = await request.get("/api/accounts");
+    expect(response.ok()).toBe(true);
+    return (await response.json()).accounts as Array<{ accountId: string; status: string }>;
+  };
+  expect(await list()).toHaveLength(0);
+  const ids: string[] = [];
+  try {
+    for (const name of ["remove", "changed", "keep"]) {
+      const claims = Buffer.from(JSON.stringify({ email: `${name}@example.invalid` })).toString("base64url");
+      const fixture = { tokens: {
+        idToken: `fixture.${claims}.fixture`, accessToken: "fixture", refreshToken: "fixture", accountId: `smoke-${name}`,
+      } };
+      const response = await request.post("/api/accounts/import", { multipart: {
+        auth_json: { name: "auth.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)) },
+      } });
+      expect(response.ok()).toBe(true);
+      ids.push((await response.json()).accountId);
+    }
+    const [remove, changed, keep] = ids;
+    await page.goto("/accounts", { waitUntil: "domcontentloaded" });
+    await acceptTelemetryConsentIfShown(page);
+    const row = (id: string) => page.getByRole("checkbox", { name: `Select ${id}`, exact: true });
+    await row(remove).check();
+    await row(changed).check();
+    await page.getByRole("button", { name: "Review removal (2)" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog.getByRole("listitem")).toHaveCount(2);
+    await expect(dialog).not.toContainText(keep);
+    expect((await request.post(`/api/accounts/${changed}/pause`)).ok()).toBe(true);
+    await dialog.getByRole("button", { name: "Remove from pool", exact: true }).click();
+    await expect(dialog.getByText("Removed: 1 · Unresolved: 1")).toBeVisible();
+    await expect(dialog.getByRole("listitem").filter({ hasText: changed })).toContainText("Skipped");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(row(remove)).toHaveCount(0);
+    await page.reload();
+    await expect(row(changed)).not.toBeChecked();
+    await expect(row(keep)).not.toBeChecked();
+    const after = await list();
+    expect(after.map((a) => a.accountId).sort()).toEqual([changed, keep].sort());
+    expect(after.find((a) => a.accountId === changed)?.status).toBe("paused");
+  } finally {
+    for (const row of await list()) {
+      if (ids.includes(row.accountId)) expect((await request.delete(`/api/accounts/${row.accountId}`)).ok()).toBe(true);
+    }
   }
 });
 

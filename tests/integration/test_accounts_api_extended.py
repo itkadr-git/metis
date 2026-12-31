@@ -1620,6 +1620,12 @@ async def test_accounts_list_recovers_quota_exceeded_status_from_secondary_usage
     account_payload = accounts["acc_quota_recovered_secondary"]
     assert account_payload["status"] == "active"
     assert account_payload["usage"]["secondaryRemainingPercent"] == pytest.approx(58.0)
+    assert account_payload["storedStatus"] == "quota_exceeded"
+    delete = await async_client.delete(
+        f"/api/accounts/{account_payload['accountId']}", params={"expected_status": account_payload["storedStatus"]}
+    )
+    assert delete.status_code == 200
+    assert delete.json() == {"status": "deleted"}
 
 
 @pytest.mark.asyncio

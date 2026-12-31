@@ -137,8 +137,9 @@ export function useAccountMutations() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: ({ accountId, deleteHistory }: { accountId: string; deleteHistory: boolean }) =>
-      deleteAccount(accountId, deleteHistory),
+    mutationFn: ({ accountId, deleteHistory, expectedStatus }: {
+      accountId: string; deleteHistory: boolean; expectedStatus?: string;
+    }) => expectedStatus ? deleteAccount(accountId, deleteHistory, expectedStatus) : deleteAccount(accountId, deleteHistory),
     onSuccess: () => {
       toast.success(t("accounts.toasts.deleted"));
       void queryClient.invalidateQueries({ queryKey: ["autologin", "accounts"] });

@@ -66,6 +66,7 @@ class DashboardPoolSummary(DashboardModel):
     autologin_ready_accounts: int = Field(default=0, ge=0)
     autologin_pending_accounts: int = Field(default=0, ge=0)
     autologin_stopped_accounts: int = Field(default=0, ge=0)
+    autologin_stopped_reasons: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     autologin_attention_accounts: int = Field(default=0, ge=0)
     autologin_needs_action_accounts: int = Field(default=0, ge=0)
     autologin_error_accounts: int = Field(default=0, ge=0)

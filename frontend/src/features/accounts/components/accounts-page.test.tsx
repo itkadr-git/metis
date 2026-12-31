@@ -525,7 +525,15 @@ describe("AccountsPage", () => {
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(deleteMutation.mutateAsync).not.toHaveBeenCalled();
     const reopened = await screen.findByRole("region", { name: "Email code" });
-    await user.click(within(reopened).getAllByRole("button", { name: "Verify with OpenAI" })[1]);
+    await user.click(within(reopened).getAllByRole("button", { name: "Remove from pool" })[0]);
+    const confirmed = await screen.findByRole("alertdialog", { name: "Delete account" });
+    vi.mocked(deleteMutation.mutateAsync).mockResolvedValueOnce({ status: "deleted" });
+    await user.click(within(confirmed).getByRole("button", { name: "Delete" }));
+    expect(deleteMutation.mutateAsync).toHaveBeenCalledWith({
+      accountId: "first", deleteHistory: false, expectedStatus: "reauth_required",
+    });
+    const returned = await screen.findByRole("region", { name: "Email code" });
+    await user.click(within(returned).getAllByRole("button", { name: "Verify with OpenAI" })[1]);
     await user.click(await screen.findByRole("button", { name: "Start sign-in" }));
     expect(start).toHaveBeenCalledWith("browser", "second");
     expect(start).toHaveBeenCalledTimes(1);

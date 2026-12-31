@@ -104,6 +104,7 @@ class AutoReloginCoverage:
     attention_reauth: int = 0
     attention_active: int = 0
     attention_limited: int = 0
+    stopped_reasons: dict[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +173,40 @@ def email_recovery_target(account: MetisAccountView | None, state: str, step: st
     return account.account_id
 
 
+_STOP_STEPS = {
+    "email_code": "email_code",
+    "account_blocked": "account_blocked",
+    "bad_password": "bad_password",
+    "bad_totp": "bad_totp",
+    "bad_email": "bad_email",
+    "device_disabled": "device_disabled",
+    "captcha": "captcha",
+    "phone": "phone",
+    "phone_page_not_reached": "phone",
+    "country_not_set": "phone",
+    "sms": "sms",
+    "sms_code": "sms",
+    "sms_channel_not_set": "sms",
+    "owner_wait": "owner_wait",
+    "browser": "browser",
+    "browser_closed": "browser",
+    "browser_dead": "browser",
+    "cancelled": "cancelled",
+    "rate_limited": "rate_limited",
+    "too_many": "rate_limited",
+}
+
+
+def stop_reason(state: str, step: str | None, failures: int, has_error: bool) -> str:
+    if isinstance(step, str) and (reason := _STOP_STEPS.get(step)) is not None:
+        return reason
+    if failures >= _MAX_FAILURES:
+        return "retry_limit"
+    if state == "rate_limited":
+        return "rate_limited"
+    return "other_error" if has_error else "no_reason"
+
+
 def plan_auto_relogin(
     accounts: Sequence[MetisAccountView],
     records: Sequence[AutologinRecordSnapshot],
@@ -184,6 +219,17 @@ def plan_auto_relogin(
     per-reason skip counter. Pure function: no store, database, or clock
     access.
     """
+    plan, skipped, _ = _plan_auto_relogin(accounts, records, now=now)
+    return plan, skipped
+
+
+def _plan_auto_relogin(
+    accounts: Sequence[MetisAccountView],
+    records: Sequence[AutologinRecordSnapshot],
+    *,
+    now: float,
+) -> tuple[list[tuple[str, int]], dict[str, int], dict[str, int]]:
+    stopped_reasons: Counter[str] = Counter()
     records = [record for record in records if record.provider == "openai"]
     skipped: Counter[str] = Counter()
     owned: dict[str, list[int]] = {}
@@ -233,6 +279,7 @@ def plan_auto_relogin(
             continue
         if requires_manual_resume(record.auto_state, record.step) or record.halt or record.failures >= _MAX_FAILURES:
             skipped[_HALTED] += 1
+            stopped_reasons[stop_reason(record.auto_state, record.step, record.failures, record.has_error)] += 1
             continue
         if not record.credentials_complete:
             skipped[_CREDENTIALS_INCOMPLETE] += 1
@@ -244,7 +291,9 @@ def plan_auto_relogin(
             skipped[_COOLDOWN] += 1
             continue
         plan.append((account.account_id, n))
-    return plan, dict(skipped)
+    if skipped[_AMBIGUOUS_IDENTITY]:
+        stopped_reasons[_AMBIGUOUS_IDENTITY] = skipped[_AMBIGUOUS_IDENTITY]
+    return plan, dict(skipped), dict(stopped_reasons)
 
 
 def auto_relogin_coverage(
@@ -256,7 +305,7 @@ def auto_relogin_coverage(
     now = time.time() if now is None else now
     scheduler = AutoReloginScheduler(store or LocalAutologinStore.from_settings())
     records = scheduler._record_snapshots(now=now)
-    plan, skipped = plan_auto_relogin(accounts, records, now=now)
+    plan, skipped, stopped_reasons = _plan_auto_relogin(accounts, records, now=now)
     links = linked_pool_accounts(accounts, [record for record in records if record.provider == "openai"])
     needs_action = errors = email_code = blocked = 0
     by_status: Counter[AccountStatus] = Counter()
@@ -292,6 +341,7 @@ def auto_relogin_coverage(
         attention_reauth=by_status[AccountStatus.REAUTH_REQUIRED],
         attention_active=by_status[AccountStatus.ACTIVE],
         attention_limited=by_status[AccountStatus.RATE_LIMITED],
+        stopped_reasons=stopped_reasons,
     )
 
 

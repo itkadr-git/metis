@@ -75,6 +75,7 @@ def build_pool_summary(
         autologin_ready_accounts=recovery.ready,
         autologin_pending_accounts=recovery.pending,
         autologin_stopped_accounts=recovery.stopped,
+        autologin_stopped_reasons=recovery.stopped_reasons,
         autologin_attention_accounts=recovery.attention,
         autologin_needs_action_accounts=recovery.needs_action,
         autologin_error_accounts=recovery.errors,

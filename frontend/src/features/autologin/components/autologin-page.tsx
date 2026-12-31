@@ -34,8 +34,10 @@ import {
   submitAutologinPhone,
   submitAutologinSms,
 } from "@/features/autologin/api";
-import { AUTOLOGIN_FILTERS, groupQueue, isRunning, type AutologinFilter } from "@/features/autologin/queue";
+import { EmailRecoveryGroup } from "@/features/autologin/components/email-recovery-group";
+import { AUTOLOGIN_FILTERS, emailRecoveries, groupQueue, isRunning, type AutologinFilter } from "@/features/autologin/queue";
 import type { AutologinAccount, AutologinImportResponse } from "@/features/autologin/schemas";
+import { isStoppedRecovery, signInOutcome } from "@/features/autologin/stop-reasons";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { CursorOnboardForm } from "@/features/provider-accounts/components/cursor-onboard-form";
 import { CURSOR_PROVIDER_KEY } from "@/features/provider-accounts/schemas";
@@ -69,16 +71,6 @@ function loadSeparators() {
 }
 
 export type { AutologinFilter } from "@/features/autologin/queue";
-
-type Translator = ReturnType<typeof useTranslation>["t"];
-
-function accountStopReason(account: AutologinAccount, t: Translator): string | null {
-  const error = account.auto.error || account.error;
-  if (error) return error;
-  if (account.auto.halt) return t("autologin.reason.halt");
-  if (account.auto.failures > 0) return t("autologin.reason.failures", { count: account.auto.failures });
-  return null;
-}
 
 type RowAction = { key: string; kind: "select" | "retry" };
 
@@ -124,7 +116,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
   const [importResult, setImportResult] = useState<AutologinImportResponse | null>(null);
   const [phoneDraft, setPhoneDraft] = useState<{ n: number; value: string } | null>(null);
   const [smsDraft, setSmsDraft] = useState<{ n: number; value: string } | null>(null);
-  const [filter, setFilter] = useState<AutologinFilter>("all");
+  const [filter, setFilter] = useState<AutologinFilter | "recovery">("all");
 
   const accountsQuery = useQuery({
     queryKey: ["autologin", "accounts"],
@@ -137,13 +129,15 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
   const groups = useMemo(() => groupQueue(accounts), [accounts]);
   const active = groups.running[0]?.account;
   const nextQueued = groups.queued[0]?.account;
-  const visibleAccounts = groups[filter];
+  const stoppedRecoveries = groups.all.filter(({ account }) => isStoppedRecovery(account));
+  const visibleAccounts = filter === "recovery" ? stoppedRecoveries : groups[filter];
   const defaultAccount = filter === "all"
     ? active ?? nextQueued ?? accounts.find((account) => account.n === rememberedN)
     : undefined;
   const selected = visibleAccounts.find(({ account }) => account.n === selectedN)?.account
     ?? defaultAccount ?? visibleAccounts[0]?.account;
   const running = selected && isRunning(selected);
+  const outcome = selected && signInOutcome(selected, t);
   const phone = phoneDraft && phoneDraft.n === selected?.n ? phoneDraft.value : "";
   const sms = smsDraft && smsDraft.n === selected?.n ? smsDraft.value : "";
 
@@ -273,9 +267,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
     }
   };
 
-  const emailAccounts = accounts.filter((account) =>
-    account.provider === "openai" && account.auto.step === "email_code" && account.emailRecoveryAccountId,
-  );
+  const emailAccounts = emailRecoveries(accounts);
   const poolReauthCount = accountsQuery.data?.poolReauthCount;
   const healthCounts = {
     reauth: poolReauthCount ?? accounts.filter((account) => account.state === "reauth_required").length,
@@ -319,53 +311,10 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
 
   if (showEmail && onRecover) {
     return (
-      <section aria-label={t("autologin.emailGroup.title")} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">{t("autologin.emailGroup.title")} · {emailAccounts.length}</h2>
-          <Button size="sm" variant="outline" onClick={() => setShowEmail(false)}>
-            <ArrowLeft className="size-4" />{t("autologin.emailGroup.back")}
-          </Button>
-        </div>
-        <p className="text-sm text-muted-foreground">{t("autologin.emailGroup.help")}</p>
-        {accountsQuery.isError ? <AlertMessage variant="error">{getErrorMessage(accountsQuery.error)}</AlertMessage>
-          : accountsQuery.isLoading ? <SpinnerBlock />
-          : emailAccounts.length === 0 ? <p className="text-sm">{t("autologin.emailGroup.empty")}</p>
-          : (
-            <ul className="divide-y rounded-xl border bg-card">
-              {emailAccounts.map((account) => {
-                const target = account.emailRecoveryAccountId;
-                if (!target) return null;
-                const waiting = isRunning(account);
-                return (
-                  <li key={account.n} className="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-4">
-                    <div className="min-w-0 space-y-1">
-                      <div className="font-mono text-xs text-muted-foreground">acc{account.n}</div>
-                      <div className="break-all text-sm font-medium">{account.email || account.label}</div>
-                      {waiting && <p className="text-xs text-muted-foreground">{t("autologin.emailGroup.waiting")}</p>}
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      {waiting ? (
-                        <Button size="sm" variant="outline" disabled={busy || accountsQuery.isFetching}
-                          onClick={() => actionMutation.mutate({ kind: "cancel", n: account.n })}>
-                          {t("autologin.emailGroup.stop")}
-                        </Button>
-                      ) : (
-                        <>
-                          <Button size="sm" disabled={busy || accountsQuery.isFetching} onClick={() => onRecover(target, "reauth")}>
-                            {t("autologin.emailGroup.verify")}
-                          </Button>
-                          <Button size="sm" variant="outline" className="text-destructive" disabled={busy || accountsQuery.isFetching} onClick={() => onRecover(target, "remove")}>
-                            {t("autologin.emailGroup.remove")}
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-      </section>
+      <EmailRecoveryGroup rows={emailAccounts} loading={accountsQuery.isLoading}
+        error={accountsQuery.error} busy={busy || accountsQuery.isFetching}
+        onBack={() => setShowEmail(false)} onRecover={onRecover}
+        onCancel={(n) => actionMutation.mutate({ kind: "cancel", n })} />
     );
   }
 
@@ -428,6 +377,14 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
               </>
             )}
           </div>
+          {(stoppedRecoveries.length > 0 || filter === "recovery") && (
+            <Button size="sm" className="h-auto min-h-8 max-w-full whitespace-normal"
+              variant={filter === "recovery" ? "default" : "outline"}
+              aria-pressed={filter === "recovery"}
+              onClick={() => setFilter(filter === "recovery" ? "all" : "recovery")}>
+              {t("autologin.outcome.recovery")} · {stoppedRecoveries.length}
+            </Button>
+          )}
           {onRecover && poolReauthCount !== undefined && (
             <Button size="sm" variant="outline" onClick={() => setShowEmail(true)}>
               {t("autologin.emailGroup.title")} · {emailAccounts.length}
@@ -511,9 +468,11 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
               <h2 className="text-sm font-semibold">{selected ? t("autologin.current.title", { n: selected.n }) : t("autologin.current.none")}</h2>
               <p className="mt-1 break-all text-xs text-muted-foreground">{selected?.email || selected?.label || t("autologin.current.noEmail")}</p>
             </div>
-            {selected ? <Badge variant="outline">{t(`autologin.states.${selected.auto.state === "idle" ? selected.state : selected.auto.state}`, { defaultValue: selected.state })}</Badge> : null}
+            {outcome && <Badge className="max-w-[50%] whitespace-normal" variant="outline">{outcome.label}</Badge>}
           </div>
-          {selected?.error || selected?.auto.error ? <AlertMessage className="mt-3" variant="error">{selected.error || selected.auto.error}</AlertMessage> : null}
+          {outcome?.reason && (outcome.historical
+            ? <p className="mt-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">{outcome.reason}</p>
+            : <AlertMessage className="mt-3 [overflow-wrap:anywhere]" variant="error">{outcome.reason}</AlertMessage>)}
           {selected?.queue ? <p className="mt-3 text-xs">{t("autologin.current.queuePosition", selected.queue)}</p> : null}
           {selected?.userCode && selected.verificationUrl ? (
             <div className="mt-3 rounded-lg bg-muted p-3 text-sm">
@@ -592,16 +551,12 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
         {accountsQuery.isLoading ? <SpinnerBlock /> : (
           <div className="divide-y divide-border/60">
             {visibleAccounts.map(({ account, category }) => {
-              const reason = accountStopReason(account, t);
+              const { reason, label: stateLabel, historical } = signInOutcome(account, t);
               const action = accountRowAction(account);
-              const stateLabel = t(
-                `autologin.states.${account.auto.state === "idle" ? account.state : account.auto.state}`,
-                { defaultValue: account.stateRu || account.state },
-              );
               return (
                 <div
                   key={account.n}
-                  className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3", selected?.n === account.n && "bg-muted/60")}
+                  className={cn("grid grid-cols-1 items-center sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-3", selected?.n === account.n && "bg-muted/60")}
                 >
                   <button
                     type="button"
@@ -615,7 +570,8 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
                         {stateLabel}
                         {account.queue ? ` · ${t("autologin.current.queuePosition", account.queue)}` : ""}
                       </span>
-                      {reason ? <span className="mt-0.5 block truncate text-xs text-destructive">{reason}</span> : null}
+                      {reason && <span className={cn("mt-0.5 block text-xs [overflow-wrap:anywhere]",
+                        historical ? "text-muted-foreground" : "text-destructive")}>{reason}</span>}
                     </span>
                   </button>
                   <div className="flex flex-wrap items-center justify-end gap-2 py-3 pr-4">
@@ -637,7 +593,7 @@ export function AutologinPage({ embedded = false, emailGroup = false, onRecover 
                     ) : null}
                     <Badge
                       className="w-fit"
-                      variant={category === "errors" ? "destructive" : category === "running" ? "default" : "outline"}
+                      variant={category === "errors" && !historical ? "destructive" : category === "running" ? "default" : "outline"}
                     >
                       {stateLabel}
                     </Badge>

@@ -447,7 +447,11 @@ export function AccountsPage() {
             return;
           }
           void deleteMutation
-            .mutateAsync({ accountId: deleteDialog.data, deleteHistory: !emailRecovery && deleteHistory })
+            .mutateAsync({
+              accountId: deleteDialog.data, deleteHistory: !emailRecovery && deleteHistory,
+              ...(emailRecovery ? { expectedStatus: "reauth_required" } : {}),
+            })
+            .catch(() => undefined)
             .finally(() => {
               deleteDialog.hide();
               setDeleteHistory(false);

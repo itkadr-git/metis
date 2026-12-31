@@ -189,6 +189,10 @@ class AccountIdentityConflictError(Exception):
         )
 
 
+class AccountStatusChangedError(Exception):
+    """The account no longer has the status expected for deletion."""
+
+
 class AccountIdentityRelockError(RuntimeError):
     """Raised after identity membership changes across both bounded lock attempts."""
 
@@ -1034,7 +1038,13 @@ class AccountsRepository:
             await self._session.commit()
             return result.scalar_one_or_none() is not None
 
-    async def begin_delete(self, account_id: str, *, delete_history: bool = False) -> bool:
+    async def begin_delete(
+        self,
+        account_id: str,
+        *,
+        delete_history: bool = False,
+        expected_status: AccountStatus | None = None,
+    ) -> bool:
         """Mark an account for background deletion; commits in milliseconds.
 
         Fast path of ``DELETE /api/accounts/{id}``: the account becomes
@@ -1080,16 +1090,13 @@ class AccountsRepository:
         # response. When credentials were replaced WITHOUT clearing the
         # marker (a pre-upgrade replica's replacement), fall through to the
         # full path so an explicit re-delete re-wipes and re-arms.
-        marked_row = (
-            await self._session.execute(
-                select(
-                    Account.delete_requested_at,
-                    Account.access_token_encrypted,
-                    Account.refresh_token_encrypted,
-                    Account.id_token_encrypted,
-                ).where(Account.id == account_id)
-            )
-        ).first()
+        marked_stmt = select(
+            Account.delete_requested_at,
+            Account.access_token_encrypted,
+            Account.refresh_token_encrypted,
+            Account.id_token_encrypted,
+        ).where(Account.id == account_id)
+        marked_row = (await self._session.execute(marked_stmt)).first()
         if (
             marked_row is not None
             and marked_row[0] is not None
@@ -1131,10 +1138,20 @@ class AccountsRepository:
             }
             if seat_user_id is not None:
                 values["chatgpt_user_id"] = seat_user_id
-            result = await self._session.execute(
-                update(Account).where(Account.id == account_id).values(**values).returning(Account.id)
-            )
+            mark = update(Account).where(Account.id == account_id)
+            if expected_status is not None:
+                mark = mark.where(Account.status == expected_status)
+            result = await self._session.execute(mark.values(**values).returning(Account.id))
             updated_id = result.scalar_one_or_none()
+            if updated_id is None and expected_status is not None:
+                # A concurrent delete may have marked the row while we waited for the writer.
+                current = (await self._session.execute(marked_stmt)).first()
+                await self._session.rollback()
+                if current is None:
+                    return False
+                if current[0] is not None and not credentials_replaced_since_wipe(current[1], current[2], current[3]):
+                    return True
+                raise AccountStatusChangedError
             if updated_id is not None:
                 # Same immediate cleanup the DEACTIVATED transition performs:
                 # sticky mappings and bridge sessions must not outlive the

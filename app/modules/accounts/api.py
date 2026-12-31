@@ -25,8 +25,9 @@ from app.core.middleware.multipart_content_encoding import raise_for_unsupported
 from app.core.multipart import ACCOUNT_IMPORT_MULTIPART_POLICY, bounded_multipart_form, read_bounded_upload
 from app.core.multipart_fields import required_upload
 from app.core.upstream_proxy import UpstreamProxyRouteError
+from app.db.models import AccountStatus
 from app.dependencies import AccountsContext, get_accounts_context, get_proxy_service_for_app
-from app.modules.accounts.repository import AccountIdentityConflictError
+from app.modules.accounts.repository import AccountIdentityConflictError, AccountStatusChangedError
 from app.modules.accounts.schemas import (
     AccountAliasRequest,
     AccountAliasResponse,
@@ -526,10 +527,16 @@ async def delete_account(
     request: Request,
     account_id: str,
     delete_history: bool = False,
+    expected_status: AccountStatus | None = None,
     principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
     context: AccountsContext = Depends(get_accounts_context),
 ) -> AccountDeleteResponse:
-    success = await context.service.delete_account(account_id, delete_history=delete_history)
+    try:
+        success = await context.service.delete_account(
+            account_id, delete_history=delete_history, expected_status=expected_status
+        )
+    except AccountStatusChangedError as exc:
+        raise DashboardConflictError("Account status changed", code="account_status_changed") from exc
     if not success:
         raise DashboardNotFoundError("Account not found", code="account_not_found")
     AuditService.log_async(

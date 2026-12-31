@@ -306,6 +306,7 @@ def _account_to_summary(
         seat_type=account.seat_type,
         plan_type=plan_type,
         status=effective_status.value,
+        stored_status=account.status.value if not redact_identity and effective_status != account.status else None,
         routing_policy=_normalize_account_routing_policy(account.routing_policy),
         security_work_authorized=bool(account.security_work_authorized),
         usage=AccountUsage(

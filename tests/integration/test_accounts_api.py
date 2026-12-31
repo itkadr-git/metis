@@ -604,11 +604,19 @@ async def test_update_account_limit_warmup_opt_in(async_client):
 
 
 @pytest.mark.asyncio
-async def test_delete_missing_account_returns_404(async_client):
-    response = await async_client.delete("/api/accounts/missing")
+@pytest.mark.parametrize("params", [{}, {"expected_status": "active"}])
+async def test_delete_missing_account_returns_404(async_client, params):
+    response = await async_client.delete("/api/accounts/missing", params=params)
     assert response.status_code == 404
     payload = response.json()
     assert payload["error"]["code"] == "account_not_found"
+
+
+@pytest.mark.asyncio
+async def test_delete_invalid_expected_status_returns_422(async_client):
+    response = await async_client.delete("/api/accounts/missing?expected_status=unknown")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
 
 
 @pytest.mark.asyncio

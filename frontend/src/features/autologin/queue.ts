@@ -5,6 +5,18 @@ export type AutologinFilter = typeof AUTOLOGIN_FILTERS[number];
 type Category = Exclude<AutologinFilter, "all">;
 type QueueRow = { account: AutologinAccount; category: Category };
 
+export type EmailRecovery = AutologinAccount & { emailRecoveryAccountId: string };
+
+export function emailRecoveries(accounts: AutologinAccount[]) {
+  const rows = accounts.filter((account): account is EmailRecovery =>
+    account.provider === "openai" && account.auto.step === "email_code" && !!account.emailRecoveryAccountId
+    && (account.poolStatus == null || account.poolStatus === "reauth_required"),
+  );
+  const counts = new Map<string, number>();
+  for (const { emailRecoveryAccountId: id } of rows) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return rows.filter((row) => counts.get(row.emailRecoveryAccountId) === 1);
+}
+
 export function isRunning({ auto }: AutologinAccount) {
   return auto.attemptActive || auto.window || auto.state === "auto_login" || auto.state === "running";
 }

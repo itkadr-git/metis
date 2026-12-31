@@ -85,6 +85,10 @@ async def test_autologin_list_filters_connector_only_and_sensitive_fields(async_
                     "access_token": "must-not-leak",
                     "emailRecoveryAccountId": "foreign-target",
                     "email_recovery_account_id": "foreign-target",
+                    "poolStatus": "active",
+                    "pool_status": "reauth_required",
+                    "stopReason": "bad_password",
+                    "stop_reason": "email_code",
                 }
             ],
         },
@@ -96,6 +100,8 @@ async def test_autologin_list_filters_connector_only_and_sensitive_fields(async_
     assert "credentials" not in response.text
     assert "must-not-leak" not in response.text
     assert "foreign-target" not in response.text
+    row = response.json()["accounts"][0]
+    assert {"poolStatus", "pool_status", "stopReason", "stop_reason"}.isdisjoint(row)
     request.assert_awaited_once_with("GET", "/accounts")
 
 
@@ -432,20 +438,92 @@ async def test_email_wait_without_screen_has_same_activity_as_pool(async_client,
     assert response.status_code == 200
     pool = response.json()["summary"]["pool"]
     assert pool["autologinRunningAccounts"] == pool["autologinEmailCodeAccounts"] == 1
-    assert pool["autologinAttentionAccounts"] == 0
+    assert pool["autologinAttentionAccounts"] == pool["autologinStoppedAccounts"] == 0
+    assert pool["autologinStoppedReasons"] == {}
     response = await async_client.get("/api/autologin")
     assert response.status_code == 200
     (row,) = response.json()["accounts"]
     assert row["emailRecoveryAccountId"] == "current"
     assert row["auto"]["window"] is False
     assert row["auto"]["attemptActive"] is True
+    assert row["poolStatus"] == "reauth_required"
+    assert "stopReason" not in row
 
     store.save_state(n, state="parked", step="email_code")
     (held,) = (await async_client.get("/api/autologin")).json()["accounts"]
     assert held["auto"]["attemptActive"] is False
     assert held["auto"]["halt"] is True
     assert held["emailRecoveryAccountId"] == "current"
+    assert held["stopReason"] == "email_code"
     assert not store.queue_items()
+
+
+async def test_stopped_reasons_follow_planner_and_preserve_history(async_client, app_instance, tmp_path, monkeypatch):
+    from app.core.config.settings import get_settings
+    from app.db.models import AccountStatus
+    from app.db.session import SessionLocal
+    from tests.integration.test_dashboard_overview import _make_account
+    from tests.snapshot_helpers import prepare_read_snapshot
+
+    store = LocalAutologinStore(tmp_path / "stops", TokenEncryptor(key=Fernet.generate_key()))
+    client = LocalAutologinClient(store)
+    monkeypatch.setitem(app_instance.dependency_overrides, AutologinClient.from_settings, lambda: client)
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    cases = {
+        "email": dict(state="parked", step="email_code"),
+        "blocked": dict(state="failed", step="account_blocked", failures=3, halt=True),
+        "legacy": dict(state="idle", halt=True, failures=0),
+        "unknown": dict(state="failed", step="private-step", error="private-error", halt=True),
+        "limit": dict(state="failed", failures=3, error="private-error"),
+        "live": dict(state="need_help", step="email_code", halt=True, failures=3),
+        "history": dict(state="failed", step="account_blocked", halt=True),
+        "ambiguous": dict(state="parked", step="email_code"),
+    }
+    async with SessionLocal() as session:
+        for name in cases:
+            status = AccountStatus.ACTIVE if name == "history" else AccountStatus.REAUTH_REQUIRED
+            session.add(_make_account(name, f"{name}@example.org", status=status))
+        await session.commit()
+    for name in [*cases, "ambiguous"]:
+        n = store.create_account(name)
+        store.set_account_email(n, f"{name}@example.org")
+        store.save_state(n, **cases[name])
+        if name == "history":
+            store.mark_onboarding(n, "done", account_id=name)
+
+    response = await async_client.get("/api/autologin")
+    assert response.status_code == 200
+    rows = response.json()["accounts"]
+    assert [row.get("stopReason") for row in rows] == [
+        "email_code",
+        "account_blocked",
+        "no_reason",
+        "other_error",
+        "retry_limit",
+        None,
+        "account_blocked",
+        "email_code",
+        "email_code",
+    ]
+    assert rows[6]["poolStatus"] == "active"
+    assert rows[6]["state"] == "active"
+    assert all("poolStatus" not in row for row in rows[-2:])
+    await prepare_read_snapshot("/api/dashboard/overview")
+    overview = await async_client.get("/api/dashboard/overview?timeframe=1d")
+    assert overview.status_code == 200
+    pool = overview.json()["summary"]["pool"]
+    assert pool["autologinPendingAccounts"] == 1
+    assert pool["autologinStoppedAccounts"] == 6
+    assert "private-" not in json.dumps(pool)
+    assert pool["autologinStoppedReasons"] == {
+        "email_code": 1,
+        "account_blocked": 1,
+        "no_reason": 1,
+        "other_error": 1,
+        "retry_limit": 1,
+        "ambiguous_identity": 1,
+    }
 
 
 async def test_email_recovery_targets_only_current_unambiguous_pool_accounts(
@@ -481,6 +559,18 @@ async def test_email_recovery_targets_only_current_unambiguous_pool_accounts(
     assert response.status_code == 200
     result = response.json()
     assert result["poolReauthCount"] == 4
+    assert [row.get("poolStatus") for row in result["accounts"]] == [
+        "reauth_required",
+        "reauth_required",
+        "active",
+        None,
+        "rate_limited",
+        "reauth_required",
+        None,
+        None,
+    ]
+    assert result["accounts"][5]["stopReason"] == "owner_wait"
+    assert result["accounts"][4]["stopReason"] == "email_code"
     assert not any(row.get("emailRecoveryAccountId") for row in result["accounts"] if row["provider"] != "openai")
     assert [row.get("emailRecoveryAccountId") for row in result["accounts"]] == [
         "first",
@@ -507,6 +597,8 @@ async def test_email_recovery_targets_only_current_unambiguous_pool_accounts(
     assert pool["autologinAttentionAccounts"] == 8
     assert pool["autologinAttentionActiveRecords"] == pool["autologinAttentionLimitedRecords"] == 1
     assert pool["autologinAttentionReauthRecords"] == 3
+    assert pool["autologinStoppedAccounts"] == 4
+    assert pool["autologinStoppedReasons"] == {"email_code": 3, "owner_wait": 1}
     async with SessionLocal() as session:
         from app.db.models import Account
 

@@ -41,8 +41,13 @@ class AutologinAccount(DashboardModel):
     last_ok: float | None = None
 
 
+class AutologinListAccount(AutologinAccount):
+    pool_status: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stop_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class AutologinAccountsResponse(DashboardModel):
-    accounts: list[AutologinAccount] = Field(default_factory=list)
+    accounts: list[AutologinListAccount] = Field(default_factory=list)
     pool_reauth_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 

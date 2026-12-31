@@ -169,10 +169,54 @@ async def _run_one_detach_chunk(account_id: str, *, batch_size: int, delete_hist
 
 
 @pytest.mark.asyncio
-async def test_delete_api_marks_and_hides_immediately(async_client, db_setup):
+async def test_delete_api_rejects_stale_expected_status(async_client, db_setup, monkeypatch):
+    account_id = "acc_bg_recovered"
+    await _seed_account(account_id, log_count=1)
+    key = await async_client.post(
+        "/api/api-keys/", json={"name": "recovered-account-key", "assignedAccountIds": [account_id]}
+    )
+    assert key.status_code == 200
+    assert key.json()["assignedAccountIds"] == [account_id]
+
+    async with SessionLocal() as session:
+        repo = AccountsRepository(session)
+        assert await repo.update_status(account_id, AccountStatus.REAUTH_REQUIRED)
+        assert await repo.update_status(account_id, AccountStatus.ACTIVE)
+    before = await _account_row(account_id)
+    assert before is not None
+    assert before.status is AccountStatus.ACTIVE
+
+    def unexpected_delete_side_effect(*args, **kwargs):
+        pytest.fail("Rejected DELETE must not invalidate routing, wake the drain or audit success")
+
+    monkeypatch.setattr("app.modules.accounts.service.mark_account_routing_unavailable", unexpected_delete_side_effect)
+    monkeypatch.setattr("app.modules.accounts.service.request_account_deletion_run", unexpected_delete_side_effect)
+    monkeypatch.setattr("app.modules.accounts.api.AuditService.log_async", unexpected_delete_side_effect)
+
+    response = await async_client.delete(f"/api/accounts/{account_id}?expected_status=reauth_required")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "account_status_changed"
+
+    after = await _account_row(account_id)
+    assert after is not None
+    assert after.status is AccountStatus.ACTIVE
+    assert after.delete_requested_at is None
+    assert after.access_token_encrypted == before.access_token_encrypted
+    assert after.refresh_token_encrypted == before.refresh_token_encrypted
+    assert after.id_token_encrypted == before.id_token_encrypted
+    assert await _attached_log_count(account_id) == 1
+    keys = await async_client.get("/api/api-keys/")
+    assert keys.status_code == 200
+    assigned_key = next(row for row in keys.json() if row["id"] == key.json()["id"])
+    assert assigned_key["assignedAccountIds"] == [account_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, {"expected_status": "active"}])
+async def test_delete_api_marks_and_hides_immediately(async_client, db_setup, params):
     await _seed_account("acc_bg_mark", log_count=2, usage_count=2)
 
-    delete = await async_client.delete("/api/accounts/acc_bg_mark")
+    delete = await async_client.delete("/api/accounts/acc_bg_mark", params=params)
     assert delete.status_code == 200
     assert delete.json()["status"] == "deleted"
 
@@ -190,7 +234,7 @@ async def test_delete_api_marks_and_hides_immediately(async_client, db_setup):
     assert await _attached_log_count("acc_bg_mark") == 2
 
     # Repeat request is idempotent and does not escalate the frozen variant.
-    repeat = await async_client.delete("/api/accounts/acc_bg_mark?delete_history=true")
+    repeat = await async_client.delete("/api/accounts/acc_bg_mark", params={"delete_history": "true", **params})
     assert repeat.status_code == 200
     row = await _account_row("acc_bg_mark")
     assert row is not None
