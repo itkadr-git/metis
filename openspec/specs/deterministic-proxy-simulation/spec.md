@@ -67,21 +67,15 @@ offsets that reach the account-lease release, the reservation write and the
 window after the settlement transfer, so the outcome is checked against
 production bookkeeping rather than a re-implementation of it.
 
-"Exactly once" for the API-key reservation is judged on the effective
-settlement, the way production judges it: the recorded repository boundary
-MUST model the reservation row's `status == "reserved"` compare-and-set per
-reservation id (the first completed write is the settlement, any later write
-is redundant), MUST run the finalizer's settlement as a detached
+The recorded repository boundary MUST model the reservation row's
+`status == "reserved"` compare-and-set per reservation ID and report redundant
+writes separately from the effective settlement. The checker MUST reject both
+redundant and interrupted writes in every seeded schedule, including an abort
+attempt after finalization. The finalizer's settlement MUST run as a detached
 scheduler-owned write that survives the caller's cancellation like
-`_settle_stream_api_key_usage`, and MUST report the redundant writes in every
-snapshot. Redundant release calls on an already settled reservation are a
-known production behavior of the detach/terminal races and MUST be pinned by a
-strict known-failing test rather than asserted away or folded into the
-invariant; the checker MUST however reject an abort-path write on a
-reservation the finalizer already settled, which is what the post-settlement
-claim guards exist for. The invariant MUST hold under several modelled
-write-latency profiles (uniform, reservation write slower, account-lease
-release slower), so a pass is not an artifact of one timer ordering.
+`_settle_stream_api_key_usage`. These invariants MUST hold under several
+modelled write-latency profiles (uniform, reservation write slower,
+account-lease release slower).
 
 The checker MUST also assert that the released response-create permit is
 observable by a waiting admission request, so the release counters cannot be
@@ -136,13 +130,8 @@ rot.
 
 #### Scenario: Known production redundancy is pinned, not hidden
 
-- **WHEN** a schedule's detach backstop reads the reservation after the
-  terminal path already settled it and issues a second release call
-- **THEN** the checker records the call as redundant (the modelled
-  compare-and-set makes it a no-op) and the schedule still settles exactly once
-- **AND** a strict known-failing test asserts that no schedule issues a
-  redundant release, so a production change that removes the redundancy is
-  reported as an unexpected pass
+- **WHEN** a deliberately faulty release calls the repository twice for one reservation
+- **THEN** the checker rejects the redundant call even though the compare-and-set only changes the counter once
 
 #### Scenario: Pinned dependency defect is reported as known-failing
 

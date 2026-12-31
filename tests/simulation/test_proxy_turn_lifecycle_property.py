@@ -49,23 +49,19 @@ scheduler-owned write like ``_settle_stream_api_key_usage``, and the first
 write to reach a reservation id flips it while later writes are recorded as
 *redundant*: production's ``status == "reserved"`` compare-and-set in
 ``ApiKeysService`` makes them no-ops. "Released exactly once" therefore means
-exactly one effective flip. Pristine production does issue redundant release
-calls in reachable detach/terminal/abort races (the detach decides under
-``pending_lock``, awaits the gate release and only then reads the
-reservation the terminal path may already be settling), so the redundant
-count is reported in every snapshot and pinned by a known-failing test
-rather than folded into the invariant. The modelled write latencies are
-parametrized (``_LATENCY_PROFILES``) so the invariant is not an artifact of
-one timer ordering. Lease releases go through the real
-``WorkAdmissionController`` gate and the request state's own release
+exactly one effective flip. The checker also rejects redundant calls and
+interrupted writes, even when a later attempt settles the right amount.
+The modelled write latencies vary across ``_LATENCY_PROFILES`` so the
+invariant is not an artifact of one timer ordering. Lease releases go through
+the real ``WorkAdmissionController`` gate and the request state's own release
 callbacks.
 
 The canaries at the bottom plant production-shaped bugs (a detach that
 releases ownership it does not hold, an abort path that never settles, a
-dropped reservation release, a post-settlement retry that reacquires, and a
-lease release that re-shields a pending task) and assert that the checker
-rejects each one by the invariant it violates. A checker that cannot catch a
-planted bug proves nothing.
+dropped or duplicated reservation release, a post-settlement retry that
+reacquires, and a lease release that re-shields a pending task) and assert
+that the checker rejects each one by the invariant it violates. A checker
+that cannot catch a planted bug proves nothing.
 """
 
 from __future__ import annotations
@@ -243,10 +239,9 @@ class _RecordingProxyService(proxy_service.ProxyService):
     reservation settlement can be attributed to the production path that
     performed it.
 
-    The reservation boundary keeps production's shape: ``_release_websocket_reservation``
-    awaits its write in the calling task (production's ``anyio`` shield does
-    not stop a raw ``Task.cancel()``, so the write can be interrupted there),
-    while ``_settle_stream_api_key_usage`` spawns the write as a detached
+    The reservation boundary keeps production's shape: the bridge owns the
+    task calling ``_release_websocket_reservation`` during cleanup, while
+    ``_settle_stream_api_key_usage`` spawns the write as a detached
     scheduler-owned task and, when asked to wait, waits under a shield that
     absorbs the caller's cancellation until the write finishes, exactly as
     production does. Every completed write goes through ``_write_reservation``,
@@ -711,6 +706,16 @@ class _DroppedApiKeyReleaseProxyService(_RecordingProxyService):
         del reservation
 
 
+class _RedundantApiKeyReleaseProxyService(_RecordingProxyService):
+    async def _release_websocket_reservation(self, reservation: ApiKeyUsageReservationData | None) -> None:
+        await super()._release_websocket_reservation(reservation)
+        await super()._release_websocket_reservation(reservation)
+
+
+class _RedundantApiKeyReleaseBridgeTurn(_ProductionBridgeTurn):
+    service_class = _RedundantApiKeyReleaseProxyService
+
+
 class _DoubleReleaseOnDetachBridgeTurn(_ProductionBridgeTurn):
     service_class = _DoubleReleaseOnDetachProxyService
 
@@ -846,21 +851,13 @@ def _assert_bridge_turn_invariants(turn: _BridgeTurn, *, seed: int, schedule: Sc
 
     expected_terminal_attempts = sum(event == "upstream_terminal" for event, _delay, _yields, _offset in schedule)
     expected_retry_attempts = sum(event == "retry_request" for event, _delay, _yields, _offset in schedule)
-    # Exactly one production path settled the API-key reservation: the
-    # finalizer, the downstream detach backstop or the shielded abort path.
-    # "Settled" is the effective compare-and-set flip the recording service
-    # models; redundant release calls that hit an already settled reservation
-    # are reported separately (``redundant_reservation_releases``) and pinned
-    # by ``test_bridge_turn_lifecycle_settles_reservation_with_a_single_write``.
+    # The compare-and-set alone would hide a second call or an interrupted write followed by a retry.
     assert len(snapshot.reservation_settlements) == 1, violated("terminal_outcomes")
-    # Settlement transfer is exclusive: once the finalizer settled the
-    # reservation (or handed it to the detached settlement write and cleared
-    # the claim), the shielded abort path must find no claim and leave the
-    # reservation alone. This is what the post-settlement guards implement;
-    # the detach backstop is deliberately not held to it (known-failing pin).
     assert not (
         snapshot.reservation_settlements == ("finalize",) and "abort" in snapshot.redundant_reservation_releases
     ), violated("abort_after_transfer")
+    assert not snapshot.redundant_reservation_releases, violated("redundant_reservation_releases")
+    assert snapshot.interrupted_reservation_writes == 0, violated("interrupted_reservation_writes")
     assert snapshot.finalizations <= 1, violated("finalizations")
     assert snapshot.response_create_releases == 1, violated("response_create_releases")
     assert snapshot.account_releases == 1, violated("account_releases")
@@ -937,31 +934,9 @@ async def test_bridge_turn_lifecycle_seeded_schedules_settle_exactly_once(latenc
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "known production behavior: reachable detach/terminal/abort races issue a second (or third) release call "
-        "for the same reservation; the DB compare-and-set makes it a no-op, so only the redundant round trip "
-        "remains. Flips to XPASS when production settles with a single write; then drop the marker."
-    ),
-)
-async def test_bridge_turn_lifecycle_settles_reservation_with_a_single_write() -> None:
-    """Pins the redundant-release observation so nobody mistakes it for harness rot.
-
-    `_detach_http_bridge_request` decides `detached` under `pending_lock`,
-    awaits the gate release and only then reads `request_state.api_key_reservation`,
-    which the terminal path (draining-branch finalizer or the shielded abort
-    settlement) may already be writing; both paths clear the reservation only
-    after their awaited write returns. The seeded schedules reach that shape
-    under every latency profile.
-    """
-
-    for latency in _LATENCY_PROFILES.values():
-        snapshots = await _check_schedules(_ProductionBridgeTurn, latency=latency)
-        redundant = [
-            snapshot.redundant_reservation_releases for snapshot in snapshots if snapshot.redundant_reservation_releases
-        ]
-        assert not redundant, f"latency={latency} redundant releases in {len(redundant)} schedules: {redundant[:3]}"
+async def test_bridge_turn_lifecycle_checker_catches_redundant_reservation_release() -> None:
+    with pytest.raises(AssertionError, match=r"^violated=redundant_reservation_releases "):
+        await _check_schedules(_RedundantApiKeyReleaseBridgeTurn)
 
 
 @pytest.mark.asyncio
@@ -1001,16 +976,12 @@ async def test_bridge_turn_lifecycle_schedules_exercise_every_settlement_path_an
         snapshot.terminal_cancellations > 0 and snapshot.finalizations == 1 for snapshot in snapshots
     )
     assert cancelled_inside_finalizer >= _SCHEDULE_COUNT // 10, cancelled_inside_finalizer
-    # The cancellation reaches every window of the settlement, not only the
-    # gate/lease release before the first write: inside a reservation write
-    # (production's raw cancel cuts through the anyio shield there) and after
-    # the settlement transfer, where the post-settlement guards are what keep
-    # the abort path from settling again.
+    # Cancellation must reach the write window even though the owned write survives it.
     landings = Counter(landing for snapshot in snapshots for landing in snapshot.cancel_landings)
     assert landings["before_settlement"] >= _SCHEDULE_COUNT // 10, landings
     assert landings["inside_reservation_write"] >= _SCHEDULE_COUNT // 20, landings
     assert landings["after_settlement"] >= _SCHEDULE_COUNT // 20, landings
-    assert sum(snapshot.interrupted_reservation_writes for snapshot in snapshots) >= _SCHEDULE_COUNT // 20
+    assert all(snapshot.interrupted_reservation_writes == 0 for snapshot in snapshots)
     assert any(snapshot.retry_results for snapshot in snapshots)
     assert any(snapshot.admission_waiters_admitted > 1 for snapshot in snapshots)
 

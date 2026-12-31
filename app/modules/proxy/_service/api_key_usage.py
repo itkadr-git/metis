@@ -15,7 +15,7 @@ from app.core.errors import openai_error
 from app.core.exceptions import ProxyAuthError, ProxyRateLimitError
 from app.core.openai.models import CompactResponsePayload
 from app.core.utils.request_id import get_request_id
-from app.core.utils.shared_future import wait_on_shared_future
+from app.core.utils.shared_future import _await_task_deferring_cancellation, wait_on_shared_future
 from app.db.models import Account
 from app.modules.api_keys.service import (
     API_KEY_USAGE_RESERVATION_DEFAULT_INPUT_TOKENS,
@@ -189,8 +189,34 @@ class _ApiKeyUsageMixin:
         request_state: _WebSocketRequestState,
     ) -> None:
         self._cancel_request_state_api_key_reservation_heartbeat(request_state)
-        await self._release_websocket_reservation(request_state.api_key_reservation)
-        request_state.api_key_reservation = None
+        reservation = request_state.api_key_reservation
+
+        async def release() -> None:
+            await self._release_websocket_reservation(reservation)
+            if request_state.api_key_reservation is reservation:
+                request_state.api_key_reservation = None
+                await self._drain_released_request_health(request_state)
+
+        # Detach and terminal cleanup can reach this turn together. Publish the
+        # owner before yielding and join it through the post-commit health drain.
+        task = request_state.api_key_release_task
+        if task is None:
+            if reservation is None or not (
+                request_state.draining_until_terminal or request_state.terminal_settlement_phase == "abandoned"
+            ):
+                await release()
+                return
+            task = scheduler_for(self).create_task(release(), name="http-bridge-reservation-release")
+            request_state.api_key_release_task = task
+        try:
+            _, cancellation = await _await_task_deferring_cancellation(task)
+        finally:
+            if request_state.api_key_release_task is task:
+                request_state.api_key_release_task = None
+        if cancellation is not None:
+            raise cancellation
+
+    async def _drain_released_request_health(self, request_state: _WebSocketRequestState) -> None:
         lifecycle = request_state.deferred_account_backoff_lifecycle
         if lifecycle is not None:
             lifecycle.settlement_confirmed = True

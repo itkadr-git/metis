@@ -69,6 +69,21 @@ A turn received during an idle close may still be awaiting preparation or admiss
 - A DRAINING durable row with a live lease is still owned. Foreign `claim_live_session` and local session create must not steal it, including when forced recovery would otherwise run because the owner endpoint is missing; expired or ownerless DRAINING rows remain recoverable.
 - Hard-affinity retry-circuit evidence is request-lifecycle evidence: retirement counts only while the bridge still owns an eventless pending request. Idle no-pending retirement remains observable but neutral, so routine socket churn cannot manufacture the first strike for a later real timeout.
 
+## Releasing a reservation during HTTP bridge cleanup
+
+[Overlapping bridge cleanup](spec.md#requirement-overlapping-bridge-cleanup-shares-the-api-key-release)
+coordinates the storage call on the request. Holding the session lock while
+waiting for a write would stall other turns. Clearing the reservation before
+the write would leave no recovery path on failure. Instead, competing handlers
+wait for the same task through the deferred health updates. A storage exception
+leaves the reservation available for a later cleanup attempt. The database
+still checks the previous status independently of this in-process coordination.
+
+For example, one key has two outstanding reservations for 100 and 35 tokens.
+If a terminal frame arrives while detach is releasing the second reservation,
+there is one release call. Reserved usage falls from 135 to 100. The first
+request still owns its 100 tokens and can continue using the session.
+
 ## Retry health and reset evidence
 
 HTTP bridge and direct WebSocket retry health use the same parsed reset

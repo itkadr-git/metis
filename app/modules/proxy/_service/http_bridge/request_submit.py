@@ -4239,35 +4239,35 @@ class _HTTPBridgeRequestSubmitMixin:
                 session.upstream_control.retire_after_drain = True
                 detached = True
             self._release_http_bridge_downstream_queue_locked(request_state)
-        await _release_websocket_response_create_gate(
-            request_state, session.response_create_gate, scheduler=scheduler_for(self)
-        )
-        if not detached:
-            if request_state.operation_replay:
-                # Replay requests are delivered from the durable transcript
-                # without entering pending ownership, so the normal detach
-                # branch cannot settle their API-key reservation.
-                self._cancel_request_state_api_key_reservation_heartbeat(request_state)
+        scheduler = scheduler_for(self)
+
+        async def finish_detach() -> None:
+            await _release_websocket_response_create_gate(
+                request_state, session.response_create_gate, scheduler=scheduler
+            )
+            if detached:
+                await self._release_websocket_request_state_reservation(request_state)
+                await self._retire_http_bridge_after_drain_if_ready(session)
+            elif request_state.operation_replay:
+                # Durable transcript replay never entered pending ownership.
                 await self._release_websocket_request_state_reservation(request_state)
                 request_state.api_key_reservation = None
                 request_state.operation_replay = False
-                return False
-            if request_state.terminal_settlement_phase == "abandoned":
-                # Belt-and-braces for issue #1594: terminal bookkeeping
-                # claimed this request out of pending ownership, aborted, and
-                # its shielded abort settlement also failed. Nothing else owns
-                # the reservation any more, so reclaim settlement here instead
-                # of keying solely on pending-deque membership.
-                self._cancel_request_state_api_key_reservation_heartbeat(request_state)
+            elif request_state.terminal_settlement_phase == "abandoned":
+                # Reclaim a failed abort release, never a live terminal claim.
                 await self._release_websocket_request_state_reservation(request_state)
-                request_state.api_key_reservation = None
                 request_state.terminal_settlement_phase = None
-            return False
-        self._cancel_request_state_api_key_reservation_heartbeat(request_state)
-        await self._release_websocket_request_state_reservation(request_state)
-        request_state.api_key_reservation = None
-        await self._retire_http_bridge_after_drain_if_ready(session)
-        return True
+
+        # When detach owns cleanup, cancellation cannot skip the rest of the
+        # sequence after releasing the gate or committing the reservation.
+        if detached or request_state.operation_replay or request_state.terminal_settlement_phase == "abandoned":
+            task = scheduler.create_task(finish_detach(), name="http-bridge-detach")
+            _, cancellation = await _await_task_deferring_cancellation(task)
+            if cancellation is not None:
+                raise cancellation
+        else:
+            await finish_detach()
+        return detached
 
     async def _fail_stale_http_bridge_pending_requests(
         self: Any,
