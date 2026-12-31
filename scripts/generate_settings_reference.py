@@ -132,7 +132,10 @@ _PROCESS_ENV_CONVENTIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "`GITHUB_TOKEN`",
-        "Optional bearer token for the GitHub latest-release version check.",
+        "Optional GitHub token with read access to `itkadr-git/metis` for the "
+        "[stable release check](../../openspec/specs/outbound-http-clients/spec.md"
+        "#requirement-runtime-version-status-checks-latest-github-release). "
+        "If the repository or release is unavailable the dashboard still shows the running version.",
     ),
     (
         "`POD_IP`, `POD_NAME`, `HOSTNAME`, `KUBERNETES_SERVICE_HOST`",

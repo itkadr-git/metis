@@ -241,7 +241,7 @@ async def test_keyed_health_drain_keeps_apply_task_callbacks_bounded():
     edge cancels during a slow penalty write may not grow the owned task's
     callback list (CodeRabbit finding on #1993)."""
 
-    from types import SimpleNamespace
+    from types import MethodType, SimpleNamespace
     from typing import Any, cast
 
     from app.modules.proxy._service import api_key_usage as aku
@@ -258,6 +258,9 @@ async def test_keyed_health_drain_keeps_apply_task_callbacks_bounded():
     )
     request_state = SimpleNamespace(deferred_keyed_stream_health=[penalty])
     fake_self = SimpleNamespace(_handle_stream_error=slow_penalty)
+    fake_self._drain_deferred_keyed_stream_health_penalties = MethodType(
+        aku._ApiKeyUsageMixin._drain_deferred_keyed_stream_health_penalties, fake_self
+    )
 
     waiter = asyncio.create_task(
         aku._ApiKeyUsageMixin._drain_deferred_keyed_stream_health(cast(Any, fake_self), cast(Any, request_state))
@@ -288,7 +291,7 @@ async def test_keyed_health_drain_surfaces_level_cancellation_after_cleanup():
     """The drain's shield blocks level cancellation; the post-shield probe
     must still re-raise it once the queue empties (uniform marker contract)."""
 
-    from types import SimpleNamespace
+    from types import MethodType, SimpleNamespace
     from typing import Any, cast
 
     from app.modules.proxy._service import api_key_usage as aku
@@ -301,6 +304,9 @@ async def test_keyed_health_drain_surfaces_level_cancellation_after_cleanup():
     )
     request_state = SimpleNamespace(deferred_keyed_stream_health=[penalty])
     fake_self = SimpleNamespace(_handle_stream_error=quick_penalty)
+    fake_self._drain_deferred_keyed_stream_health_penalties = MethodType(
+        aku._ApiKeyUsageMixin._drain_deferred_keyed_stream_health_penalties, fake_self
+    )
 
     async def run_in_cancelled_scope() -> None:
         with anyio.CancelScope() as scope:
