@@ -5434,6 +5434,172 @@ async def test_get_or_create_http_bridge_session_honors_passed_prompt_cache_idle
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "stream"),
+    [("/v1/responses", False), ("/v1/responses", True), ("/backend-api/codex/responses", True)],
+)
+@pytest.mark.parametrize("parent", [False, True])
+async def test_http_bridge_pause_during_admission_preserves_owner(
+    async_client, app_instance, monkeypatch, path, parent, stream
+):
+    dashboard = _make_dashboard_settings()
+    dashboard.api_key_auth_enabled = True
+    _install_proxy_settings(
+        monkeypatch,
+        app_settings=_make_app_settings(enabled=True),
+        dashboard_settings=dashboard,
+        admission_wait_timeout_seconds=8.0,
+    )
+    key = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "pause-during-admission",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "daily", "maxValue": 1_000_000}],
+        },
+    )
+    assert key.status_code == 200
+    headers = {"Authorization": f"Bearer {key.json()['key']}"}
+    owner_id = await _import_account(async_client, "bridge_paused_owner", "owner@example.invalid")
+    owner = await _get_account(owner_id)
+    upstream = _FakeBridgeUpstreamWebSocket("resp_owner")
+    alternate = _FakeBridgeUpstreamWebSocket("resp_alternate")
+
+    async def fresh(self, account, **kwargs):
+        return account
+
+    async def connect(headers, access_token, account_id_header, **kwargs):
+        return upstream if account_id_header == owner.chatgpt_account_id else alternate
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fresh)
+    monkeypatch.setattr(proxy_module, "connect_responses_websocket", connect)
+    body = {"model": "gpt-5.1", "instructions": "Reply OK", "input": "first", "prompt_cache_key": "pause-wait"}
+    first = await _collect_sse_events(async_client, path, json_body={**body, "stream": True}, headers=headers)
+    assert first[-1]["response"]["id"] == "resp_owner_1"
+    await _import_account(async_client, "bridge_alternative", "alternative@example.invalid")
+    service = get_proxy_service_for_app(app_instance)
+    (bridge,) = [s for s in service._http_bridge_sessions.values() if s.upstream is upstream]
+    gate = bridge.response_create_gate
+    waiting = asyncio.Event()
+    acquire = gate.acquire
+
+    async def observe_gate():
+        waiting.set()
+        return await acquire()
+
+    follow = {**body, "input": "second", "stream": stream}
+    if parent:
+        follow["previous_response_id"] = "resp_owner_1"
+    await asyncio.wait_for(acquire(), timeout=_TEST_SYNC_TIMEOUT_SECONDS)
+    monkeypatch.setattr(gate, "acquire", observe_gate)
+    task = asyncio.create_task(async_client.post(path, json=follow, headers=headers))
+    try:
+        try:
+            await _wait_for_event(waiting)
+            pause = await async_client.post(f"/api/accounts/{owner_id}/pause")
+            assert pause.status_code == 200
+            assert (await _get_account(owner_id)).status == AccountStatus.PAUSED
+            assert not task.done() and len(upstream.sent_text) == 1
+        finally:
+            gate.release()
+        rejected = await asyncio.wait_for(task, timeout=_TEST_SYNC_TIMEOUT_SECONDS)
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert len(upstream.sent_text) == 1 and not alternate.sent_text
+    expected = "previous_response_owner_unavailable" if parent else "preferred_account_unavailable"
+    assert rejected.status_code == (502 if parent else 503)
+    assert rejected.json()["error"]["code"] == expected
+    assert not gate.locked() and not upstream.closed
+    assert not bridge.pending_requests and bridge.queued_request_count == bridge.admission_waiter_count == 0
+    async with SessionLocal() as db:
+        assert sorted(await db.scalars(select(ApiKeyUsageReservation.status))) == ["finalized", "released"]
+        errors = (await db.scalars(select(RequestLog).where(RequestLog.status == "error"))).all()
+        assert [(row.account_id, row.error_code) for row in errors] == [(None, expected)]
+
+    resume = await async_client.post(f"/api/accounts/{owner_id}/reactivate")
+    assert resume.status_code == 200
+    retried = await async_client.post(path, json=follow, headers=headers)
+    assert retried.status_code == 200 and "resp_owner_2" in retried.text
+    assert len(upstream.sent_text) == 2 and not alternate.sent_text
+    if parent:
+        assert json.loads(upstream.sent_text[-1])["previous_response_id"] == "resp_owner_1"
+
+
+@pytest.mark.asyncio
+async def test_http_bridge_new_account_absent_from_routing_snapshot(async_client, monkeypatch):
+    from app.modules.proxy.account_cache import RoutingAvailabilityCache
+
+    _install_bridge_settings(monkeypatch, enabled=True)
+    replica = RoutingAvailabilityCache()
+    await replica.refresh_from_db()
+    owner_id = await _import_account(async_client, "bridge_recent", "recent@example.invalid")
+    owner = await _get_account(owner_id)
+    monkeypatch.setattr("app.modules.proxy.account_cache._routing_availability_cache", replica)
+    assert replica.is_unavailable(owner_id)
+    observe = AsyncMock(wraps=replica.observe_missing_status)
+    monkeypatch.setattr(replica, "observe_missing_status", observe)
+    upstream = _FakeBridgeUpstreamWebSocket()
+    _install_codex_prewarm_bridge_fakes(monkeypatch, account=owner, fake_upstream=upstream)
+    body = {"model": "gpt-5.1", "instructions": "Reply OK", "input": "first", "prompt_cache_key": "recent-import"}
+    first = await async_client.post("/v1/responses", json=body)
+    assert first.status_code == 200
+    follow = await async_client.post(
+        "/v1/responses", json={**body, "input": "next", "previous_response_id": first.json()["id"]}
+    )
+    assert follow.status_code == 200 and follow.json()["id"] == "resp_bridge_2"
+    observe.assert_awaited_once_with(owner_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["prewarm", "retry"])
+async def test_http_bridge_pause_at_last_preflight_blocks_internal_send(async_client, app_instance, monkeypatch, phase):
+    prewarm = phase == "prewarm"
+    _install_bridge_settings_with_limits(monkeypatch, enabled=True, codex_prewarm_dashboard=prewarm)
+    owner_id = await _import_account(async_client, "bridge_preflight", "preflight@example.invalid")
+    first = _PrewarmingBridgeUpstreamWebSocket() if prewarm else _PrecreatedCloseUpstreamWebSocket()
+    replacement = _FakeBridgeUpstreamWebSocket()
+    connections = []
+    checks = 0
+    original_dispatch = http_bridge_request_submit_module.record_context_dispatch
+
+    async def fresh(self, account, **kwargs):
+        return account
+
+    async def connect(headers, access_token, account_id_header, **kwargs):
+        connections.append(account_id_header)
+        return first if len(connections) == 1 else replacement
+
+    async def pause_before_send(*args, **kwargs):
+        nonlocal checks
+        await original_dispatch(*args, **kwargs)
+        checks += 1
+        if checks == (1 if prewarm else 2):
+            pause = await async_client.post(f"/api/accounts/{owner_id}/pause")
+            assert pause.status_code == 200
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fresh)
+    monkeypatch.setattr(proxy_module, "connect_responses_websocket", connect)
+    monkeypatch.setattr(http_bridge_request_submit_module, "record_context_dispatch", pause_before_send)
+    response = await async_client.post(
+        "/v1/responses",
+        headers={"x-codex-turn-state": "turn_state_pause_prewarm"} if prewarm else {},
+        json={"model": "gpt-5.4", "instructions": "Reply OK", "input": "first", "prompt_cache_key": "pause-internal"},
+    )
+    assert (await _get_account(owner_id)).status == AccountStatus.PAUSED
+    assert len(connections) == (1 if prewarm else 2)
+    assert len(first.sent_text) == (0 if prewarm else 1)
+    assert not replacement.sent_text
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "preferred_account_unavailable"
+    service = get_proxy_service_for_app(app_instance)
+    for bridge in service._http_bridge_sessions.values():
+        assert not bridge.pending_requests and not bridge.response_create_gate.locked()
+        assert bridge.queued_request_count == bridge.admission_waiter_count == 0
+
+
+@pytest.mark.asyncio
 async def test_v1_responses_http_bridge_reuses_upstream_websocket_and_preserves_previous_response_id(
     async_client,
     monkeypatch,

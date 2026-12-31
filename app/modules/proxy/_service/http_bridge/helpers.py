@@ -110,6 +110,7 @@ from app.modules.proxy._service.compact import (
     _sticky_key_from_compact_payload as _sticky_key_from_compact_payload,
 )
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
+from app.modules.proxy._service.http_bridge.service_stubs import _raise_proxy_budget_exhausted
 from app.modules.proxy._service.observability import (
     _hash_identifier as _hash_identifier,
 )
@@ -196,7 +197,7 @@ from app.modules.proxy._service.warmup import (
 from app.modules.proxy._service.warmup import (
     _WarmupUsageSnapshot as _WarmupUsageSnapshot,
 )
-from app.modules.proxy.account_cache import is_account_routing_unavailable
+from app.modules.proxy.account_cache import get_routing_availability_cache, is_account_routing_unavailable
 from app.modules.proxy.account_eligibility import reauth_account_is_routing_blocked
 from app.modules.proxy.affinity import (
     _AffinityPolicy,
@@ -1313,6 +1314,18 @@ async def _open_http_bridge_upstream_with_budget(
     request_state: _WebSocketRequestState,
     timeout_seconds: float,
 ) -> UpstreamWebSocket:
+    # A peer may select a fresh import before it observes the routing snapshot update.
+    if is_account_routing_unavailable(account.id):
+        clock = clock_for(service)
+        deadline = clock.monotonic() + timeout_seconds
+        try:
+            with scheduler_for(service).fail_after(timeout_seconds):
+                await get_routing_availability_cache().observe_missing_status(account.id)
+        except TimeoutError:
+            _raise_proxy_budget_exhausted()
+        timeout_seconds = deadline - clock.monotonic()
+        if timeout_seconds <= 0:
+            _raise_proxy_budget_exhausted()
     return await _call_with_supported_optional_kwargs(
         service._open_upstream_websocket_with_budget,
         account,
@@ -5243,6 +5256,24 @@ def _http_bridge_previous_response_owner_unavailable_error() -> ProxyResponseErr
             error_type="server_error",
         ),
     )
+
+
+class _HTTPBridgeDispatchBlocked(ProxyResponseError):
+    """The selected account became unavailable before this frame reached the transport."""
+
+    def __init__(self, request_state: _WebSocketRequestState) -> None:
+        anchored = (
+            request_state.previous_response_id is not None and not request_state.proxy_injected_previous_response_id
+        )
+        super().__init__(
+            502 if anchored else 503,
+            openai_error(
+                "previous_response_owner_unavailable" if anchored else "preferred_account_unavailable",
+                "The bridge account is unavailable; retry after it is reactivated.",
+                error_type="server_error",
+            ),
+            local_pre_dispatch_refusal=request_state.response_create_attempt_count == 0,
+        )
 
 
 class _HTTPBridgeOwnerRecoveryBlocked(ProxyResponseError):

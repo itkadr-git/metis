@@ -123,6 +123,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_request_state_holds_safe_replay,
     _http_bridge_retry_circuit_attempt_selection_for_pending_requests,
     _http_bridge_unclaimed_recovery_checkpoint,
+    _HTTPBridgeDispatchBlocked,
     _HTTPBridgeEventQueue,
     _log_http_bridge_event,
     _record_continuity_fail_closed,
@@ -242,6 +243,7 @@ from app.modules.proxy._service.warmup import (
 from app.modules.proxy._service.warmup import (
     _WarmupUsageSnapshot as _WarmupUsageSnapshot,
 )
+from app.modules.proxy.account_cache import is_account_routing_unavailable
 from app.modules.proxy.affinity import (
     _AffinityPolicy,
     _extract_model_class,
@@ -1071,9 +1073,14 @@ async def _send_http_bridge_request_text_with_archive_id(
     # Pre-send ownership fence only: participation is recorded after the first
     # upstream event confirms the request, so a failed or cancelled send (or a
     # prewarm) can never leave a false history participant behind.
+    if is_account_routing_unavailable(session.account.id):
+        raise _HTTPBridgeDispatchBlocked(request_state)
     await record_context_dispatch(
         request_state.context_dispatch, session.api_key, session.account.id, record_participant=False
     )
+    # The ownership write can yield to a pause. Keep the final check and send marker synchronous.
+    if is_account_routing_unavailable(session.account.id):
+        raise _HTTPBridgeDispatchBlocked(request_state)
     if on_send_started is not None:
         on_send_started()
     token = set_request_id(request_state.archive_request_id)
@@ -3220,6 +3227,9 @@ class _HTTPBridgeRequestSubmitMixin:
                             on_send_started=mark_upstream_send_started,
                             clock=clock,
                         )
+                    except _HTTPBridgeDispatchBlocked:
+                        # Nothing reached the socket; older responses still own it.
+                        raise
                     except BaseException as exc:
                         request_state.recovery_attempt_dispatched = upstream_send_started
                         request_state.operation_dispatched = (
@@ -3251,11 +3261,18 @@ class _HTTPBridgeRequestSubmitMixin:
                     request_state.recovery_attempt_dispatched = True
                     request_state.operation_dispatched = request_state.operation_id is not None
                     session.last_used_at = clock.monotonic()
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, _HTTPBridgeDispatchBlocked) as interruption:
                     if recovery_receipt is not None and not upstream_send_started:
-                        session.closed = True
                         session.upstream_control.reconnect_requested = True
                         session.upstream_control.retire_after_drain = True
+                        if isinstance(interruption, _HTTPBridgeDispatchBlocked):
+                            # Remove the provisional routing aliases but let prior responses drain.
+                            async with self._http_bridge_lock:
+                                self._detach_http_bridge_session_locked(
+                                    session.key, expected_session=session, mark_closed=False
+                                )
+                        else:
+                            session.closed = True
                         async with session.recovery_alias_lock:
                             try:
                                 (
@@ -3268,7 +3285,7 @@ class _HTTPBridgeRequestSubmitMixin:
                             except Exception:
                                 rolled_back = False
                                 logger.warning(
-                                    "Failed to roll back cancelled HTTP bridge recovery alias",
+                                    "Failed to roll back unsent HTTP bridge recovery alias",
                                     exc_info=True,
                                 )
                             if not rolled_back:
@@ -3654,7 +3671,6 @@ class _HTTPBridgeRequestSubmitMixin:
             )
             gate_acquired = False
             request_enqueued = False
-            warmup_send_started = False
             local_delivery_failure = False
             try:
                 event_queue = warmup_state.event_queue
@@ -3707,7 +3723,6 @@ class _HTTPBridgeRequestSubmitMixin:
                     async with session.pending_lock:
                         session.pending_requests.append(warmup_state)
                     request_enqueued = True
-                    warmup_send_started = True
                     await _send_http_bridge_request_text_with_archive_id(
                         session, warmup_state, warmup_text, clock=clock
                     )
@@ -3797,7 +3812,7 @@ class _HTTPBridgeRequestSubmitMixin:
                 error = _parse_openai_error(exc.payload)
                 code = _normalize_error_code(error.code if error else None, error.type if error else None)
                 _revoke_http_bridge_event_queue(warmup_state)
-                if local_delivery_failure and warmup_send_started:
+                if local_delivery_failure:
                     # The warmup request was sent upstream and lost output locally
                     # before upstream terminated. Fence the socket so a late
                     # warmup terminal cannot claim a sibling on this session.
@@ -3813,12 +3828,11 @@ class _HTTPBridgeRequestSubmitMixin:
                 )
                 if (
                     local_delivery_failure
-                    and warmup_send_started
                     and session.upstream_control.retire_after_drain
                     and not session.upstream_close_attempted
                 ):
                     await self._retire_http_bridge_after_drain_if_ready(session)
-                if is_local_overload_error_code(code):
+                if isinstance(exc, _HTTPBridgeDispatchBlocked) or is_local_overload_error_code(code):
                     session.prewarmed = False
                     request_state.prewarm_latency_ms = int(max(0.0, clock.monotonic() - prewarm_started_at) * 1000)
                     request_state.prewarm_status = "skipped"
@@ -3831,7 +3845,7 @@ class _HTTPBridgeRequestSubmitMixin:
                 raise
             except BaseException:
                 _revoke_http_bridge_event_queue(warmup_state)
-                if warmup_send_started:
+                if warmup_state.response_create_attempt_count > 0:
                     session.closed = True
                     session.upstream_control.reconnect_requested = True
                     session.upstream_control.retire_after_drain = True
@@ -3850,7 +3864,7 @@ class _HTTPBridgeRequestSubmitMixin:
                 )
                 await _await_task_deferring_cancellation(cleanup_task)
                 if (
-                    warmup_send_started
+                    warmup_state.response_create_attempt_count > 0
                     and session.upstream_control.retire_after_drain
                     and not session.upstream_close_attempted
                 ):
@@ -4950,7 +4964,7 @@ class _HTTPBridgeRequestSubmitMixin:
             # failure instead of falling back to the earlier close reason.
             raise
         except ProxyResponseError as exc:
-            if _http_bridge_is_previous_response_owner_unavailable(exc):
+            if isinstance(exc, _HTTPBridgeDispatchBlocked) or _http_bridge_is_previous_response_owner_unavailable(exc):
                 raise
             logger.warning("HTTP bridge retry on fresh upstream failed", exc_info=True)
             return False
@@ -5611,7 +5625,9 @@ class _HTTPBridgeRequestSubmitMixin:
         except Exception as exc:
             if admitted_failures is not None:
                 admitted_failures.append(exc)
-            if isinstance(exc, ProxyResponseError) and _http_bridge_is_previous_response_owner_unavailable(exc):
+            if isinstance(exc, _HTTPBridgeDispatchBlocked) or (
+                isinstance(exc, ProxyResponseError) and _http_bridge_is_previous_response_owner_unavailable(exc)
+            ):
                 # Reconnect tears down the old socket before reporting that a
                 # continuity-bound owner cannot be reached. Keep that
                 # classification through the reader's retirement funnel: the
@@ -5619,6 +5635,9 @@ class _HTTPBridgeRequestSubmitMixin:
                 # be charged as a ``stream_incomplete`` strike after the
                 # half-open probe has already been returned.
                 _disarm_response_create_attempt(request_state)
+                if restart_reader and isinstance(exc, _HTTPBridgeDispatchBlocked):
+                    # The idle consumer owns terminal delivery, not a second cooldown/replay cycle.
+                    raise
             (
                 request_state.error_http_status_override,
                 request_state.error_code_override,

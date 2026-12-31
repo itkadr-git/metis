@@ -128,6 +128,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_should_rollover_after_context_overflow,
     _http_bridge_turn_state_alias_key,
     _http_bridge_turn_state_anchor_for_owner_failure,
+    _HTTPBridgeDispatchBlocked,
     _HTTPBridgeInlineImageAdmission,
     _HTTPBridgeOwnerRecoveryBlocked,
     _inline_image_too_large_error_envelope,
@@ -1680,7 +1681,7 @@ class _HTTPBridgeStreamingMixin:
                     # the very error rate this row exists to show.
                     bridge_error_code, bridge_error_message = _proxy_error_code_message(exc)
                     if bridge_error_code in _HTTP_BRIDGE_CONTINUITY_OWNER_ERROR_CODES or isinstance(
-                        exc, _DeadClientAnchorError
+                        exc, (_DeadClientAnchorError, _HTTPBridgeDispatchBlocked)
                     ):
                         useragent, useragent_group, conversation_id = _request_log_client_fields(headers)
                         await self._write_stream_preflight_error(
@@ -5975,6 +5976,14 @@ class _HTTPBridgeStreamingMixin:
                         previous_close_generation=close_generation,
                     )
                 return retried, None
+            except _HTTPBridgeDispatchBlocked as exc:
+                code, message = _proxy_error_code_message(exc)
+                terminal = response_failed_event(
+                    code or "preferred_account_unavailable",
+                    message or "The bridge account is unavailable.",
+                    response_id=downstream_response_id,
+                )
+                return False, format_sse_event(cast(Mapping[str, JsonValue], terminal))
             except UpstreamWebSocketTransportError as exc:
                 if PROMETHEUS_AVAILABLE and stream_idle_timeout_total is not None:
                     stream_idle_timeout_total.labels(surface="http_bridge_eventless").inc()

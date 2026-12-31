@@ -3391,6 +3391,69 @@ async def test_process_http_bridge_upstream_text_anchors_deferred_reasoning_prel
 
 
 @pytest.mark.asyncio
+async def test_http_bridge_missing_account_observation_uses_connect_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _make_bridge_session()
+    connect = AsyncMock()
+    observe = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(http_bridge_helpers_module, "is_account_routing_unavailable", lambda _: True)
+    monkeypatch.setattr(
+        http_bridge_helpers_module,
+        "get_routing_availability_cache",
+        lambda: SimpleNamespace(observe_missing_status=observe),
+    )
+    with pytest.raises(ProxyResponseError) as rejected:
+        await http_bridge_helpers_module._open_http_bridge_upstream_with_budget(
+            cast(Any, SimpleNamespace(_open_upstream_websocket_with_budget=connect)),
+            session.account,
+            {},
+            request_state=_make_eventless_http_bridge_owner(),
+            timeout_seconds=0.5,
+        )
+    assert rejected.value.status_code == 502
+    assert rejected.value.payload["error"]["code"] == "upstream_request_timeout"
+    observe.assert_awaited_once_with(session.account.id)
+    connect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_http_bridge_account_blocked_during_dispatch_preflight_does_not_start_send(
+    monkeypatch: pytest.MonkeyPatch, retry: bool
+) -> None:
+    session = _make_bridge_session()
+    state = _make_eventless_http_bridge_owner()
+    state.response_create_sent_at = None
+    send = AsyncMock()
+    session.upstream = cast(UpstreamWebSocket, SimpleNamespace(send_text=send, close=AsyncMock()))
+    start = Mock()
+    if retry:
+        await http_bridge_request_submit_module._send_http_bridge_request_text_with_archive_id(session, state, "first")
+        send.reset_mock()
+        session.upstream_reader_wakeup.clear()
+    prior_attempt = state.response_create_attempt
+    prior_sent_at = state.response_create_sent_at
+
+    async def pause_during_ownership_check(*args: Any, **kwargs: Any) -> None:
+        mark_account_routing_unavailable(session.account.id)
+
+    monkeypatch.setattr(http_bridge_request_submit_module, "record_context_dispatch", pause_during_ownership_check)
+    try:
+        with pytest.raises(ProxyResponseError) as rejected:
+            await http_bridge_request_submit_module._send_http_bridge_request_text_with_archive_id(
+                session, state, "blocked", on_send_started=start
+            )
+        assert rejected.value.local_pre_dispatch_refusal is (not retry)
+        assert state.response_create_attempt_count == int(retry)
+        assert state.response_create_attempt is prior_attempt
+        assert state.response_create_sent_at == prior_sent_at
+        assert not session.upstream_reader_wakeup.is_set()
+        send.assert_not_awaited()
+        start.assert_not_called()
+    finally:
+        clear_account_routing_unavailable(session.account.id)
+
+
+@pytest.mark.asyncio
 async def test_http_bridge_send_replaces_timestamp_and_wakes_existing_reader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -12213,7 +12276,15 @@ async def test_http_bridge_account_capacity_wait_sends_keepalive_instead_of_idle
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["transport", "reader", "reader-after-cooldown", "reader-deadline", "reader-1011", "reader-terminal-settlement"],
+    [
+        "transport",
+        "paused",
+        "reader",
+        "reader-after-cooldown",
+        "reader-deadline",
+        "reader-1011",
+        "reader-terminal-settlement",
+    ],
 )
 async def test_http_bridge_idle_recovery_outcome(
     monkeypatch: pytest.MonkeyPatch,
@@ -12274,7 +12345,10 @@ async def test_http_bridge_idle_recovery_outcome(
         error_code="proxy_network_unavailable",
     )
     retry_precreated = AsyncMock(side_effect=retry_error)
-    if case not in {"transport", "reader-1011"}:
+    if case == "paused":
+        request_state.response_create_attempt_count = 1
+        retry_precreated = AsyncMock(side_effect=http_bridge_helpers_module._HTTPBridgeDispatchBlocked(request_state))
+    elif case not in {"transport", "reader-1011"}:
         queue = request_state.event_queue
         assert queue is not None
         request_state.fresh_upstream_request_is_retry_safe = True
@@ -12408,6 +12482,10 @@ async def test_http_bridge_idle_recovery_outcome(
     assert isinstance(response, dict)
     error = response["error"]
     assert isinstance(error, dict)
+    if case == "paused":
+        assert error["code"] == "preferred_account_unavailable"
+        assert not cast(Any, service)._http_bridge_retry_circuits
+        return
     if case == "reader-terminal-settlement":
         assert error["code"] == "stream_incomplete"
         return
@@ -34404,7 +34482,10 @@ async def test_recovery_submit_owner_fence_rejection_retires_before_send() -> No
 
 
 @pytest.mark.asyncio
-async def test_recovery_submit_cancellation_after_alias_commit_restores_previous_owner() -> None:
+@pytest.mark.parametrize("pause_with_sibling", [False, True], ids=["cancel", "pause-with-sibling"])
+async def test_recovery_submit_interruption_after_alias_commit_restores_previous_owner(
+    pause_with_sibling: bool,
+) -> None:
     scheduler = _RecordingVirtualScheduler(VirtualClock())
     service = proxy_service.ProxyService(cast(Any, nullcontext()), scheduler=scheduler)
     key = _make_account_neutral_replay_session_key("alias-commit-cancel")
@@ -34467,24 +34548,47 @@ async def test_recovery_submit_cancellation_after_alias_commit_restores_previous
         skip_request_log=True,
     )
 
+    sibling = _visible_sibling_bridge_request_state() if pause_with_sibling else None
+    if sibling is not None:
+        session.pending_requests.append(sibling)
+        session.queued_request_count = 1
     submit = asyncio.create_task(
         service._submit_http_bridge_request(
             session,
             request_state=request_state,
             text_data=request_state.request_text or "{}",
-            queue_limit=1,
+            queue_limit=2,
             recovery_turn_state="http_turn_commit_cancel",
         )
     )
     try:
         await asyncio.wait_for(alias_committed.wait(), timeout=1.0)
-        submit.cancel()
-        await asyncio.sleep(0)
-        assert not submit.done()
-        release_registration.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(submit, timeout=1.0)
+        if sibling is not None:
+            mark_account_routing_unavailable(session.account.id)
+            release_registration.set()
+            with pytest.raises(ProxyResponseError) as rejected:
+                await asyncio.wait_for(submit, timeout=1.0)
+            assert rejected.value.payload["error"]["code"] == "preferred_account_unavailable"
+            close.assert_not_awaited()
+            release_live_session.assert_not_awaited()
+            assert not session.closed and session.upstream_control.retire_after_drain
+            assert key not in service._http_bridge_sessions
+            assert service._http_bridge_detached_sessions[id(session)] is session
+            assert list(session.pending_requests) == [sibling] and session.queued_request_count == 1
+            assert sibling.event_queue is not None and sibling.event_queue.empty()
+            session.pending_requests.popleft()
+            session.queued_request_count = 0
+            assert await service._retire_http_bridge_after_drain_if_ready(session)
+        else:
+            submit.cancel()
+            await asyncio.sleep(0)
+            assert not submit.done()
+            release_registration.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(submit, timeout=1.0)
     finally:
+        if sibling is not None:
+            clear_account_routing_unavailable(session.account.id)
         release_registration.set()
         if not submit.done():
             submit.cancel()

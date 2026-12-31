@@ -212,3 +212,20 @@ For example, after account A completes response R, pausing A rejects a new
 finish. Reactivating A lets the client retry the same delta and parent on the
 same socket. The rejection releases only that request's reservations; it does
 not move the conversation to another account or add an account-health penalty.
+
+## Pausing a queued HTTP bridge turn
+
+A bridge may select an open socket on A and then wait for admission or a
+context-ownership write. The account object on that socket can still say
+`ACTIVE` after the pause API has committed. The final check uses the same
+routing cache as lookup and runs after those waits, before the transport
+attempt is recorded. Cross-replica visibility follows the invalidation bus.
+If another replica just imported A, opening a connection can reconcile an
+absent snapshot entry once, within the connection budget. A newer pause or
+deletion remains authoritative. Subsequent sends only read the cache.
+
+For example, a continuation of response R queued behind an earlier turn on A
+can be refused even with B available. Keeping the parent and returning only
+the unsent turn's reservation lets the client resume on A without retransmitting
+history. If a retry is blocked, an earlier send may already have reached the
+provider; the local refusal applies only to the new frame.

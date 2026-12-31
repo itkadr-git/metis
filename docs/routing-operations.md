@@ -64,3 +64,9 @@ available for normal eligibility checks again. If it needs reauthentication,
 use **Re-authenticate**; repeated refresh attempts cannot repair a revoked
 single-use token. Pausing an owner may prevent its hard continuations from
 running until it is resumed or repaired.
+
+The [HTTP bridge](https://github.com/itkadr-git/metis/tree/feature/metis-1.31.0/openspec/specs/account-routing)
+checks availability again before sending a queued turn. If **Pause** takes effect while the turn
+waits, the client receives `previous_response_owner_unavailable` for an explicit
+parent or `preferred_account_unavailable` for a cache preference. After **Resume**,
+retry the same turn with its original parent. Requests already sent can finish.
