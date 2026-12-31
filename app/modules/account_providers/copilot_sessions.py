@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
 from uuid import uuid4
 
-from copilot import CopilotClient, CreateSessionOptions, ResumeSessionOptions, RuntimeConnection
+from copilot import (
+    ClientGitHubOptions,
+    CopilotClient,
+    CreateSessionOptions,
+    GitHubTokenProvider,
+    GitHubTokenProviderArgs,
+    GitHubTokenResult,
+    ResumeSessionOptions,
+    RuntimeConnection,
+)
 from copilot.rpc import AccountGetQuotaRequest, PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session_events import (
     AssistantMessageData,
@@ -25,6 +37,7 @@ from app.core.crypto import TokenEncryptor
 from app.core.exceptions import (
     AppError,
     DashboardAuthError,
+    DashboardConflictError,
     DashboardNotFoundError,
     DashboardPermissionError,
     DashboardServiceUnavailableError,
@@ -35,6 +48,8 @@ from app.db.session import SessionLocal
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import ProviderAccountRepository
 from app.modules.account_providers.states import ProviderAccountState
+
+logger = logging.getLogger(__name__)
 
 _ACTIVE = "active"
 _CANCELLED = "cancelled"
@@ -171,9 +186,18 @@ def _approve_marker(
     return PermissionDecisionReject(feedback="Only the echo_marker tool is allowed")
 
 
-def _new_sdk_client(*, base_directory: str, session_idle_timeout_seconds: int) -> CopilotClient:
+class _ClientFactory(Protocol):
+    def __call__(
+        self, *, base_directory: str, session_idle_timeout_seconds: int, github: ClientGitHubOptions
+    ) -> CopilotClient: ...
+
+
+def _new_sdk_client(
+    *, base_directory: str, session_idle_timeout_seconds: int, github: ClientGitHubOptions
+) -> CopilotClient:
     return CopilotClient(
         mode="empty",
+        github=github,
         runtime=RuntimeConnection.for_default(
             base_directory=base_directory,
             session_idle_timeout_seconds=session_idle_timeout_seconds,
@@ -181,20 +205,48 @@ def _new_sdk_client(*, base_directory: str, session_idle_timeout_seconds: int) -
     )
 
 
+async def _stop_client(client: CopilotClient) -> None:
+    try:
+        await client.stop()
+    except Exception:
+        logger.warning("Copilot SDK graceful shutdown failed; forcing cleanup")
+        try:
+            await client.force_stop()
+        except Exception:
+            logger.error("Copilot SDK force-stop failed")
+
+
 class CopilotSessionManager:
-    def __init__(self, client_factory: Callable[..., CopilotClient] = _new_sdk_client) -> None:
+    def __init__(self, client_factory: _ClientFactory = _new_sdk_client) -> None:
         self._client_factory = client_factory
 
-    def _client(self, owner_user_id: str, account: ProviderAccount | None = None) -> CopilotClient:
+    @asynccontextmanager
+    async def _client(
+        self, owner_user_id: str, *, catalog_account: ProviderAccount | None = None
+    ) -> AsyncGenerator[CopilotClient]:
         namespace = hashlib.sha256(f"metis:copilot:runtime:v1\0{owner_user_id}".encode()).hexdigest()[:32]
-        kwargs: dict[str, object] = {}
-        if account is not None:
-            kwargs["github"] = {"token": TokenEncryptor().decrypt(account.access_token_encrypted)}
-        return self._client_factory(
-            base_directory=str(get_settings().data_dir / "copilot" / namespace),
-            session_idle_timeout_seconds=_IDLE_SECONDS,
-            **kwargs,
-        )
+        github = ClientGitHubOptions(use_logged_in_user=False)
+        client = None
+        try:
+            try:
+                if catalog_account is not None:
+                    github["token"] = TokenEncryptor().decrypt(catalog_account.access_token_encrypted)
+                client = self._client_factory(
+                    base_directory=str(get_settings().data_dir / "copilot" / namespace),
+                    session_idle_timeout_seconds=_IDLE_SECONDS,
+                    github=github,
+                )
+                await client.start()
+            except AppError:
+                raise
+            except Exception:
+                raise DashboardServiceUnavailableError(
+                    "Copilot runtime could not start", code="copilot_runtime_unavailable"
+                ) from None
+            yield client
+        finally:
+            if client is not None:
+                await _stop_client(client)
 
     async def _owned_account(self, account_key: str, owner_user_id: str) -> ProviderAccount:
         async with SessionLocal() as db:
@@ -211,8 +263,22 @@ class CopilotSessionManager:
             raise DashboardAuthError("Copilot access token expired", code="copilot_access_expired")
         return account
 
-    async def _check_quota(self, client: CopilotClient, account_key: str, owner_user_id: str) -> None:
+    async def _session_grant(self, account_key: str, owner_user_id: str) -> tuple[ProviderAccount, int]:
         account = await self._account(account_key, owner_user_id)
+        remaining = (
+            int((account.access_expires_at - utcnow()).total_seconds())
+            if account.access_expires_at is not None
+            else 8 * 60 * 60
+        )
+        if remaining <= 3600:
+            raise DashboardConflictError(
+                "Copilot requires more than one hour of remaining access. Authorize this account again.",
+                code="copilot_access_renewal_required",
+            )
+        return account, remaining
+
+    async def _check_quota(self, client: CopilotClient, account_key: str, owner_user_id: str) -> None:
+        account, _ = await self._session_grant(account_key, owner_user_id)
         try:
             response = await client.rpc.account.get_quota(
                 AccountGetQuotaRequest(git_hub_token=TokenEncryptor().decrypt(account.access_token_encrypted))
@@ -235,15 +301,10 @@ class CopilotSessionManager:
             "Copilot premium-interactions quota is exhausted", code="copilot_quota_exhausted"
         )
 
-    def _token_provider(self, account_key: str, owner_user_id: str) -> Callable[..., Awaitable[dict[str, object]]]:
-        async def provide(_args: dict[str, object]) -> dict[str, object]:
-            account = await self._account(account_key, owner_user_id)
+    def _token_provider(self, account_key: str, owner_user_id: str) -> GitHubTokenProvider:
+        async def provide(_args: GitHubTokenProviderArgs) -> GitHubTokenResult:
+            account, remaining = await self._session_grant(account_key, owner_user_id)
             token = TokenEncryptor().decrypt(account.access_token_encrypted)
-            remaining = (
-                max(1, int((account.access_expires_at - utcnow()).total_seconds()))
-                if account.access_expires_at is not None
-                else 8 * 60 * 60
-            )
             return {"kind": "token", "accessToken": token, "expiresIn": remaining}
 
         return provide
@@ -253,6 +314,7 @@ class CopilotSessionManager:
             "model": model,
             "github": {"token_provider": self._token_provider(account.account_key, owner_user_id)},
             "tools": {
+                "available_tools": ["custom:echo_marker"],
                 "definitions": [
                     Tool(
                         name="echo_marker",
@@ -264,7 +326,7 @@ class CopilotSessionManager:
                         },
                         handler=_echo_marker,
                     )
-                ]
+                ],
             },
             "permissions": {"on_request": _approve_marker},
         }
@@ -279,20 +341,18 @@ class CopilotSessionManager:
         return ResumeSessionOptions(**self._options_dict(account, owner_user_id, model))
 
     async def create(self, account_key: str, owner_user_id: str, model: str) -> CopilotSessionRecord:
-        account = await self._account(account_key, owner_user_id)
+        account, _ = await self._session_grant(account_key, owner_user_id)
         session_id = uuid4().hex
-        client = self._client(owner_user_id)
-        try:
+        async with self._client(owner_user_id) as client:
             await self._check_quota(client, account.account_key, owner_user_id)
-            await client.create_session(**self._create_options(account, owner_user_id, session_id, model))
-        except AppError:
-            raise
-        except Exception:
-            raise DashboardServiceUnavailableError(
-                "Copilot session could not be created", code="copilot_session_unavailable"
-            ) from None
-        finally:
-            await client.stop()
+            try:
+                await client.create_session(**self._create_options(account, owner_user_id, session_id, model))
+            except AppError:
+                raise
+            except Exception:
+                raise DashboardServiceUnavailableError(
+                    "Copilot session could not be created", code="copilot_session_unavailable"
+                ) from None
         async with SessionLocal() as db:
             return await CopilotSessionRepository(db).create(session_id, account, model)
 
@@ -301,11 +361,10 @@ class CopilotSessionManager:
             record = await CopilotSessionRepository(db).get_for_owner(session_id, owner_user_id)
         if record is None or record.state != _ACTIVE:
             raise DashboardNotFoundError("Copilot session not found", code="copilot_session_not_found")
-        account = await self._account(record.account_key, owner_user_id)
-        client = self._client(owner_user_id)
+        account, _ = await self._session_grant(record.account_key, owner_user_id)
         usage_snapshot: CopilotUsageSnapshot | None = None
         usage_error: str | None = None
-        try:
+        async with self._client(owner_user_id) as client:
             await self._check_quota(client, account.account_key, owner_user_id)
             try:
                 session = await client.resume_session(
@@ -344,8 +403,6 @@ class CopilotSessionManager:
                 usage_snapshot = _usage_snapshot(await session.rpc.usage.get_metrics())
             except Exception:
                 usage_error = _USAGE_UNAVAILABLE
-        finally:
-            await client.stop()
         async with SessionLocal() as db:
             current = await CopilotSessionRepository(db).get_for_owner(session_id, owner_user_id)
             if current is None:
@@ -367,16 +424,20 @@ class CopilotSessionManager:
             raise DashboardNotFoundError("Copilot session not found", code="copilot_session_not_found")
         if record.state == _CANCELLED:
             return record
-        account = await self._account(record.account_key, owner_user_id)
-        client = self._client(owner_user_id)
-        try:
-            session = await client.resume_session(
-                record.id, **self._resume_options(account, owner_user_id, record.model)
-            )
-            await session.abort()
-            await client.delete_session(record.id)
-        finally:
-            await client.stop()
+        account, _ = await self._session_grant(record.account_key, owner_user_id)
+        async with self._client(owner_user_id) as client:
+            try:
+                session = await client.resume_session(
+                    record.id, **self._resume_options(account, owner_user_id, record.model)
+                )
+                await session.abort()
+                await client.delete_session(record.id)
+            except AppError:
+                raise
+            except Exception:
+                raise DashboardServiceUnavailableError(
+                    "Copilot cancellation could not be confirmed", code="copilot_cancel_unavailable"
+                ) from None
         async with SessionLocal() as db:
             current = await CopilotSessionRepository(db).get_for_owner(session_id, owner_user_id)
             if current is None:
@@ -385,12 +446,16 @@ class CopilotSessionManager:
 
     async def list_models(self, account_key: str, owner_user_id: str) -> list[CopilotModelResult]:
         account = await self._account(account_key, owner_user_id)
-        client = self._client(owner_user_id, account)
-        try:
-            models = await client.list_models()
-        finally:
-            await client.stop()
-        return [CopilotModelResult(model.id) for model in models if isinstance(model.id, str) and model.id]
+        async with self._client(owner_user_id, catalog_account=account) as client:
+            try:
+                models = await client.list_models()
+            except AppError:
+                raise
+            except Exception:
+                raise DashboardServiceUnavailableError(
+                    "Copilot model catalog is unavailable", code="copilot_catalog_unavailable"
+                ) from None
+            return [CopilotModelResult(model.id) for model in models if isinstance(model.id, str) and model.id]
 
     async def usage(self, account_key: str, owner_user_id: str) -> CopilotOwnerUsageResult:
         await self._owned_account(account_key, owner_user_id)

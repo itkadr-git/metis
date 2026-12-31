@@ -1,6 +1,6 @@
 # GitHub Copilot onboarding
 
-Metis supports user-bound GitHub device onboarding for a later user-scoped Copilot SDK adapter. Onboarding proves the GitHub user and required organization; it does not enable model serving, shared pooling or paid overages.
+Metis supports user-bound GitHub device onboarding and owner-scoped Copilot SDK sessions. Onboarding verifies the GitHub user and required organization. Model work uses the owner's individual grant and quota.
 
 ## Configure the connector
 
@@ -31,9 +31,11 @@ The [Copilot SDK execution boundary](https://github.com/itkadr-git/metis/blob/fe
 3. Read public model IDs through `GET /api/provider-accounts/copilot/models?accountKey=<stored account key>`. Each catalog uses that account's token.
 4. Cancel through `POST /api/provider-accounts/copilot/sessions/{sessionId}/cancel`. Abort and deletion happen once; later turns are refused.
 
-Only the custom `echo_marker` tool is enabled. No ambient CLI tool, shared runtime token, BYOK or paid overage is enabled. Every operation rechecks ownership, account lifecycle and token expiry before runtime work. Another dashboard user receives safe not-found and cannot resume or cancel the session.
+Session creation and resume both register `echo_marker` and explicitly allow only `custom:echo_marker`. No ambient CLI tool, shared runtime token, BYOK or paid overage is enabled. Every operation rechecks ownership, account lifecycle and token expiry before runtime work. Another dashboard user receives safe not-found and cannot resume or cancel the session.
 
 Before create and turn, the adapter calls `account.getQuota` with the current user's GitHub token. Finite exhausted premium-interactions quota is refused, including when the provider would permit paid overage. `copilot_quota_unavailable` reports a quota read failure without creating or resuming model work; it is not treated as exhaustion. The token provider reloads the current grant on every invocation, so revocation stops new work and successful reauthentication uses the rotated token rather than cached ciphertext. See the official [usage and billing](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) guidance.
+
+The SDK requires more than one hour of remaining token lifetime for a session. If Metis returns `409 copilot_access_renewal_required`, repeat device onboarding as the same owner before creating, resuming or cancelling a session. Verify that the new GitHub grant lasts longer than an hour. Usage history remains available during renewal.
 
 ## Read owner usage
 
@@ -42,6 +44,8 @@ Call `GET /api/provider-accounts/copilot/usage?accountKey=<stored account key>` 
 After each valid assistant response, the adapter reads `session.usage.getMetrics` and replaces the cumulative session snapshot rather than adding it again. A metrics failure returns the assistant response with `usageError=copilot_usage_unavailable`, preserves the previous snapshot and does not repeat the prompt. Missing values remain null. `premiumRequestCost` is a premium-request multiplier and `totalNanoAiu` uses the SDK's nano-AI units; neither is a dollar amount.
 
 ## Handle connection failure
+
+Metis starts a client for each owner operation with CLI auto-login disabled. Catalog clients use the selected owner's GitHub grant. Session clients obtain the grant through the session callback and connect before checking quota. If startup fails, check the installed bundle and runtime directory (`copilot_runtime_unavailable`). A catalog read failure returns `copilot_catalog_unavailable`. If cancellation fails (`copilot_cancel_unavailable`), check the session state in owner usage before retrying. A shutdown failure triggers forced cleanup and preserves the confirmed result. See the [SDK lifecycle contract](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/copilot-session-v1/spec.md#requirement-owner-operations-start-the-authenticated-sdk-client-before-rpc).
 
 A resume failure before prompt submission returns `copilot_resume_unavailable`, leaves the session active and sends no prompt, so a later resume can proceed safely. After prompt submission begins, an SDK exception returns `copilot_turn_unconfirmed`: the adapter attempts abort and deletion independently, marks the session cancelled and never replays that prompt. Later turns are refused and repeated cancellation does not resume the disabled session. Owner usage reports `state=cancelled` and the safe `lastError` without claiming whether the remote turn completed.
 
