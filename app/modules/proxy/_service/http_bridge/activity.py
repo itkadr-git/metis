@@ -15,6 +15,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _raise_http_bridge_incompatible_admission_handoff,
     _record_http_bridge_unanchored_handoff_recovery,
     http_bridge_activity_snapshot_nowait,
+    http_bridge_work_snapshot_nowait,
 )
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
 from app.modules.proxy._service.support import (
@@ -168,6 +169,9 @@ class _HTTPBridgeActivityMixin:
 
     def http_bridge_activity_snapshot_nowait(self: _HTTPBridgeServiceProtocol) -> dict[str, int | bool]:
         return http_bridge_activity_snapshot_nowait(self)
+
+    def http_bridge_work_snapshot_nowait(self: _HTTPBridgeServiceProtocol) -> dict[str, int | bool]:
+        return http_bridge_work_snapshot_nowait(self)
 
     def _http_bridge_pending_count_nowait(
         self: _HTTPBridgeServiceProtocol,

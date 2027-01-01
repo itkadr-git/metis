@@ -106,7 +106,12 @@ async def test_drain_control_requires_loopback_resolved_client(app_instance, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("POST", "/internal/drain/start"), ("POST", "/internal/drain/stop"), ("GET", "/internal/drain/status")],
+    [
+        ("POST", "/internal/drain/start"),
+        ("POST", "/internal/drain/stop"),
+        ("GET", "/internal/drain/status"),
+        ("GET", "/internal/drain/snapshot-check"),
+    ],
 )
 async def test_drain_control_fails_closed_without_raw_peer_capture(method, path):
     app = FastAPI()

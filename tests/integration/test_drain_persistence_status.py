@@ -106,6 +106,8 @@ async def test_drain_status_tracks_real_http_settlement_until_exactly_once_compl
             assert int(status["in_flight"]) >= 1
             assert int(status["http_bridge_pending_or_queued_requests"]) >= 1
             assert status["http_bridge_restart_blocking"] == "true"
+            busy = await client.get("/internal/drain/snapshot-check")
+            assert busy.status_code == 409 and busy.json() == {"status": "blocked", "reason": "requests"}
             assert not request.done()
             assert not upstreams[0].closed
             denied = await client.post("/backend-api/codex/responses", json=body)
@@ -132,6 +134,8 @@ async def test_drain_status_tracks_real_http_settlement_until_exactly_once_compl
             assert settling["request_persistence_pending"] == "1"
             assert settling["http_bridge_pending_or_queued_requests"] == "0"
             assert settling["http_bridge_restart_blocking"] == "false"
+            busy = await client.get("/internal/drain/snapshot-check")
+            assert busy.status_code == 409 and busy.json() == {"status": "blocked", "reason": "persistence"}
             for _ in range(3):
                 polled = (await client.get("/internal/drain/status")).json()["checks"]
                 assert polled["request_persistence_state"] == "pending"
@@ -149,6 +153,11 @@ async def test_drain_status_tracks_real_http_settlement_until_exactly_once_compl
             assert drained["request_persistence_state"] == "drained"
             assert drained["request_persistence_pending"] == "0"
             assert sum(event["type"] == "response.completed" for event in events) == 1
+            assert (await client.post("/internal/drain/start")).status_code == 200
+            quiet = await client.get("/internal/drain/snapshot-check")
+            assert quiet.status_code == 200 and quiet.json() == {"status": "clear", "reserved": 0, "settling": 0}
+            assert not upstreams[0].closed
+            assert (await client.post("/internal/drain/stop")).status_code == 200
             fresh = await asyncio.wait_for(
                 _collect_sse_events(
                     client,

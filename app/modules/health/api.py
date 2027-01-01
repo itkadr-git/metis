@@ -24,6 +24,7 @@ from app.modules.health.schemas import (
     HealthCheckUnavailableResponse,
     HealthResponse,
 )
+from app.modules.health.snapshot_check import OperatorDrain, check_snapshot_drain
 from app.modules.proxy.ring_membership import RING_STALE_THRESHOLD_SECONDS
 from app.modules.read_snapshots.repository import SnapshotRepository
 
@@ -159,8 +160,12 @@ async def start_internal_drain(request: Request) -> HealthCheckResponse:
         )
 
     proxy_service = getattr(request.app.state, "proxy_service", None)
+    observation = OperatorDrain(effective_deadline, proxy_service) if deadline_monotonic is None else None
+    request.app.state.operator_drain = observation
     if proxy_service is not None and hasattr(proxy_service, "mark_http_bridge_draining"):
-        await proxy_service.mark_http_bridge_draining()
+        marked = await proxy_service.mark_http_bridge_draining()
+        if observation is not None:
+            observation.bridge_marked = marked is True
 
     return HealthCheckResponse(
         status="ok",
@@ -181,7 +186,14 @@ async def stop_internal_drain(request: Request) -> HealthCheckResponse:
     if not shutdown_state.stop_drain():
         raise HTTPException(status_code=409, detail="Process shutdown is already committed")
 
+    request.app.state.operator_drain = None
     return HealthCheckResponse(status="ok", checks={"draining": "false"})
+
+
+@router.get("/internal/drain/snapshot-check", include_in_schema=False)
+async def internal_snapshot_check(request: Request) -> JSONResponse:
+    _require_internal_client(request)
+    return await check_snapshot_drain(request.app.state)
 
 
 @router.get("/internal/drain/status", include_in_schema=False)

@@ -834,6 +834,14 @@ class ApiKeysRepository:
             .values(reserved_delta=reserved_delta)
         )
 
+    async def open_reservation_counts(self) -> tuple[int, int]:
+        status = ApiKeyUsageReservation.status
+        rows = await self._session.execute(
+            select(status, func.count()).where(status.in_(("reserved", "settling"))).group_by(status)
+        )
+        counts = {state: count for state, count in rows}
+        return counts.get("reserved", 0), counts.get("settling", 0)
+
     async def get_usage_reservation(self, reservation_id: str) -> UsageReservationData | None:
         result = await self._session.execute(
             select(ApiKeyUsageReservation)

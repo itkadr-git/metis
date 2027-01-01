@@ -104,6 +104,17 @@ A completed HTTP stream can report `in_flight=0`, zero pending bridge requests, 
 
 Treat absent or unknown observation as unsupported, never as zero. `drained` with count `0` means no registered request-persistence ownership at that instant. It does not certify historical write success or replace admission, bridge and graceful-shutdown controls. Updating a later candidate does not add this observation to an already-running predecessor.
 
+## Check for outstanding work before an upgrade snapshot
+
+During an authorized maintenance window, check each instance over its own loopback interface. Keep new traffic and other writers out of the installation throughout the operation. The [operator check](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/replica-operations/spec.md#requirement-operators-can-check-outstanding-work-before-a-recovery-snapshot) samples local process activity and the database-wide reservation ledger.
+
+1. Start a reversible drain with `POST /internal/drain/start` without a deadline header. Keep the returned deadline in mind. Use `GET /internal/drain/status` for lightweight progress checks.
+2. Call `GET /internal/drain/snapshot-check` before the deadline. Require HTTP 200 and `{"status":"clear","reserved":0,"settling":0}` on each replica. An idle bridge socket can remain open.
+3. For HTTP 409 `blocked`, inspect `reason`. Wait for `requests`, `bridge` or `persistence` work to finish. A registered bridge creation also blocks the check. The lightweight status call can clean up completed creation markers. For `reservations`, check the returned `reserved` and `settling` counts across the database. Investigate outstanding charges before proceeding. For `not_draining`, `drain_changed`, `drain_expired` or `shutdown_committed`, recheck the maintenance state.
+4. For HTTP 503 `unknown`, inspect the proxy and its drain marker (`activity_unavailable`) or database connectivity and read latency (`ledger_unavailable`). Treat an unsupported endpoint or missing response as inconclusive. To abandon a reversible drain, use `POST /internal/drain/stop`.
+
+The check takes a point-in-time reading. Keep the installation quiescent and reconcile subsequent operations by ID before restoring a snapshot. Snapshot creation and restart are separate operator actions.
+
 ## Auth mode examples
 
 **Authelia / trusted header**

@@ -2294,6 +2294,15 @@ def _plan_http_bridge_pruned_capacity_closes(
 
 def http_bridge_activity_snapshot_nowait(service: Any) -> dict[str, int | bool]:
     inflight_cleanup = _cleanup_http_bridge_inflight_sessions_nowait(service)
+    return {
+        **http_bridge_work_snapshot_nowait(service),
+        "http_bridge_inflight_session_create_oldest_age_seconds": inflight_cleanup["oldest_age_seconds"],
+        "http_bridge_stale_inflight_session_creates": inflight_cleanup["stale"],
+        "http_bridge_cleaned_inflight_session_creates": inflight_cleanup["cleaned"],
+    }
+
+
+def http_bridge_work_snapshot_nowait(service: Any) -> dict[str, int | bool]:
     live_sessions = 0
     pending_or_queued_requests = 0
     pending_unknown_sessions = 0
@@ -2339,9 +2348,6 @@ def http_bridge_activity_snapshot_nowait(service: Any) -> dict[str, int | bool]:
         "http_bridge_pending_or_queued_requests": pending_or_queued_requests,
         "http_bridge_pending_unknown_sessions": pending_unknown_sessions,
         "http_bridge_inflight_session_creates": inflight_session_creates,
-        "http_bridge_inflight_session_create_oldest_age_seconds": inflight_cleanup["oldest_age_seconds"],
-        "http_bridge_stale_inflight_session_creates": inflight_cleanup["stale"],
-        "http_bridge_cleaned_inflight_session_creates": inflight_cleanup["cleaned"],
         "http_bridge_background_cleanup_tasks": active_cleanup_tasks,
         "http_bridge_active": bridge_active,
         "http_bridge_restart_blocking": restart_blocking,

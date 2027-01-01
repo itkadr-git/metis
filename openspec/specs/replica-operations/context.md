@@ -114,6 +114,12 @@ If cleanup ignores cancellation, the launcher forces that captured signal, or SI
 programmatic shutdown, instead of returning an unbounded task to asyncio runner teardown. The
 65-second default adds three seconds of launch headroom above the enforced minimum.
 
+## Operator snapshot check
+
+The [operator check](spec.md#requirement-operators-can-check-outstanding-work-before-a-recovery-snapshot) complements the [nonblocking status](../proxy-runtime-observability/spec.md#requirement-drain-status-distinguishes-request-persistence-ownership). A closed response can leave a registered finalizer; even after it exits, an open reservation can remain in storage. For example, 60 settled tokens plus 120 reserved and 180 settled tokens yield the same limit counter. Restoring one of those states over the other requires reconciling individual operations.
+
+The separate loopback check observes the same reversible drain and proxy around a bounded aggregate read. An unfinished or failed bridge mark leaves activity unknown. The operator check counts every registered bridge creation without removing markers. The normal lightweight status still performs its existing cleanup. The process counters are local and the ledger covers the whole configured database. The result is a sample, so the operator coordinates writers across replicas and maintains the traffic barrier. The [Docker guide](../../../docs/deployment/docker.md#check-for-outstanding-work-before-an-upgrade-snapshot) describes the sequence.
+
 ## Known limitations (triaged follow-ups)
 
 - **Concurrent cross-replica usage refresh can transiently tear `additional_usage_history`** —

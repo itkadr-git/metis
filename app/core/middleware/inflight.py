@@ -21,6 +21,7 @@ _DRAIN_ALLOWED_HTTP_PATHS = frozenset(
         "/internal/drain/start",
         "/internal/drain/stop",
         "/internal/drain/status",
+        "/internal/drain/snapshot-check",
         "/internal/bridge/responses",
     }
 )
@@ -33,6 +34,7 @@ _IN_FLIGHT_EXCLUDED_HTTP_PATHS = frozenset(
         "/internal/drain/start",
         "/internal/drain/stop",
         "/internal/drain/status",
+        "/internal/drain/snapshot-check",
     }
 )
 
