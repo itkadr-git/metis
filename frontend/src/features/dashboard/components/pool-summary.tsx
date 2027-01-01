@@ -3,9 +3,10 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { POOL_GROUPS, poolAvailability } from "@/features/accounts/pool-availability";
 import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
-import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
 import { useCanReadProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber } from "@/utils/formatters";
@@ -16,17 +17,10 @@ export type PoolSummaryProps = {
 
 type Metric = readonly [label: string, value: number | string | undefined, depth?: 1 | 2];
 
-function PoolMetrics({ rows, highlight }: { rows: readonly Metric[]; highlight?: string }) {
+type MetricLinks = Record<string, string | undefined>;
+
+function PoolMetrics({ rows, highlight, links = {} }: { rows: readonly Metric[]; highlight?: string; links?: MetricLinks }) {
   const { t } = useTranslation();
-  const canWrite = usePermission("accounts:write");
-  const canReadProviders = useCanReadProviderInventory();
-  const links: Record<string, string | undefined> = {
-    autologinEmailCode: "/accounts?autologin=1&group=email",
-    reauth: canWrite ? "/accounts?provider=codex&issue=reauth" : undefined,
-    rateLimited: canWrite ? "/accounts?provider=codex&issue=limited" : undefined,
-    expired: canWrite ? "/accounts?provider=codex&issue=expired" : undefined,
-    grokReauth: canReadProviders ? "/accounts?provider=grok&issue=reauth" : undefined,
-  };
   return (
     <dl className="space-y-1.5">
       {rows.map(([label, value, depth]) => value === undefined ? null : (
@@ -70,10 +64,21 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
   const { t } = useTranslation();
   const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
   const { notice, records } = signInDetails(pool);
-  const { reauthRoutableAccounts, autologinAttentionReauthRecords, autologinAttentionActiveRecords, autologinAttentionLimitedRecords } = pool;
-  const reauthUnavailable = reauthRoutableAccounts === undefined
-    ? undefined
-    : Math.max(0, pool.reauthRequiredAccounts - reauthRoutableAccounts);
+  const canRead = usePermission("accounts:read");
+  const canWrite = usePermission("accounts:write");
+  const canReadProviders = useCanReadProviderInventory();
+  const canAutologin = useCanOpenAutologin();
+  const links: MetricLinks = {};
+  if (canRead && canWrite) {
+    for (const group of POOL_GROUPS) links[group] = `/accounts?provider=codex&availability=${group}`;
+    links.reauth = "/accounts?provider=codex&issue=reauth";
+    links.rateLimited = "/accounts?provider=codex&issue=limited";
+    links.expired = "/accounts?provider=codex&issue=expired";
+  }
+  if (canRead && canReadProviders) links.grokReauth = "/accounts?provider=grok&issue=reauth";
+  if (canAutologin) links.autologinEmailCode = "/accounts?autologin=1&group=email";
+  const availability = poolAvailability(pool);
+  const { autologinAttentionReauthRecords, autologinAttentionActiveRecords, autologinAttentionLimitedRecords } = pool;
   const otherRecords = pool.autologinAttentionAccounts === undefined || autologinAttentionReauthRecords === undefined
     || autologinAttentionActiveRecords === undefined || autologinAttentionLimitedRecords === undefined
     ? undefined
@@ -102,7 +107,8 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
       rows: [
         ["total", pool.totalAccounts],
         ["active", pool.activeAccounts],
-        ["routable", pool.routableAccounts],
+        ["routable", availability?.routable],
+        ["unavailable", availability?.unavailable],
         ["rateLimited", pool.rateLimitedAccounts],
       ],
     },
@@ -111,8 +117,8 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
       tone: attention ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
       rows: [
         ["reauth", pool.reauthRequiredAccounts],
-        ["reauthRoutable", reauthRoutableAccounts, 1],
-        ["reauthUnavailable", reauthUnavailable, 1],
+        ["reauthRoutable", availability?.reauthRoutable, 1],
+        ["reauthUnavailable", availability?.reauthUnavailable, 1],
         ...recovery,
         ["grokReauth", pool.grokReauthRequiredAccounts],
         ["expired", pool.expiredSubscriptionAccounts],
@@ -143,7 +149,19 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
             <Icon className={cn("size-4 shrink-0", tone)} aria-hidden="true" />
             <h2 className="text-sm font-semibold">{t(`dashboard.pool.${title}`)}</h2>
           </div>
-          <PoolMetrics rows={rows} highlight={tone} />
+          <PoolMetrics rows={rows} highlight={tone} links={links} />
+          {title === "accounts" && (
+            <div className="mt-3 space-y-2 border-t pt-3 text-xs leading-relaxed">
+              {availability?.reauthRoutable ? (
+                <p>{t("dashboard.pool.availabilityEquation", {
+                  active: pool.activeAccounts, overlap: availability.reauthRoutable, eligible: availability.routable,
+                })}</p>
+              ) : null}
+              <p className="text-muted-foreground">
+                {t(availability ? "dashboard.pool.availabilityNote" : "dashboard.pool.availabilityMissing")}
+              </p>
+            </div>
+          )}
           {title === "attention" && (
             <>
               {notice && (
@@ -154,20 +172,24 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
               {!notice && hasBlockerCounts && (
                 <div className="mt-3 border-t pt-3">
                   <h3 className="mb-1.5 text-xs font-medium">{t("dashboard.pool.reauthBlockers")}</h3>
-                  <PoolMetrics rows={[
+                  <PoolMetrics links={links} rows={[
                     ["autologinEmailCode", pool.autologinEmailCodeAccounts],
                     ["autologinBlocked", pool.autologinBlockedAccounts],
                   ]} />
                 </div>
               )}
-              <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-xs">
-                <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts">
-                  {t("dashboard.pool.accountsAction")}
-                </Link>
-                <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts?autologin=1">
-                  {t("dashboard.pool.autologinAction")}
-                </Link>
-              </div>
+              {canRead && (
+                <div className="mt-4 flex flex-wrap gap-x-3 gap-y-2 text-xs">
+                  <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts">
+                    {t("dashboard.pool.accountsAction")}
+                  </Link>
+                  {canAutologin && (
+                    <Link className="font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300" to="/accounts?autologin=1">
+                      {t("dashboard.pool.autologinAction")}
+                    </Link>
+                  )}
+                </div>
+              )}
             </>
           )}
         </section>

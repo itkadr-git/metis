@@ -124,6 +124,58 @@ async def test_dashboard_overview_pool_summary(async_client, db_setup, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_codex_availability_matches_live_list_without_counting_past_signin_errors(
+    async_client, tmp_path, monkeypatch
+):
+    from app.core.balancer import PERMANENT_FAILURE_CODES
+    from app.core.config.settings import get_settings
+    from app.modules.autologin.local.store import LocalAutologinStore
+    from tests.unit.test_proxy_account_eligibility import _jwt
+
+    store = LocalAutologinStore(tmp_path / "availability", TokenEncryptor())
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    n = store.create_account("history")
+    store.set_account_email(n, "active@example.org")
+    store.mark_onboarding(n, "done", account_id="active")
+    store.save_state(n, state="failed", step="account_blocked", halt=True)
+    warning = AccountStatus.REAUTH_REQUIRED
+    statuses = {
+        "active": AccountStatus.ACTIVE,
+        "unknown-expiry": warning,
+        "revoked": warning,
+        "expired": warning,
+        "current": warning,
+        "paused": AccountStatus.PAUSED,
+        "limited": AccountStatus.RATE_LIMITED,
+        "exhausted": AccountStatus.QUOTA_EXCEEDED,
+        "off": AccountStatus.DEACTIVATED,
+    }
+    accounts = {name: _make_account(name, f"{name}@example.org", status=status) for name, status in statuses.items()}
+    accounts["revoked"].deactivation_reason = PERMANENT_FAILURE_CODES["token_revoked"]
+    accounts["current"].deactivation_reason = PERMANENT_FAILURE_CODES["refresh_token_expired"]
+    for name, delta in (("revoked", 3600), ("current", 3600), ("expired", -3600)):
+        accounts[name].access_token_encrypted = TokenEncryptor().encrypt(_jwt(expires_at=int(time.time()) + delta))
+    async with SessionLocal() as db:
+        db.add_all(accounts.values())
+        await db.commit()
+    await prepare_read_snapshot("/api/dashboard/overview")
+    overview = await async_client.get("/api/dashboard/overview")
+    listing = await async_client.get("/api/accounts")
+    assert overview.status_code == listing.status_code == 200
+    pool = overview.json()["summary"]["pool"]
+    assert pool["autologinAttentionActiveRecords"] == 1 and pool["autologinStoppedAccounts"] == 0
+    assert pool["totalAccounts"] == 9 and pool["activeAccounts"] == 1
+    assert pool["reauthRequiredAccounts"] == 4 and pool["reauthRoutableAccounts"] == 2
+    assert all("poolRoutable" not in row for row in overview.json()["accounts"])
+    decisions = {row["accountId"]: row["poolRoutable"] for row in listing.json()["accounts"]}
+    assert decisions.keys() == statuses.keys()
+    assert {name for name, eligible in decisions.items() if eligible} == {"active", "current", "unknown-expiry"}
+    assert sum(decisions.values()) == pool["routableAccounts"] == 3
+    assert not store.queue_items() and not store.current_attempt()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("broken_file", ["registry.json", "queue.json"])
 async def test_dashboard_signin_read_error_and_recovery(async_client, db_setup, tmp_path, monkeypatch, broken_file):
     from app.core.config.settings import get_settings

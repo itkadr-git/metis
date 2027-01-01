@@ -94,6 +94,7 @@ class AccountSummary(DashboardModel):
     routing_policy: str = Field(default="normal", pattern=r"^(normal|burn_first|preserve)$")
     status: str
     stored_status: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    pool_routable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     security_work_authorized: bool = False
     usage: AccountUsage | None = None
     reset_at_primary: datetime | None = None

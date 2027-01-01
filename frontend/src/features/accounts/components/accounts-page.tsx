@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { AccountProviderNavigation } from "@/features/accounts/components/account-provider-navigation";
 import { AccountIssueFilters } from "@/features/accounts/components/account-issue-filters";
 import { ACCOUNT_ISSUES, selectIssueRows } from "@/features/accounts/account-issues";
+import { POOL_GROUPS, poolGroupRows } from "@/features/accounts/pool-availability";
 import { accountScope, useProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { AccountDetail } from "@/features/accounts/components/account-detail";
@@ -39,7 +40,7 @@ import { ROUTING_STRATEGY_LABEL_KEYS } from "@/features/settings/routing-labels"
 import { normalizeStatus } from "@/utils/account-status";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
-import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { ProviderAccountRows } from "@/features/provider-accounts/components/provider-accounts-section";
 
@@ -77,8 +78,14 @@ export function AccountsPage() {
   const scope = inventory.canRead ? requested : "codex";
   const restrictedProvider = scope !== requested && requested !== "all";
   const requestedIssue = ACCOUNT_ISSUES.find((key) => key === searchParams.get("issue"));
-  const issue = searchParams.get("autologin") === "1" || restrictedProvider ? undefined : requestedIssue;
-  const inaccessibleGroup = restrictedProvider && !!requestedIssue;
+  const canWrite = usePermission("accounts:write");
+  const canRead = usePermission("accounts:read");
+  const openingConsole = searchParams.get("autologin") === "1";
+  const issue = openingConsole || restrictedProvider ? undefined : requestedIssue;
+  const groupParam = !openingConsole && !issue ? searchParams.get("availability") : null;
+  const group = POOL_GROUPS.find((name) => name === groupParam);
+  const inaccessibleGroup = (restrictedProvider && !!requestedIssue)
+    || (groupParam !== null && (!group || requested !== "codex" || !canRead || !canWrite));
   const utcDay = new Date().toISOString().slice(0, 10);
   const codexRows = accountsQuery.error ? undefined : accountsQuery.data;
   const { accounts: providerAccounts, geminiOperatorId } = inventory;
@@ -86,20 +93,25 @@ export function AccountsPage() {
     () => selectIssueRows(scope, issue, codexRows, { accounts: providerAccounts, geminiOperatorId }, utcDay),
     [scope, issue, codexRows, providerAccounts, geminiOperatorId, utcDay],
   );
+  const poolRows = useMemo(
+    () => group && !inaccessibleGroup && codexRows ? poolGroupRows(group, codexRows) : undefined,
+    [group, inaccessibleGroup, codexRows],
+  );
   if (inaccessibleGroup) {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold tracking-tight">{t("accounts.page.title")}</h1>
-        <AlertMessage variant="warning">{t("accounts.inventory.noAccess")}</AlertMessage>
+        <AlertMessage variant="warning">{t(groupParam !== null ? "accounts.availability.restricted" : "accounts.inventory.noAccess")}</AlertMessage>
         <Link className="inline-block text-sm font-medium text-primary underline" to="/accounts?provider=codex">
           ChatGPT / Codex
         </Link>
       </div>
     );
   }
-  const showCodex = (scope === "all" || scope === "codex") && (!issue || matching.codexRows?.length !== 0);
+  const showCodex = group ? !!poolRows?.length
+    : (scope === "all" || scope === "codex") && (!issue || matching.codexRows?.length !== 0);
   const providerFirst = !!issue || !!search.trim() || !!inventory.error;
-  const listKey = `${scope}:${issue ?? "all"}`;
+  const listKey = `${scope}:${issue ?? "all"}:${group ?? ""}`;
   const providerRows = scope !== "codex" && (!issue || matching.providers?.length !== 0) && (
     <ProviderAccountRows
       key={`provider:${listKey}`}
@@ -124,6 +136,7 @@ export function AccountsPage() {
           if (next === "all") params.delete("provider");
           else params.set("provider", next);
           params.delete("issue");
+          params.delete("availability");
           setSearchParams(params);
         }}
         search={search}
@@ -136,11 +149,31 @@ export function AccountsPage() {
           const params = new URLSearchParams(searchParams);
           if (next) params.set("issue", next);
           else params.delete("issue");
+          params.delete("availability");
           params.delete("selected");
           setSearch("");
           setSearchParams(params);
         }}
       />
+      {group && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-muted/20 px-3 py-2 text-sm" data-testid="codex-availability">
+          <span className="font-medium">{t(`dashboard.pool.${group}`)}</span>
+          <span role="status" className="text-muted-foreground">
+            {poolRows ? (poolRows.length ? t("accounts.availability.now", { count: poolRows.length }) : t("accounts.list.noMatches"))
+              : codexRows ? t("accounts.availability.missing") : "—"}
+          </span>
+          <Button type="button" size="sm" variant="ghost" className="ms-auto h-auto min-h-9 max-w-full whitespace-normal"
+            onClick={() => {
+              const params = new URLSearchParams(searchParams);
+              params.delete("availability");
+              params.delete("selected");
+              setSearch("");
+              setSearchParams(params);
+            }}>
+            {t("accounts.availability.clear")}
+          </Button>
+        </div>
+      )}
       {accountsQuery.error && (
         <AlertMessage variant="error">
           {t("accounts.inventory.codexFailed")}{" "}
@@ -154,7 +187,7 @@ export function AccountsPage() {
         <CodexAccounts
           key={listKey}
           codex={codex}
-          issueRows={issue ? matching.codexRows : undefined}
+          issueRows={group ? poolRows : issue ? matching.codexRows : undefined}
           search={search}
           onClearSearch={() => setSearch((current) => current === search ? "" : current)}
         />
@@ -202,8 +235,7 @@ function CodexAccounts({ codex, issueRows, search, onClearSearch }: CodexAccount
   } = codex;
   const { settingsQuery } = useSettings();
   const canWrite = usePermission("accounts:write");
-  const role = useAuthStore((state) => state.role);
-  const canAutologin = canWrite && role === "admin";
+  const canAutologin = useCanOpenAutologin();
   const autologinOpen = canAutologin && searchParams.get("autologin") === "1";
   const setAutologinOpen = (open: boolean) => {
     const nextSearchParams = new URLSearchParams(searchParams);

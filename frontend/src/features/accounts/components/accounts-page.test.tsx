@@ -346,6 +346,61 @@ describe("AccountsPage", () => {
     expect(screen.getAllByTestId("provider-account-row")).toHaveLength(2);
   });
 
+  it.each([
+    ["total", ["active", "warning", "expired", "paused"]],
+    ["active", ["active"]], ["routable", ["active", "warning"]], ["unavailable", ["expired", "paused"]],
+    ["reauthRoutable", ["warning"]], ["reauthUnavailable", ["expired"]],
+  ] as const)("opens only the %s Codex pool records without picking a default account", (group, expected) => {
+    mockAccountsQuery([
+      account({ accountId: "active", storedStatus: "active", status: "quota_exceeded", poolRoutable: true }),
+      account({ accountId: "warning", status: "reauth_required", poolRoutable: true }),
+      account({ accountId: "expired", status: "reauth_required", poolRoutable: false }),
+      account({ accountId: "paused", status: "paused", poolRoutable: false }),
+    ]);
+    render(<MemoryRouter initialEntries={[`/accounts?provider=codex&availability=${group}`]}><AccountsPage /></MemoryRouter>);
+    const list = within(screen.getByTestId("account-list-scroll-region"));
+    expect(list.getAllByRole("checkbox")).toHaveLength(expected.length);
+    for (const id of expected) expect(list.getByRole("checkbox", { name: `Select ${id}` })).toBeVisible();
+    expect(screen.getByTestId("provider-tab-codex")).toHaveTextContent("4");
+    expect(screen.getByTestId("account-issue-reauth")).toHaveTextContent("2");
+    expect(screen.queryByText("Local routing observation")).not.toBeInTheDocument();
+  });
+
+  it("distinguishes empty, partial and restricted availability without selecting other rows", () => {
+    const url = "/accounts?provider=codex&availability=reauthUnavailable&selected=working";
+    mockAccountsQuery([account({ accountId: "working", poolRoutable: true })]);
+    const view = render(<MemoryRouter initialEntries={[url]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByText("No matching accounts")).toBeVisible();
+    expect(screen.queryByTestId("accounts-layout")).toBeNull();
+    mockAccountsQuery([account({ status: "reauth_required" })]);
+    view.rerender(<MemoryRouter initialEntries={[url]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByText(/Group data is unavailable/)).toBeVisible();
+    expect(screen.queryByTestId("accounts-layout")).toBeNull();
+    act(() => useAuthStore.setState({ permissions: ["accounts:read:all"] }));
+    expect(screen.getByText(/account management access/)).toBeVisible();
+    expect(screen.queryByTestId("accounts-layout")).toBeNull();
+  });
+
+  it("clears availability and selection when changing issues or providers", async () => {
+    const user = userEvent.setup();
+    mockAccountsQuery([account({ accountId: "healthy", email: "good@example.test", poolRoutable: true }),
+      account({ accountId: "again", status: "reauth_required", poolRoutable: true })]);
+    const current = "/accounts?provider=codex&availability=routable";
+    const view = render(<MemoryRouter initialEntries={[current]}><AccountsPage /></MemoryRouter>);
+    await user.click(screen.getByRole("checkbox", { name: "Select again" }));
+    await user.type(screen.getByPlaceholderText("Search accounts..."), "good");
+    expect(screen.queryByRole("checkbox", { name: "Select again" })).toBeNull();
+    await user.click(screen.getByTestId("account-issue-reauth"));
+    expect(screen.getByRole("checkbox", { name: "Select again" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Select healthy" })).toBeNull();
+    expect(screen.queryByText("Clear availability filter")).toBeNull();
+    view.unmount();
+    render(<MemoryRouter initialEntries={[current]}><AccountsPage /></MemoryRouter>);
+    await user.click(screen.getByTestId("provider-tab-grok"));
+    expect(screen.queryByText("Clear availability filter")).toBeNull();
+    expect(screen.queryByTestId("accounts-layout")).toBeNull();
+  });
+
   it("keeps empty and inaccessible issue links from selecting an unrelated Codex account", () => {
     mockAccountsQuery([account({ accountId: "healthy" })]);
     const view = render(<MemoryRouter initialEntries={["/accounts?provider=grok&issue=reauth&selected=healthy"]}><AccountsPage /></MemoryRouter>);

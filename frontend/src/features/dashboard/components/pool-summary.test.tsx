@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { PoolSummary } from "@/features/dashboard/components/pool-summary";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
-import { ADMIN_PERMISSIONS } from "@/test/mocks/factories";
+import { ADMIN_PERMISSIONS, createSessionUser } from "@/test/mocks/factories";
 import i18n, { SUPPORTED_LANGUAGES } from "@/i18n";
 import { renderWithProviders } from "@/test/utils";
 
@@ -56,11 +56,29 @@ async function openRecords() {
 }
 
 describe("PoolSummary", () => {
+  beforeEach(() => {
+    const previous = useAuthStore.getState();
+    useAuthStore.setState({ initialized: true, authenticated: true, role: "admin", user: null, permissions: ADMIN_PERMISSIONS });
+    onTestFinished(() => useAuthStore.setState(previous));
+  });
+
   it.each(SUPPORTED_LANGUAGES)("defines every pool label in %s", (locale) => {
     const keys = Object.keys(i18n.getResourceBundle("en", "translation")).filter((key) => key.startsWith("dashboard.pool."));
     const labels = i18n.getResourceBundle(locale, "translation");
     for (const key of keys) {
       expect(labels[key], key).toEqual(expect.any(String));
+    }
+  });
+
+  it("shows the Codex split and links pool counts independently of console history", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
+    expect(screen.getByRole("heading", { name: /ChatGPT \/ Codex/ })).toBeVisible();
+    expectCount("Unavailable for routing", "29");
+    expect(screen.getByText(/184 active.*11.*195/)).toBeVisible();
+    for (const [label, group] of [["Total accounts", "total"], ["Active", "active"],
+      ["Eligible for routing", "routable"], ["Unavailable for routing", "unavailable"],
+      ["Still eligible for routing", "reauthRoutable"], ["Unavailable until sign-in", "reauthUnavailable"]]) {
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", `/accounts?provider=codex&availability=${group}`);
     }
   });
 
@@ -112,10 +130,26 @@ describe("PoolSummary", () => {
       const limited = renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
       expect(screen.getByText("Grok reauthentication required").closest("a")).toBeNull();
       expect(screen.getByText("Rate-limited accounts").closest("a")).toBeNull();
+      expect(screen.getByText("Email code needed").closest("a")).toBeNull();
+      expect(screen.getByText("Unavailable for routing").closest("a")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Open automatic sign-in" })).toBeNull();
       limited.unmount();
+      useAuthStore.setState({ permissions: ["dashboard:read:all"] });
+      const dashboardOnly = renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
+      expect(screen.queryByRole("link")).toBeNull();
+      dashboardOnly.unmount();
     } finally {
       view.unmount();
       useAuthStore.setState(previous);
+    }
+  });
+
+  it("keeps Codex groups but hides preset-admin actions from custom roles with write grants", () => {
+    useAuthStore.setState({ user: createSessionUser({ role: { id: "custom", slug: "custom", name: "Custom", kind: "custom" } }) });
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
+    expect(screen.getByRole("link", { name: "Eligible for routing" })).toBeVisible();
+    for (const name of ["Open automatic sign-in", "Email code needed", "Grok reauthentication required"]) {
+      expect(screen.queryByRole("link", { name })).toBeNull();
     }
   });
 
@@ -209,6 +243,15 @@ describe("PoolSummary", () => {
     expectCount("Sign-in credentials missing", "0");
     await openRecords();
     expectCount("Automatic sign-in problems", "0");
+  });
+
+  it("withholds contradictory routing numbers but keeps the recovery details", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, reauthRoutableAccounts: 15 }} />);
+    expect(screen.getByText(/Availability counts are inconsistent/)).toBeVisible();
+    expect(screen.queryByText("Unavailable until sign-in")).toBeNull();
+    expect(screen.queryByText("Eligible for routing")).toBeNull();
+    expectCount("Reauthentication required", "14");
+    expectCount("Automatic sign-in stopped", "11");
   });
 
   it("keeps valid recovery even when console totals disagree", () => {

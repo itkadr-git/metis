@@ -128,6 +128,18 @@ export function usePermission(permission: Permission): boolean {
   return useAuthStore((state) => hasPermission(state.permissions, permission));
 }
 
+export function useIsPresetAdmin() {
+  return useAuthStore((state) => state.authenticated && state.initialized && state.role === "admin"
+    && (!state.user || (state.user.role.kind === "preset" && state.user.role.slug === "admin")));
+}
+
+export function useCanOpenAutologin() {
+  const admin = useIsPresetAdmin();
+  return useAuthStore((state) => admin && hasPermission(state.permissions, "accounts:read")
+    && hasPermission(state.permissions, "accounts:write") && hasPermission(state.permissions, "conversations:read")
+    && state.permissions.includes("write"));
+}
+
 function applySession(set: (next: Partial<AuthState>) => void, session: AuthSession): AuthSession {
   set({
     passwordRequired: session.passwordRequired,

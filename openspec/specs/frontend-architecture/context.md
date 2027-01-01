@@ -175,6 +175,12 @@ The edit form uses one scrolling body for both columns. On compact screens the c
 
 See [the dashboard contract](spec.md) and [account setup](../account-providers/spec.md). After browser approval or personal-key entry, the result and the stored row use the same setup facts. For example, a paused owner can have a successful inventory timestamp and no available models. The assignment step belongs to the key editor; discovery does not issue a test request. Refreshing affected queries keeps the forms and account list aligned after a reconnect or state change. The account row and request details identify the same opaque reference by provider. Copying that reference into request search locates the owner's traffic without displaying their email in history.
 
+## Codex pool availability
+
+The [overview header](spec.md#requirement-dashboard-accounts-section-shows-account-availability-summary) and the pool card use a single snapshot. A quota badge describes current usage; it cannot establish that an account needs sign-in or that its session has stopped working. With 184 active accounts and 11 still eligible among 14 awaiting sign-in, 195 of 224 are eligible and 29 are unavailable. Three of those 29 need sign-in. Historical sign-in alerts cross these categories and are counted separately.
+
+The [live groups](spec.md#requirement-operators-can-inspect-current-codex-eligibility-groups) use `/accounts?provider=codex&availability=…` for `total`, `active`, `routable`, `unavailable`, `reauthRoutable` and `reauthUnavailable`. The account list reuses the access expiry already decoded for the authorized operator. An old server without per-row decisions cannot distinguish usable warnings from blocked ones. Switching to a provider or an issue group removes this filter. The account list refreshes independently of the overview, so its counts can reflect newer changes.
+
 ## Pool recovery actions
 
 The [sign-in notice](spec.md#requirement-pool-attention-explains-unavailable-automatic-sign-in-data) describes an external connector, a local read failure or incomplete details. Earlier snapshots sometimes filled in zeros without measuring. A stopped-reasons map (even an empty map) or a positive recovery or console total is evidence of an earlier measurement. The four counts must still add up: if 18 accounts need sign-in and the breakdown totals 17, the card keeps 18 and points to the console. Valid console totals can still be viewed independently. Snapshot delay uses the existing page notice.

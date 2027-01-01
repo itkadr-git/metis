@@ -88,6 +88,13 @@ def reauth_account_is_routing_blocked(
     )
 
 
+def pool_routable(account: Account, *, access_expires_at: float | None, now: float) -> bool:
+    """Base session eligibility, before model, key, capacity and runtime checks."""
+    return account.status in ROUTABLE_STATUSES and not reauth_account_is_routing_blocked(
+        account.status, account.deactivation_reason, access_expires_at, now=now
+    )
+
+
 def all_accounts_require_reauthentication(
     accounts: Collection[Account],
     encryptor: TokenEncryptor,

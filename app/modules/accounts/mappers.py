@@ -25,6 +25,7 @@ from app.modules.accounts.schemas import (
 )
 from app.modules.proxy._load_balancer.quota_recovery import standard_quota_status_from_account
 from app.modules.proxy._load_balancer.types import RuntimeState
+from app.modules.proxy.account_eligibility import pool_routable
 from app.modules.rate_limit_reset_credits.store import (
     RateLimitResetCreditsSnapshot,
     RateLimitResetCreditsStore,
@@ -293,7 +294,15 @@ def _account_to_summary(
         reset_at_primary = None
         window_minutes_primary = None
 
+    eligible = None
+    if auth_status is not None and not redact_identity:
+        expires_at = auth_status.access.expires_at if auth_status.access else None
+        eligible = pool_routable(
+            account, access_expires_at=expires_at.timestamp() if expires_at is not None else None, now=now_epoch
+        )
+
     return AccountSummary(
+        pool_routable=eligible,
         account_id=account.id,
         chatgpt_account_id=None if redact_identity else account.chatgpt_account_id,
         email=email,

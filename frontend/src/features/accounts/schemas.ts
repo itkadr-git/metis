@@ -97,6 +97,7 @@ export const AccountSummarySchema = z.object({
   routingPolicy: z.enum(["normal", "burn_first", "preserve"]).optional(),
   status: z.string(),
   storedStatus: z.string().optional(),
+  poolRoutable: z.boolean().optional(),
   securityWorkAuthorized: z.boolean().optional(),
   usage: AccountUsageSchema.nullable().optional(),
   resetAtPrimary: z.iso.datetime({ offset: true }).nullable().optional(),

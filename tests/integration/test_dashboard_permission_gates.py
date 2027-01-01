@@ -269,6 +269,7 @@ async def test_guest_reads_masked_account_identity(
     [account] = listing.json()["accounts"]
     assert account["email"] == "a***@example.com"
     assert account["displayName"] == "a***@example.com"
+    assert "poolRoutable" not in account
     assert account["chatgptAccountId"] is None
     assert account["workspaceId"] is None
     assert account["workspaceLabel"] is None

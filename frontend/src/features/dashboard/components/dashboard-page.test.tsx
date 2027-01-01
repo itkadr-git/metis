@@ -104,8 +104,8 @@ vi.mock("@/features/dashboard/components/account-list", () => ({
 }));
 
 vi.mock("@/features/dashboard/components/account-summary-line", () => ({
-  AccountSummaryLine: ({ accounts }: { accounts: Array<{ accountId: string }> }) => {
-    accountSummaryLineSpy(accounts);
+  AccountSummaryLine: ({ accounts, pool }: { accounts: Array<{ accountId: string }>; pool?: unknown }) => {
+    accountSummaryLineSpy(accounts, pool);
     return <div data-testid="account-summary-line">Summary for {accounts.length} accounts</div>;
   },
 }));
@@ -350,6 +350,7 @@ describe("DashboardPage", () => {
     const pool = screen.getByRole("region", { name: "Pool status" });
     expect(pool).toHaveTextContent("Reauthentication required");
     expect(pool).toHaveTextContent("Subscription expired");
+    expect(accountSummaryLineSpy).toHaveBeenCalledWith(overview.accounts, overview.summary.pool);
     expect(pool.compareDocumentPosition(screen.getByTestId("stats-grid")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -722,7 +723,7 @@ describe("DashboardPage", () => {
     expect(within(accountsHeader as HTMLElement).getByTestId("account-summary-line")).toHaveTextContent(
       "Summary for 2 accounts",
     );
-    expect(accountSummaryLineSpy).toHaveBeenCalledWith(overview.accounts);
+    expect(accountSummaryLineSpy).toHaveBeenCalledWith(overview.accounts, overview.summary.pool);
   });
 
   it("defaults the Accounts section to card view", () => {

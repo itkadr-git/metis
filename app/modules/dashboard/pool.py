@@ -8,11 +8,7 @@ from app.db.models import Account, AccountStatus
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.autologin.relogin import AutoReloginCoverage
 from app.modules.dashboard.schemas import AutologinUnavailable, DashboardPoolSummary
-from app.modules.proxy.account_eligibility import (
-    ROUTABLE_STATUSES,
-    account_access_token_expires_at,
-    reauth_account_is_routing_blocked,
-)
+from app.modules.proxy.account_eligibility import account_access_token_expires_at, pool_routable
 
 
 def build_pool_summary(
@@ -36,14 +32,10 @@ def build_pool_summary(
         reauth += status == AccountStatus.REAUTH_REQUIRED
         limited += status == AccountStatus.RATE_LIMITED
         expired += account.subscription_expires_on is not None and account.subscription_expires_on < today
-        if status not in ROUTABLE_STATUSES:
-            continue
-        if status == AccountStatus.REAUTH_REQUIRED and reauth_account_is_routing_blocked(
-            status,
-            account.deactivation_reason,
-            account_access_token_expires_at(account, encryptor),
-            now=now_epoch,
-        ):
+        expires_at = (
+            account_access_token_expires_at(account, encryptor) if status == AccountStatus.REAUTH_REQUIRED else None
+        )
+        if not pool_routable(account, access_expires_at=expires_at, now=now_epoch):
             continue
 
         routable += 1

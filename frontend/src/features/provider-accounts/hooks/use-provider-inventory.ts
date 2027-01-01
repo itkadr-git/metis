@@ -1,4 +1,4 @@
-import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { useAuthStore, useIsPresetAdmin, usePermission } from "@/features/auth/hooks/use-auth";
 import { useProviderAccounts } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import { CURSOR_PROVIDER_KEY, GROK_PROVIDER_KEY, PROVIDER_ACCOUNT_PROVIDERS } from "@/features/provider-accounts/schemas";
 
@@ -10,10 +10,7 @@ export function accountScope(value: string | null): AccountScope {
 }
 
 export function useCanReadProviderInventory() {
-  const admin = useAuthStore((state) =>
-    state.authenticated && state.initialized && state.role === "admin" &&
-    (!state.user || (state.user.role.kind === "preset" && state.user.role.slug === "admin")),
-  );
+  const admin = useIsPresetAdmin();
   return usePermission("conversations:read") && admin;
 }
 

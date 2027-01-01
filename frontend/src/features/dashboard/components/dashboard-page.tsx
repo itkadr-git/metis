@@ -608,7 +608,7 @@ export function DashboardPage() {
             )}>
               <div className="flex min-w-0 flex-wrap items-center gap-3">
                 <h2 className="text-[13px] font-medium uppercase tracking-wider text-muted-foreground">{t("accounts.page.title")}</h2>
-                <AccountSummaryLine accounts={overview?.accounts ?? []} />
+                <AccountSummaryLine accounts={overview?.accounts ?? []} pool={overview?.summary.pool} />
               </div>
               <div className="h-px min-w-8 flex-1 bg-border" />
               <AccountViewModeToggle
