@@ -1454,7 +1454,7 @@ A provider-only view SHALL display that provider's applicable actions and distin
 
 ### Requirement: Current provider issues open the matching account records
 
-Accounts SHALL filter the authorized inventory by reauthentication, rate limit, exhausted quota, expired Codex subscription (UTC), blocked account or model source problem. Each account SHALL count once in the union. Saved counts SHALL remain independent. Historical login attempts and manual pauses alone MUST NOT count as current problems.
+Accounts SHALL filter the authorized inventory by reauthentication, rate limit, exhausted quota, expired Codex subscription (UTC), blocked account or model source problem. Each account SHALL count once in the union. Saved counts SHALL remain independent. Historical login attempts, manual pauses and automatic Grok renewal progress alone MUST NOT count as current problems.
 
 #### Scenario: An operator selects a reason
 
@@ -1475,6 +1475,12 @@ Accounts SHALL filter the authorized inventory by reauthentication, rate limit, 
 - **WHEN** an active provider row has a current setup rejection or a disabled or unconfigured source
 - **THEN** the page separates reauthentication from source configuration and shows the applicable reason for that provider
 - **AND** hidden Gemini setup, an ongoing synchronization and inactive historical rows do not contribute source failures
+
+#### Scenario: Grok renewal progress is selectable
+
+- **WHEN** the operator opens `issue=renewing` or `issue=retry` for Grok
+- **THEN** only matching active rows appear, with separate progress counts outside the attention union and a read-only refresh action
+- **AND** waiting rows show the earliest retry time and neither progress nor manual sign-in offers catalog synchronization
 
 #### Scenario: Inventory becomes incomplete
 

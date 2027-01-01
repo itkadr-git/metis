@@ -58,6 +58,7 @@ from app.modules.model_sources.grok_reconciliation import (
     review_stem,
     source_choice,
 )
+from app.modules.model_sources.grok_recovery import grok_recovery
 from app.modules.model_sources.service import GROK_SUBSCRIPTION_SOURCE_BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -165,17 +166,16 @@ def _setup_status(
     sync: ProviderAccountModelSync | None,
     source_block: GrokSetupStatus | None,
     available: list[str],
+    now: datetime,
 ) -> GrokSetupStatus:
-    if blocked := _account_block(account):
-        return blocked
+    if account.state != ProviderAccountState.ACTIVE.value:
+        return "account_inactive"
     if sync is None or sync.status == "superseded" or account.last_refresh > sync.attempted_at:
         return "not_synced"
     if sync.status == "syncing":
-        return "syncing" if utcnow() - sync.attempted_at < timedelta(minutes=1) else "setup_failed"
+        return "syncing" if now - sync.attempted_at < timedelta(minutes=1) else "setup_failed"
     if sync.status == "catalog_unavailable":
         return "catalog_unavailable"
-    if sync.status == "reauth_required":
-        return "reauth_required"
     if sync.status != "configured":
         return "setup_failed"
     if sync.grant_refreshed_at != account.last_refresh:
@@ -197,13 +197,21 @@ async def grok_source_setups(session: AsyncSession, accounts: Sequence[ProviderA
         for model, upstream in grok_streaming_mappings(source):
             public[upstream].append(model.model)
     results: dict[str, GrokSourceSetup] = {}
+    now = utcnow()
     for key, row in grok_accounts.items():
         sync = syncs.get(key)
+        recovery = grok_recovery(row.state, row.last_refresh, row.access_expires_at, sync, now=now)
         available: list[str] = []
-        if sync and sync.grant_refreshed_at == row.last_refresh and not _account_block(row):
-            available = sorted(name for model in models.get(key, ()) for name in public.get(model, ()))
+        if recovery is not None:
+            status: GrokSetupStatus = "syncing" if recovery.pending else "reauth_required"
+        else:
+            if row.state == ProviderAccountState.ACTIVE.value and sync and sync.grant_refreshed_at == row.last_refresh:
+                available = sorted(name for model in models.get(key, ()) for name in public.get(model, ()))
+            status = _setup_status(row, sync, blocked, available, now)
         results[key] = GrokSourceSetup(
-            status=_setup_status(row, sync, blocked, available),
+            status=status,
+            access_recovery=recovery.reason if recovery else None,
+            retry_not_before=recovery.retry_not_before if recovery else None,
             source_id=source.id if source is not None else None,
             models=available,
             last_success_at=sync.last_success_at if sync else None,

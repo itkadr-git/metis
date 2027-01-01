@@ -112,8 +112,13 @@ class CursorSourceSetup(DashboardModel):
     last_success_at: datetime | None = None
 
 
+type GrokAccessRecovery = Literal["renewing", "retry", "rejected", "unconfirmed", "exhausted"]
+
+
 class GrokSourceSetup(DashboardModel):
     status: GrokSetupStatus
+    access_recovery: GrokAccessRecovery | None = Field(default=None, exclude_if=lambda value: value is None)
+    retry_not_before: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
     source_id: str | None = None
     models: list[str] = Field(default_factory=list)
     last_success_at: datetime | None = None

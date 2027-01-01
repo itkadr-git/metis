@@ -46,13 +46,15 @@ def _valid_until(tokens: xai_oauth.XaiTokens, subject: str) -> datetime | None:
     return expiry if expiry is not None and expiry > utcnow() else None
 
 
-async def _failure(account: ProviderAccount, claim: str, error: xai_oauth.XaiOAuthError, *, retry: bool) -> str:
+async def _failure(
+    account: ProviderAccount, claim: str, error: xai_oauth.XaiOAuthError | None = None, *, retry: bool = False
+) -> str:
     async with get_background_session() as session:
         sync = await GrokCatalogRepository(session).lock_renewal(account, claim)
         if sync is None:
             return "superseded"
-        status = error.status_code
-        if error.code == "invalid_grant" and status in (400, 401, 403):
+        status = error.status_code if error else None
+        if error and error.code == "invalid_grant" and status in (400, 401, 403):
             sync.status = "reauth_required"
             sync.grant_refreshed_at = None
             accounts = ProviderAccountRepository(session, TokenEncryptor())
@@ -64,11 +66,13 @@ async def _failure(account: ProviderAccount, claim: str, error: xai_oauth.XaiOAu
                 expected_provider_project_id=account.provider_project_id,
             )
             return "reauth_required" if applied else "superseded"
-        if retry and status and (status == 429 or 500 <= status < 600):
-            sync.status = "renewal_retry"
+        if status and (status == 429 or 500 <= status < 600):
+            sync.status = "renewal_retry" if retry else "renewal_exhausted"
             sync.attempted_at = utcnow()
             await session.commit()
-            return "retry_later"
+            return "retry_later" if retry else "exhausted"
+        sync.status = "renewal_unconfirmed"
+        await session.commit()
         return "unconfirmed"
 
 
@@ -129,9 +133,18 @@ async def _renew_one(key: str, previous: str, status: str) -> str:
             )
     except xai_oauth.XaiOAuthError as exc:
         return await _failure(account, claim, exc, retry=status != "renewal_retry")
+    except asyncio.CancelledError:
+        try:
+            await _failure(account, claim)
+        except Exception as exc:
+            logger.warning("Grok renewal cleanup failed exception_type=%s", type(exc).__name__)
+        raise
+    except Exception as exc:
+        logger.warning("Grok exchange failed exception_type=%s", type(exc).__name__)
+        return await _failure(account, claim)
     expiry = _valid_until(tokens, subject)
     if expiry is None:
-        return "unconfirmed"
+        return await _failure(account, claim)
     return await _publish(account, claim, tokens, expiry)
 
 

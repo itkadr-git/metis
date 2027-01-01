@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Final
 
 from app.core.openai.exceptions import ClientPayloadError
@@ -7,6 +8,7 @@ from app.core.utils.json_guards import is_json_mapping
 from app.db.models import ModelSource
 
 GROK_MANAGED_SOURCE_ID: Final = "src_grok_subscription"
+GROK_RENEWAL_RETRY_DELAY: Final = timedelta(minutes=5)
 GROK_CACHE_FIELDS: Final = frozenset({"prompt_cache_key", "promptCacheKey"})
 GROK_PROTECTED_FIELDS: Final = GROK_CACHE_FIELDS | frozenset(
     {

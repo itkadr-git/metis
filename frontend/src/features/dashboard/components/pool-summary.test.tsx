@@ -70,6 +70,20 @@ describe("PoolSummary", () => {
     }
   });
 
+  it("links automatic Grok progress separately from manual sign-in", () => {
+    const props = { ...pool, grokRenewingAccounts: 2, grokRetryAccounts: 3 };
+    const view = renderWithProviders(<PoolSummary pool={props} />);
+    expectCount("Grok reauthentication required", "1");
+    for (const [label, issue, count] of [["Grok: renewing access", "renewing", "2"], ["Grok: waiting to retry", "retry", "3"]]) {
+      expectCount(label, count);
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", `/accounts?provider=grok&issue=${issue}`);
+    }
+    view.unmount();
+    useAuthStore.setState({ permissions: ["accounts:read:all"] });
+    renderWithProviders(<PoolSummary pool={props} />);
+    expect(screen.queryByRole("link", { name: /Grok/ })).toBeNull();
+  });
+
   it("shows affected Grok models separately and opens the full provider list", () => {
     const grokUnsupportedModels = ["grok/alpha", "grok/local-name"];
     renderWithProviders(<PoolSummary pool={{ ...pool, grokUnsupportedModels }} />);

@@ -4504,7 +4504,7 @@ The dashboard SHALL resolve Russian and regional Russian language preferences to
 
 ### Requirement: Pool attention shows the recovery action for each account group
 
-The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count each Grok account once if its lifecycle requires reauthentication or if its active grant has a current catalog rejection or a known expiry at or before the overview time. Responses and UI MUST NOT expose credentials or private error bodies.
+The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count each Grok account once for sign-in if its lifecycle requires reauthentication or its active grant has a current catalog rejection or known expiry, except for a current automatic renewal or scheduled retry. Responses and UI MUST NOT expose credentials or private error bodies.
 
 #### Scenario: Automatic and waiting records are visible
 
@@ -4525,8 +4525,14 @@ The pool summary SHALL report ChatGPT reauthentication as ready, pending, stoppe
 #### Scenario: An active Grok grant expires after successful discovery
 
 - **WHEN** an overview is collected at or after the grant deadline
-- **THEN** the account counts once even if its last catalog attempt succeeded or another reason also applies
+- **THEN** the account counts once for sign-in unless a current renewal or retry is pending
 - **AND** a missing deadline, a future deadline or expiry alone on a paused account does not add a recovery request
+
+#### Scenario: Automatic Grok recovery is visible
+
+- **WHEN** a current Grok exchange is in progress or awaiting a retry
+- **THEN** all overview periods report it once in the matching progress group and authorized operators can open the corresponding accounts
+- **AND** older snapshots without these groups remain readable and unsupported models remain visible to authorized operators
 
 #### Scenario: Operator opens the recovery surface
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import Select, and_, literal, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +19,7 @@ from app.modules.account_providers.catalog_repository import CatalogAttempt as C
 from app.modules.account_providers.catalog_repository import ProviderCatalogRepository, model_observations
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.states import ProviderAccountState
-from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
+from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID, GROK_RENEWAL_RETRY_DELAY
 
 _PROVIDER = ProviderKey.GROK.value
 
@@ -46,7 +46,7 @@ class GrokCatalogRepository(ProviderCatalogRepository):
                 Sync.grant_refreshed_at == ProviderAccount.last_refresh,
                 or_(
                     Sync.status.in_(("configured", "catalog_unavailable", "setup_failed")),
-                    and_(Sync.status == "renewal_retry", Sync.attempted_at <= now - timedelta(minutes=5)),
+                    and_(Sync.status == "renewal_retry", Sync.attempted_at <= now - GROK_RENEWAL_RETRY_DELAY),
                 ),
             )
         )

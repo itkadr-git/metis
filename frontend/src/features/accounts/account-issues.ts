@@ -1,11 +1,15 @@
 import type { AccountSummary } from "@/features/accounts/schemas";
 import type { AccountScope, ProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
-import { visibleGeminiSetup, type ProviderAccount } from "@/features/provider-accounts/schemas";
+import { grokProgress, visibleGeminiSetup, type ProviderAccount } from "@/features/provider-accounts/schemas";
 
-export const ACCOUNT_ISSUES = ["attention", "reauth", "limited", "quota", "expired", "blocked", "source"] as const;
+export const ACCOUNT_ISSUES = ["attention", "reauth", "limited", "quota", "expired", "blocked", "source", "renewing", "retry"] as const;
 export type AccountIssue = (typeof ACCOUNT_ISSUES)[number];
 type Reason = Exclude<AccountIssue, "attention">;
 export type IssueCounts = Record<AccountIssue, number>;
+
+export function isProgress(reason: AccountIssue) {
+  return reason === "renewing" || reason === "retry";
+}
 
 export function codexReasons(row: AccountSummary, utcDay: string): Reason[] {
   const reasons: Reason[] = [];
@@ -22,6 +26,8 @@ export function providerReasons(row: ProviderAccount, showGemini: boolean): Reas
   if (row.state === "reauth_required") return ["reauth"];
   if (row.state === "banned") return ["blocked"];
   if (row.state !== "active") return [];
+  const progress = grokProgress(row);
+  if (progress) return [progress];
   const setup = row.provider === "cursor" || row.provider === "grok"
     ? row.sourceSetup : visibleGeminiSetup(row, showGemini);
   switch (setup?.status) {
@@ -44,12 +50,15 @@ export function selectIssueRows(
   inventory: Pick<ProviderInventory, "accounts" | "geminiOperatorId">,
   utcDay: string,
 ) {
-  const counts: IssueCounts = { attention: 0, reauth: 0, limited: 0, quota: 0, expired: 0, blocked: 0, source: 0 };
+  const counts: IssueCounts = {
+    attention: 0, reauth: 0, limited: 0, quota: 0, expired: 0, blocked: 0, source: 0, renewing: 0, retry: 0,
+  };
   function include(reasons: Reason[]) {
-    if (reasons.length) counts.attention += 1;
+    const needsAttention = reasons.some((reason) => !isProgress(reason));
+    if (needsAttention) counts.attention += 1;
     for (const reason of reasons) counts[reason] += 1;
     if (!issue) return true;
-    return issue === "attention" ? reasons.length > 0 : reasons.includes(issue);
+    return issue === "attention" ? needsAttention : reasons.includes(issue);
   }
   const codexRows = scope === "codex" || scope === "all"
     ? codex?.filter((row) => include(codexReasons(row, utcDay))) : [];

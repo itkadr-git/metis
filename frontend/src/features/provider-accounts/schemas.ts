@@ -56,10 +56,12 @@ export const GrokSourceSetupSchema = z.object({
   models: z.array(z.string()),
   lastSuccessAt: z.iso.datetime({ offset: true }).nullable(),
   billing: GrokBillingObservationSchema.nullish(),
+  accessRecovery: z.enum(["renewing", "retry", "rejected", "unconfirmed", "exhausted"]).optional(),
+  retryNotBefore: z.iso.datetime({ offset: true }).optional(),
 });
 export type GrokSourceSetup = z.infer<typeof GrokSourceSetupSchema>;
 
-const CursorSourceSetupSchema = GrokSourceSetupSchema.omit({ billing: true }).extend({
+const CursorSourceSetupSchema = GrokSourceSetupSchema.omit({ billing: true, accessRecovery: true, retryNotBefore: true }).extend({
   status: z.enum([
     "configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required",
   ]),
@@ -151,6 +153,12 @@ export const ProviderAccountSchema = z.object({
   geminiSetup: GeminiSetupSchema.optional().catch(undefined),
 });
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
+
+export function grokProgress(account: ProviderAccount) {
+  const setup = account.sourceSetup;
+  if (account.provider !== GROK_PROVIDER_KEY || account.state !== "active" || setup?.status !== "syncing") return;
+  if (setup.accessRecovery === "renewing" || setup.accessRecovery === "retry") return setup.accessRecovery;
+}
 
 export function visibleGeminiSetup(account: ProviderAccount, authorized: boolean) {
   if (!authorized || account.provider !== "gemini" || !/^gemini-api-[a-f0-9]{32}$/.test(account.accountKey)) return;

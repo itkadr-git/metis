@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { canReviewGrokCatalog, isConfiguredGrokSource } from "@/features/provider-accounts/grok-access";
 import type { GrokSourceSetup } from "@/features/provider-accounts/schemas";
-import { formatPercentNullable } from "@/utils/formatters";
+import { formatDateTimeInline, formatPercentNullable } from "@/utils/formatters";
 
 import { GrokCatalogReviewDialog } from "./grok-catalog-review-dialog";
 
@@ -25,14 +25,27 @@ export function GrokSourceSetupControls({
 }) {
   const { t } = useTranslation();
   const permitted = useAuthStore(canReviewGrokCatalog);
-  const { status } = setup;
+  const { status, accessRecovery, retryNotBefore } = setup;
+  const pending = status === "syncing" && (accessRecovery === "renewing" || accessRecovery === "retry");
+  const terminal = status === "reauth_required" && (accessRecovery === "unconfirmed" || accessRecovery === "exhausted" || accessRecovery === "rejected");
 
   return (
-    <div data-testid="grok-source-setup" className="mt-1 max-w-64 space-y-1 whitespace-normal">
+    <div data-testid="grok-source-setup" className="mt-1 min-w-48 max-w-64 space-y-1 whitespace-normal [overflow-wrap:anywhere]">
       <div role="status" className="space-y-1">
-        <Badge variant="secondary" className="whitespace-normal">
-          {t(`providerAccounts.grokSetup.status.${status}`)}
+        <Badge variant="secondary" className="max-w-full rounded-md whitespace-normal">
+          {pending || terminal
+            ? t(`providerAccounts.grokSetup.recovery.${accessRecovery}`)
+            : t(`providerAccounts.grokSetup.status.${status}`)}
         </Badge>
+        {pending && accessRecovery === "retry" && retryNotBefore && (
+          <p className="text-xs text-muted-foreground">
+            {t("providerAccounts.grokSetup.recovery.earliest")}{" "}
+            <time dateTime={retryNotBefore} data-testid="grok-retry-time">{formatDateTimeInline(retryNotBefore)}</time>
+          </p>
+        )}
+        {status === "reauth_required" && permitted && (
+          <p className="text-xs text-muted-foreground">{t("providerAccounts.grokSetup.recovery.signIn")}</p>
+        )}
         {status === "configured" ? (
           <>
             {setup.models.length ? (
@@ -66,7 +79,7 @@ export function GrokSourceSetupControls({
           </div>
         ) : null}
       </div>
-      {canSync && permitted && (
+      {canSync && permitted && status !== "syncing" && status !== "reauth_required" && (
         <div className="flex flex-wrap gap-1">
           {onReviewAccess && isConfiguredGrokSource(setup) && (
             <Button

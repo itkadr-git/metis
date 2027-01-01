@@ -26,6 +26,12 @@ The [Guardian renewal pass](spec.md#requirement-auth-guardian-renews-expired-man
 
 For example, `grok/local` was previously mapped to an account's `alpha`. After expiry the key loses that model. A successful exchange stores the new grant and fences the old inventory together; confirmation of `alpha` restores `grok/local` on the same assigned key. A newly observed name without a mapping requires the normal catalog review. Failed discovery after rotation leaves the account saved with an independent catalog action. The service uses the original subject and fixed OAuth endpoint, and the account and attempt checks keep late results from modifying a replacement.
 
+## Renewal status in Accounts
+
+The [access recovery detail](spec.md#requirement-grok-setup-distinguishes-renewal-progress-from-manual-sign-in) is optional. For example, a 429 received at 10:03 UTC yields `status: syncing`, `accessRecovery: retry`, `retryNotBefore: 10:08 UTC` (encoded as an ISO timestamp). The account remains in the retry filter until the next eligible pass claims it. The time is a lower bound, not a scheduled appointment. The list refresh reads stored status; it cannot start an exchange.
+
+A claimed attempt older than the one-minute status window is unconfirmed. A rejected grant, an exhausted retry and an unconfirmed renewal each need sign-in. An account with fresh access and unavailable discovery instead needs a catalog check.
+
 ## Recovery and limitations
 
 The per-flow lock prevents a second poll from exchanging an already-used code. If a disconnect interrupts discovery, the saved identity remains usable for a separate sync. A paused account requires an explicit resume. `source_disabled` and `review_required` direct the operator to source configuration; `reauth_required` directs them to review authorization. A configured source still needs explicit key assignment.

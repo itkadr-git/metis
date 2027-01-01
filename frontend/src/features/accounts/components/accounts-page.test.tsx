@@ -310,6 +310,35 @@ describe("AccountsPage", () => {
     expect(screen.getByRole("heading", { name: "Beta" })).toBeVisible();
   });
 
+  it("separates automatic Grok progress from manual sign-in and catalog actions", async () => {
+    const user = userEvent.setup();
+    mockAccountsQuery([]);
+    const refetch = vi.fn();
+    const rows = [
+      { accountKey: "held", sourceSetup: { status: "syncing", accessRecovery: "renewing" } },
+      { accountKey: "waiting", sourceSetup: { status: "syncing", accessRecovery: "retry", retryNotBefore: "2027-01-02T10:03:00Z" } },
+      { accountKey: "rejected", sourceSetup: { status: "reauth_required", accessRecovery: "rejected" } },
+      { accountKey: "catalog", sourceSetup: { status: "catalog_unavailable" } },
+    ].map((row) => ({ ...row, state: "active", provider: "grok" }));
+    providerQuery.mockReturnValue({ data: { accounts: rows }, isSuccess: true, error: null, refetch });
+    render(<MemoryRouter initialEntries={["/accounts?provider=grok&issue=retry"]}><AccountsPage /></MemoryRouter>);
+    const issue = (name: string) => screen.getByTestId(`account-issue-${name}`);
+    expect(issue("attention")).toHaveTextContent("2");
+    expect(issue("retry")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("provider-account-row")).toHaveTextContent("waiting");
+    await user.click(screen.getByRole("button", { name: "Refresh Grok status" }));
+    expect(refetch).toHaveBeenCalledOnce();
+    for (const [group, account] of [["renewing", "held"], ["reauth", "rejected"], ["source", "catalog"]]) {
+      expect(issue(group)).toHaveTextContent("1");
+      await user.click(issue(group));
+      expect(screen.getByTestId("provider-account-row")).toHaveTextContent(account);
+    }
+    expect(screen.getByRole("button", { name: "Retry Grok model sync" })).toBeVisible();
+    await user.click(issue("attention"));
+    expect(screen.getAllByTestId("provider-account-row")).toHaveLength(2);
+    expect(screen.queryByTestId("grok-retry-time")).toBeNull();
+  });
+
   it("opens the current issue union once per identity and narrows it without selecting a healthy record", async () => {
     const user = userEvent.setup();
     mockAccountsQuery([

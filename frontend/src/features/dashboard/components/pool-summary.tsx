@@ -80,7 +80,11 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
     links.rateLimited = "/accounts?provider=codex&issue=limited";
     links.expired = "/accounts?provider=codex&issue=expired";
   }
-  if (canRead && canReadProviders) links.grokReauth = "/accounts?provider=grok&issue=reauth";
+  if (canRead && canReadProviders) {
+    links.grokReauth = "/accounts?provider=grok&issue=reauth";
+    links.grokRenewing = "/accounts?provider=grok&issue=renewing";
+    links.grokRetry = "/accounts?provider=grok&issue=retry";
+  }
   if (canAutologin) links.autologinEmailCode = "/accounts?autologin=1&group=email";
   const availability = poolAvailability(pool);
   const { autologinAttentionReauthRecords, autologinAttentionActiveRecords, autologinAttentionLimitedRecords } = pool;
@@ -105,6 +109,10 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
     ["autologinRunning", pool.autologinRunningAccounts, 2],
     ["autologinQueued", pool.autologinQueuedAccounts, 2],
     ["autologinCooldown", pool.autologinCooldownAccounts, 2],
+  ];
+  const grokProgress: Metric[] = [
+    ["grokRenewing", pool.grokRenewingAccounts || undefined],
+    ["grokRetry", pool.grokRetryAccounts || undefined],
   ];
   const groups = [
     {
@@ -199,6 +207,12 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
           )}
         </section>
       ))}
+      {grokProgress.some(([, count]) => count !== undefined) && (
+        <section className="min-w-0 space-y-2 rounded-xl border bg-card px-4 py-3 md:col-span-3">
+          <h2 className="text-sm font-semibold">{t("dashboard.pool.grokRecovery")}</h2>
+          <PoolMetrics rows={grokProgress} links={links} />
+        </section>
+      )}
       {missingModels?.length ? (
         <section className="min-w-0 rounded-xl border border-amber-500/35 bg-amber-50/60 p-4 md:col-span-3 dark:bg-amber-500/5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">

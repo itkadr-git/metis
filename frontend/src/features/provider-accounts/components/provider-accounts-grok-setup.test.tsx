@@ -55,6 +55,35 @@ beforeEach(() => {
 });
 
 describe("Grok model source setup", () => {
+  it.each([
+    ["renewing", "Renewing Grok access"],
+    ["retry", "Waiting to retry Grok renewal"],
+    ["unconfirmed", "Grok renewal could not be confirmed"],
+    ["exhausted", "Grok renewal retry failed"],
+    ["rejected", "xAI rejected access"],
+  ] as const)("explains %s without offering an unusable sync action", async (accessRecovery, message) => {
+    const pending = accessRecovery === "renewing" || accessRecovery === "retry";
+    const retryNotBefore = accessRecovery === "retry" ? "2027-01-02T10:03:00Z" : undefined;
+    const reads = vi.fn();
+    server.use(http.get("/api/provider-accounts", () => {
+      reads();
+      return HttpResponse.json({ accounts: [{ ...createProviderAccount(), sourceSetup: {
+        ...notSynced, status: pending ? "syncing" : "reauth_required", accessRecovery, retryNotBefore,
+      } }] });
+    }));
+    renderSection();
+    const row = within(await screen.findByTestId("provider-account-row"));
+    expect(row.getByTestId("grok-source-setup")).toHaveTextContent(message);
+    expect(row.queryByRole("button", { name: /Grok model/i })).toBeNull();
+    if (pending) {
+      expect(row.queryByText(/requires re-authentication/)).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Refresh Grok status" }));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    }
+    if (retryNotBefore) expect(row.getByTestId("grok-retry-time")).toHaveAttribute("datetime", retryNotBefore);
+    else expect(row.queryByTestId("grok-retry-time")).toBeNull();
+  });
+
   it("shows the configured source, public model names and explicit key assignment", async () => {
     server.use(http.get("/api/provider-accounts", () => HttpResponse.json({
       accounts: [{ ...createProviderAccount(), sourceSetup: configured }],

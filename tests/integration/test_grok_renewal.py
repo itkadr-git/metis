@@ -20,6 +20,7 @@ from tests.integration.model_source_helpers import _enable_api_key_auth
 from tests.integration.test_grok_client_catalog import _SYNC, _grok_ids, _key, _onboard
 from tests.integration.test_grok_device_onboarding_api import _jwt
 from tests.integration.test_grok_source_preview import _ALPHA, _BETA
+from tests.snapshot_helpers import prepare_read_snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _NAME = "subject-a"
@@ -195,11 +196,93 @@ async def test_refused_or_uncertain_exchange_cannot_be_replayed(
     assert expired.await_count == 1
     state = "reauth_required" if outcome == "rejected" else "active"
     assert await _status(async_client) == (state, "reauth_required", [])
+    await _check_recovery(async_client, "rejected" if outcome == "rejected" else "unconfirmed", "reauth_required")
     async with SessionLocal() as session:
         repo = ProviderAccountRepository(session, TokenEncryptor())
         row = await repo.get(ProviderKey.GROK, _NAME)
         assert row is not None and repo.decrypt_credentials(row).access_token == "fixture-" + _NAME
     assert "private-" not in caplog.text
+
+
+async def _check_recovery(client: AsyncClient, reason: str | None, setup_status: str) -> None:
+    listing = await client.get(_ACCOUNTS, params={"provider": "grok"})
+    assert listing.status_code == 200 and "private-detail" not in listing.text
+    (row,) = listing.json()["accounts"]
+    setup = row["sourceSetup"]
+    assert setup["status"] == setup_status and setup.get("accessRecovery") == reason
+    assert setup["models"] == []
+    if reason == "retry":
+        async with SessionLocal() as session:
+            sync = await session.get(ProviderAccountModelSync, ("grok", _NAME))
+            assert sync is not None
+            assert setup["retryNotBefore"] == (sync.attempted_at + timedelta(minutes=5)).isoformat() + "Z"
+    else:
+        assert "retryNotBefore" not in setup
+    path = "/api/dashboard/overview"
+    await prepare_read_snapshot(path)
+    for period in ("1d", "7d", "30d"):
+        response = await client.get(path, params={"timeframe": period})
+        assert response.status_code == 200 and _NAME not in response.text and "private-detail" not in response.text
+        pool = response.json()["summary"]["pool"]
+        assert pool["grokReauthRequiredAccounts"] == int(setup_status == "reauth_required")
+        assert pool.get("grokRenewingAccounts", 0) == int(reason == "renewing")
+        assert pool.get("grokRetryAccounts", 0) == int(reason == "retry")
+        assert pool["grokUnsupportedModels"] == ["grok/alpha"]
+        assert pool["reauthRequiredAccounts"] == 0
+
+
+async def test_recovery_progress_matches_overview_until_rejected(async_client: AsyncClient, expired: AsyncMock):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(**kwargs):
+        started.set()
+        await release.wait()
+        raise xai_oauth.XaiOAuthError("http_429", "private-detail", 429)
+
+    expired.side_effect = hold
+    task = asyncio.create_task(_pass())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await _check_recovery(async_client, "renewing", "syncing")
+    finally:
+        release.set()
+        await task
+    await _check_recovery(async_client, "retry", "syncing")
+    async with SessionLocal() as session, session.begin():
+        sync = await session.get(ProviderAccountModelSync, ("grok", _NAME))
+        account = await session.get(ProviderAccount, ("grok", _NAME))
+        assert sync is not None and account is not None
+        account.last_refresh -= timedelta(hours=6)
+        sync.grant_refreshed_at = account.last_refresh
+        sync.attempted_at -= timedelta(minutes=6)
+    await _check_recovery(async_client, "retry", "syncing")
+    expired.assert_awaited_once()
+    expired.side_effect = xai_oauth.XaiOAuthError("invalid_grant", "private-detail", 400)
+    await _pass()
+    await _check_recovery(async_client, "rejected", "reauth_required")
+    assert expired.await_count == 2
+
+
+async def test_recovery_ignores_stale_claim_and_superseded_grant(
+    async_client: AsyncClient, expired: AsyncMock, monkeypatch: pytest.MonkeyPatch
+):
+    now = utcnow() + timedelta(minutes=2)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: now)
+    monkeypatch.setattr("app.modules.model_sources.grok_onboarding.utcnow", lambda: now)
+    async with SessionLocal() as session, session.begin():
+        sync = await session.get(ProviderAccountModelSync, ("grok", _NAME))
+        assert sync is not None
+        sync.status, sync.attempted_at = "renewal_claimed", now - timedelta(minutes=1)
+    await _check_recovery(async_client, "unconfirmed", "reauth_required")
+    async with SessionLocal() as session, session.begin():
+        sync = await session.get(ProviderAccountModelSync, ("grok", _NAME))
+        assert sync is not None
+        sync.status, sync.attempted_at = "renewal_retry", now
+        sync.grant_refreshed_at = now - timedelta(days=1)
+    await _check_recovery(async_client, None, "reauth_required")
+    await async_client.post(f"{_ACCOUNTS}/grok/{_NAME}/state", json={"state": "paused"})
+    await _check_recovery(async_client, None, "account_inactive")
+    expired.assert_not_awaited()
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -209,10 +292,16 @@ async def test_http_refusal_has_one_delayed_retry(async_client: AsyncClient, exp
         await _pass()
         await _pass()
         assert expired.await_count == attempts
-        assert await _status(async_client) == ("active", "reauth_required", [])
+        if attempts == 1:
+            await _check_recovery(async_client, "retry", "syncing")
+        else:
+            await _check_recovery(async_client, "exhausted", "reauth_required")
         async with SessionLocal() as session, session.begin():
             sync = await session.get(ProviderAccountModelSync, ("grok", _NAME))
-            assert sync is not None
+            account = await session.get(ProviderAccount, ("grok", _NAME))
+            assert sync is not None and account is not None
+            account.last_refresh -= timedelta(hours=6)
+            sync.grant_refreshed_at = account.last_refresh
             sync.attempted_at -= timedelta(minutes=10)
 
 
@@ -273,6 +362,7 @@ async def test_rotated_grant_needs_its_own_catalog(
     monkeypatch.setattr(grok, "list_grok_models", inventory)
     await _pass()
     assert await _status(async_client) == ("active", "catalog_unavailable", [])
+    await _check_recovery(async_client, None, "catalog_unavailable")
     assert not _grok_ids((await async_client.get("/api/models")).json()["models"])
     await _pass()
     assert inventory.await_count == 1

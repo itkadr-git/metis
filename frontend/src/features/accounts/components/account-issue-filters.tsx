@@ -2,7 +2,7 @@ import { ShieldAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { ACCOUNT_ISSUES, type AccountIssue, type IssueCounts } from "@/features/accounts/account-issues";
+import { ACCOUNT_ISSUES, isProgress, type AccountIssue, type IssueCounts } from "@/features/accounts/account-issues";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -15,7 +15,7 @@ export function AccountIssueFilters({ counts, selected, onChange }: Props) {
   const { t } = useTranslation();
   if (!counts && !selected) return null;
   const overlaps = counts && ACCOUNT_ISSUES
-    .filter((reason) => reason !== "attention")
+    .filter((reason) => reason !== "attention" && !isProgress(reason))
     .reduce((total, reason) => total + counts[reason], 0) > counts.attention;
   return (
     <div role="group" aria-label={t("accounts.issues.label")} className="space-y-2">
@@ -35,7 +35,7 @@ export function AccountIssueFilters({ counts, selected, onChange }: Props) {
               data-testid={`account-issue-${reason}`}
               onClick={() => onChange(active ? undefined : reason)}
               className={cn("h-auto min-h-9 max-w-full gap-2 whitespace-normal text-xs",
-                !active && !!count && "border-amber-500/30 bg-amber-50/60 text-amber-900 dark:bg-amber-500/5 dark:text-amber-200")}
+                !active && !!count && !isProgress(reason) && "border-amber-500/30 bg-amber-50/60 text-amber-900 dark:bg-amber-500/5 dark:text-amber-200")}
             >
               {reason === "attention" && <ShieldAlert className="size-4" />}
               {t(`accounts.issues.${reason}`)}

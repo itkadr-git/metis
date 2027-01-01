@@ -8,6 +8,7 @@ from app.db.models import Account, AccountStatus
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.autologin.relogin import AutoReloginCoverage
 from app.modules.dashboard.schemas import AutologinUnavailable, DashboardPoolSummary
+from app.modules.model_sources.grok_recovery import GrokRecoveryCounts
 from app.modules.proxy.account_eligibility import account_access_token_expires_at, pool_routable
 
 
@@ -18,7 +19,7 @@ def build_pool_summary(
     now: datetime,
     encryptor: TokenEncryptor,
     autologin: AutoReloginCoverage | AutologinUnavailable,
-    grok_reauth_required: int = 0,
+    grok: GrokRecoveryCounts,
     grok_unsupported_models: list[str] | None = None,
 ) -> DashboardPoolSummary:
     by_id = {summary.account_id: summary for summary in summaries}
@@ -74,7 +75,9 @@ def build_pool_summary(
         autologin_needs_action_accounts=recovery.needs_action if recovery else None,
         autologin_error_accounts=recovery.errors if recovery else None,
         missing_signin_credentials_accounts=recovery.missing_credentials if recovery else None,
-        grok_reauth_required_accounts=grok_reauth_required,
+        grok_reauth_required_accounts=grok.reauth,
+        grok_renewing_accounts=grok.renewing,
+        grok_retry_accounts=grok.retry,
         grok_unsupported_models=grok_unsupported_models,
         expired_subscription_accounts=expired,
         capacity_credits_primary=primary,

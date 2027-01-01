@@ -23,6 +23,7 @@ from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.usage_time_rollup_read import LabeledWindow
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.model_sources.grok_onboarding import list_unsupported_grok_models
+from app.modules.model_sources.grok_recovery import GrokRecoveryCounts, grok_recovery
 from app.modules.request_logs.repository import RequestActivityDay, RequestLogsRepository
 from app.modules.settings.repository import SettingsRepository
 from app.modules.usage.repository import (
@@ -93,31 +94,36 @@ class DashboardRepository:
     async def unsupported_grok_models(self, *, now: datetime) -> list[str] | None:
         return await list_unsupported_grok_models(self._session, now=now)
 
-    async def count_grok_reauth_required(self, *, now: datetime) -> int:
+    async def grok_recovery_counts(self, *, now: datetime) -> GrokRecoveryCounts:
         stmt = (
-            select(func.count(ProviderAccount.account_key.distinct()))
-            .select_from(ProviderAccount)
-            .outerjoin(
+            select(
+                ProviderAccount.state,
+                ProviderAccount.last_refresh,
+                ProviderAccount.access_expires_at,
                 ProviderAccountModelSync,
-                (ProviderAccountModelSync.provider_key == ProviderAccount.provider_key)
-                & (ProviderAccountModelSync.account_key == ProviderAccount.account_key),
             )
+            .select_from(ProviderAccount)
+            .outerjoin(ProviderAccountModelSync)
             .where(
                 ProviderAccount.provider_key == "grok",
+                ProviderAccount.state.in_(("active", "reauth_required")),
                 (ProviderAccount.state == "reauth_required")
-                | (
-                    (ProviderAccount.state == "active")
-                    & (
-                        (ProviderAccount.access_expires_at <= now)
-                        | (
-                            (ProviderAccountModelSync.status == "reauth_required")
-                            & (ProviderAccountModelSync.attempted_at >= ProviderAccount.last_refresh)
-                        )
-                    )
-                ),
+                | (ProviderAccount.access_expires_at <= now)
+                | (ProviderAccountModelSync.status == "reauth_required"),
             )
         )
-        return int((await self._session.scalar(stmt)) or 0)
+        counts = GrokRecoveryCounts()
+        for state, refreshed, expiry, sync in await self._session.execute(stmt):
+            recovery = grok_recovery(state, refreshed, expiry, sync, now=now)
+            if recovery is None:
+                continue
+            if recovery.reason == "renewing":
+                counts.renewing += 1
+            elif recovery.reason == "retry":
+                counts.retry += 1
+            else:
+                counts.reauth += 1
+        return counts
 
     async def latest_usage_by_account(self, window: str) -> dict[str, UsageHistory]:
         return await self._usage_repo.latest_by_account(window=window)

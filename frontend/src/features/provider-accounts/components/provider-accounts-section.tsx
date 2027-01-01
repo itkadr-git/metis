@@ -28,6 +28,7 @@ import {
   CURSOR_PROVIDER_KEY,
   PROVIDER_ACCOUNT_PROVIDERS,
   GROK_PROVIDER_KEY,
+  grokProgress,
   visibleGeminiSetup,
   geminiRenewalTarget,
   type ProviderAccount,
@@ -279,6 +280,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
   }
 
   const searching = !!needle && group.length > 0;
+  const showGrokProgress = accounts.some(grokProgress);
   const showGrokDevice = provider === GROK_PROVIDER_KEY
     || (all && (!issueFiltered || accounts.some((row) => row.provider === GROK_PROVIDER_KEY)));
   return (
@@ -304,6 +306,11 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
           data-testid="provider-accounts-toolbar"
           className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:whitespace-normal"
         >
+          {showGrokProgress && (
+            <Button size="sm" variant="outline" onClick={() => void inventory.refetch()}>
+              {t("providerAccounts.grokSetup.recovery.refresh")}
+            </Button>
+          )}
           {canAdd && (!issueFiltered || !all) && (
             <Button
               data-testid="provider-accounts-add"
