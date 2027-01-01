@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { KeyRound, Pause, Play, Plus, Smartphone, Trash2 } from "lucide-react";
 
@@ -10,13 +10,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Table,
   TableBody,
   TableCell,
@@ -25,12 +18,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useDialogState } from "@/hooks/use-dialog-state";
-import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { canManageGrokAccess } from "@/features/provider-accounts/grok-access";
-import {
-  useProviderAccountMutations,
-  useProviderAccounts,
-} from "@/features/provider-accounts/hooks/use-provider-accounts";
+import { useProviderAccountMutations } from "@/features/provider-accounts/hooks/use-provider-accounts";
+import { type ProviderInventory, useProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import {
   CURSOR_PROVIDER_KEY,
   PROVIDER_ACCOUNT_PROVIDERS,
@@ -200,11 +191,28 @@ function ProviderAccountRow({
   );
 }
 
-export function ProviderAccountsSection() {
+type SectionProps = {
+  inventory: ProviderInventory;
+  provider?: string;
+  search?: string;
+};
+
+export function ProviderAccountsSection({ provider }: { provider?: string }) {
+  const inventory = useProviderInventory();
+  return <ProviderAccountRows key={provider} inventory={inventory} provider={provider} />;
+}
+
+export function ProviderAccountRows({ inventory, provider = "all", search = "" }: SectionProps) {
   const { t } = useTranslation();
-  const canRead = usePermission("conversations:read");
-  const canWrite = usePermission("accounts:write");
-  const [providerFilter, setProviderFilter] = useState<string>("all");
+  const { canRead, canWrite, geminiOperatorId, offersOnboarding } = inventory;
+  const all = provider === "all";
+  const label = providerLabel(provider, t);
+  const canAdd = all || offersOnboarding(provider);
+  const needle = search.trim().toLowerCase();
+  const group = useMemo(() => (inventory.accounts ?? []).filter((row) => all || row.provider === provider),
+    [inventory.accounts, all, provider]);
+  const accounts = group.filter((row) => !needle || [row.email, row.displayName, row.accountKey,
+    canWrite ? row.providerAccountRef : null].some((value) => value?.toLowerCase().includes(needle)));
   const onboardDialog = useDialogState();
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
@@ -219,17 +227,8 @@ export function ProviderAccountsSection() {
       if (accountKey) reviewGrokAccess(accountKey);
     },
   });
-  const query = useProviderAccounts(providerFilter === "all" ? null : providerFilter, canRead);
-  const accounts = useMemo(() => query.data?.accounts ?? [], [query.data]);
-  const adminId = useAuthStore((state) =>
-    state.initialized && state.authenticated && state.authMode === "standard" && state.canWrite &&
-    state.user?.role.kind === "preset" && state.user.role.slug === "admin" &&
-    state.permissions.includes("accounts:write:all") && state.permissions.includes("conversations:read:all") &&
-    !state.mustChangePassword && !state.totpEnrollmentRequired ? state.user.id : null,
-  );
-  const geminiOperatorId = query.isSuccess && query.data?.geminiOnboarding === true ? adminId : null;
+  const title = all ? t("providerAccounts.title") : t("accounts.inventory.selected", { provider: label });
   const error =
-    getErrorMessageOrNull(query.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
     getErrorMessageOrNull(stateMutation.error);
   const pendingStateKey = stateMutation.isPending
@@ -243,78 +242,88 @@ export function ProviderAccountsSection() {
     }
   }
 
-  if (!canRead) {
+  if (!canRead || (all && needle && inventory.accounts && !accounts.length)) {
     return null;
   }
 
+  if (inventory.error) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
+        <AlertMessage variant="error">{t("accounts.inventory.failed")}</AlertMessage>
+        <span className="text-sm text-muted-foreground">{getErrorMessageOrNull(inventory.error)}</span>
+        <Button size="sm" variant="outline" onClick={() => void inventory.refetch()}>{t("common.actions.retry")}</Button>
+      </div>
+    );
+  }
+
+  const searching = !!needle && group.length > 0;
   return (
     <section
       data-testid="provider-accounts-section"
-      aria-label={t("providerAccounts.title")}
-      className="space-y-4 rounded-xl border bg-card p-3 sm:p-4"
+      aria-label={title}
+      className="min-w-0 space-y-4 rounded-xl border bg-card p-3 sm:p-4"
     >
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1 sm:flex-[1_1_20rem]">
-          <h2 className="text-lg font-semibold tracking-tight">{t("providerAccounts.title")}</h2>
-          <p className="text-sm text-muted-foreground">{t(geminiOperatorId ? "providerAccounts.gemini.description" : "providerAccounts.description")}</p>
+          <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+          {all && !needle && <p className="text-sm text-muted-foreground">
+            {t(geminiOperatorId ? "providerAccounts.gemini.description" : "providerAccounts.description")}
+          </p>}
+          {inventory.accounts && !canAdd && (
+            <p className="text-sm text-muted-foreground">{t("accounts.inventory.unavailable", { provider: label })}</p>
+          )}
+          {searching && <p className="text-sm text-muted-foreground">
+            {t("accounts.inventory.match", { found: accounts.length, total: group.length })}
+          </p>}
         </div>
         <div
           data-testid="provider-accounts-toolbar"
-          className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+          className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:whitespace-normal"
         >
-          <Select value={providerFilter} onValueChange={setProviderFilter} disabled={query.isPending}>
-            <SelectTrigger
-              data-testid="provider-accounts-filter"
-              aria-label={t("providerAccounts.filter.label")}
-              className="w-full sm:w-44"
+          {canAdd && (
+            <Button
+              data-testid="provider-accounts-add"
+              onClick={() => onboardDialog.show()}
+              disabled={!canWrite}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("providerAccounts.filter.all")}</SelectItem>
-              {PROVIDER_ACCOUNT_PROVIDERS.map((provider) => (
-                <SelectItem key={provider.value} value={provider.value}>
-                  {t(provider.labelKey)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            data-testid="provider-accounts-add"
-            onClick={() => onboardDialog.show()}
-            disabled={!canWrite}
-          >
-            <Plus className="h-4 w-4" />
-            {t("providerAccounts.actions.add")}
-          </Button>
-          <Button
-            data-testid="provider-accounts-grok-device"
-            variant="outline"
-            onClick={() => {
-              grokDevice.reset();
-              grokDeviceDialog.show();
-            }}
-            disabled={!canWrite}
-          >
-            <Smartphone className="h-4 w-4" />
-            {t("providerAccounts.grokDevice.action")}
-          </Button>
+              <Plus className="h-4 w-4" />
+              {all ? t("providerAccounts.actions.add") : t("accounts.inventory.add", { provider: label })}
+            </Button>
+          )}
+          {(all || provider === GROK_PROVIDER_KEY) && (
+            <Button
+              data-testid="provider-accounts-grok-device"
+              variant="outline"
+              onClick={() => {
+                grokDevice.reset();
+                grokDeviceDialog.show();
+              }}
+              disabled={!canWrite}
+            >
+              <Smartphone className="h-4 w-4" />
+              {t("providerAccounts.grokDevice.action")}
+            </Button>
+          )}
         </div>
       </div>
 
       {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
 
-      {query.isPending ? (
+      {!inventory.accounts ? (
         <div data-testid="provider-accounts-loading" className="space-y-2">
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-2/3" />
         </div>
-      ) : accounts.length === 0 ? (
+      ) : searching && !accounts.length ? (
+        <EmptyState icon={KeyRound} title={t("accounts.list.noMatches")} />
+      ) : !accounts.length ? (
         <EmptyState
           icon={KeyRound}
-          title={t("providerAccounts.table.empty")}
-          description={t(geminiOperatorId ? "providerAccounts.gemini.empty" : "providerAccounts.table.emptyDescription")}
+          title={all ? t("providerAccounts.table.empty") : t("accounts.inventory.empty", { provider: label })}
+          description={all && !needle && canWrite
+            ? t(geminiOperatorId ? "providerAccounts.gemini.empty" : "providerAccounts.table.emptyDescription")
+            : undefined}
         />
       ) : (
         <div data-testid="provider-accounts-table-wrapper" className="min-w-0 overflow-x-auto">
@@ -360,7 +369,7 @@ export function ProviderAccountsSection() {
       )}
 
       <GrokDeviceAuthDialog
-        open={grokDeviceDialog.open}
+        open={canWrite && grokDeviceDialog.open}
         state={grokDevice.state}
         onOpenChange={closeGrokDeviceDialog}
         onStart={grokDevice.start}
@@ -376,18 +385,21 @@ export function ProviderAccountsSection() {
         />
       )}
 
-      <ProviderAccountOnboardDialog
-        geminiOperatorId={geminiOperatorId}
-        open={onboardDialog.open}
-        busy={onboardMutation.isPending}
-        error={getErrorMessageOrNull(onboardMutation.error)}
-        onOpenChange={onboardDialog.onOpenChange}
-        onOnboard={onboardMutation.mutateAsync}
-        onReset={onboardMutation.reset}
-      />
+      {canWrite && canAdd && onboardDialog.open && (
+        <ProviderAccountOnboardDialog
+          initialProvider={all ? undefined : provider}
+          geminiOperatorId={geminiOperatorId}
+          open
+          busy={onboardMutation.isPending}
+          error={getErrorMessageOrNull(onboardMutation.error)}
+          onOpenChange={onboardDialog.onOpenChange}
+          onOnboard={onboardMutation.mutateAsync}
+          onReset={onboardMutation.reset}
+        />
+      )}
 
       <ConfirmDialog
-        open={deleteDialog.open}
+        open={canWrite && deleteDialog.open}
         title={t("providerAccounts.deleteDialog.title")}
         description={t("providerAccounts.deleteDialog.description", {
           provider: deleteDialog.data?.provider ?? "",
@@ -397,7 +409,7 @@ export function ProviderAccountsSection() {
         cancelLabel={t("common.cancel")}
         onOpenChange={deleteDialog.onOpenChange}
         onConfirm={() => {
-          if (!deleteDialog.data) {
+          if (!canWrite || !deleteDialog.data) {
             return;
           }
           void deleteMutation.mutateAsync(deleteDialog.data).finally(() => deleteDialog.hide());

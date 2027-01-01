@@ -6,6 +6,9 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AlertMessage } from "@/components/alert-message";
 import { LoadingOverlay } from "@/components/layout/loading-overlay";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
+import { AccountProviderNavigation } from "@/features/accounts/components/account-provider-navigation";
+import { accountScope, useProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { AccountDetail } from "@/features/accounts/components/account-detail";
 import { AccountTestDialog } from "@/features/accounts/components/account-test-dialog";
@@ -23,6 +26,7 @@ import {
 import {
   ACCOUNT_SORT_OPTIONS,
   DEFAULT_ACCOUNT_SORT_MODE,
+  matchesAccount,
   sortAccountsForDisplay,
   type AccountSortMode,
 } from "@/features/accounts/sorting";
@@ -35,7 +39,7 @@ import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
 import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
-import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
+import { ProviderAccountRows } from "@/features/provider-accounts/components/provider-accounts-section";
 
 const OauthDialog = lazy(() =>
   import("@/features/accounts/components/oauth-dialog").then((m) => ({
@@ -63,6 +67,62 @@ function readAccountSortMode(): AccountSortMode {
 export function AccountsPage() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = useState("");
+  const inventory = useProviderInventory();
+  const codex = useAccounts();
+  const { accountsQuery } = codex;
+  const scope = inventory.canRead ? accountScope(searchParams.get("provider")) : "codex";
+  const showCodex = scope === "all" || scope === "codex";
+  const searching = search.trim().length > 0;
+  const providerRows = scope !== "codex" && (
+    <ProviderAccountRows key={`provider:${scope}`} inventory={inventory} provider={scope} search={search} />
+  );
+  return (
+    <div className="animate-fade-in-up min-w-0 space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("accounts.page.title")}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{t("accounts.page.subtitle")}</p>
+      </div>
+      <AccountProviderNavigation
+        inventory={inventory}
+        codexCount={accountsQuery.error ? undefined : accountsQuery.data?.length}
+        scope={scope}
+        onChange={(next) => {
+          const params = new URLSearchParams(searchParams);
+          if (next === "all") params.delete("provider");
+          else params.set("provider", next);
+          setSearchParams(params);
+        }}
+        search={search}
+        onSearch={setSearch}
+      />
+      {accountsQuery.error && (
+        <AlertMessage variant="error">
+          {t("accounts.inventory.codexFailed")}{" "}
+          <Button type="button" size="sm" variant="outline" onClick={() => void accountsQuery.refetch()}>
+            {t("common.actions.retry")}
+          </Button>
+        </AlertMessage>
+      )}
+      {(searching || inventory.error) && providerRows}
+      {showCodex && !accountsQuery.error && (
+        <CodexAccounts key={scope} codex={codex} search={search}
+          onClearSearch={() => setSearch((current) => current === search ? "" : current)} />
+      )}
+      {!searching && !inventory.error && providerRows}
+    </div>
+  );
+}
+
+type CodexAccountsProps = {
+  codex: ReturnType<typeof useAccounts>;
+  search: string;
+  onClearSearch: () => void;
+};
+
+function CodexAccounts({ codex, search, onClearSearch }: CodexAccountsProps) {
+  const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(readAccountSortMode);
   const changeAccountSortMode = (mode: AccountSortMode) => {
     setAccountSortMode(mode);
@@ -88,7 +148,7 @@ export function AccountsPage() {
     routingPolicyMutation,
     exportAuthMutation,
     redeemAllResetCreditsMutation,
-  } = useAccounts();
+  } = codex;
   const { settingsQuery } = useSettings();
   const canWrite = usePermission("accounts:write");
   const role = useAuthStore((state) => state.role);
@@ -132,11 +192,15 @@ export function AccountsPage() {
   const showResetCreditBadges = settingsQuery.data?.showResetCreditBadges ?? true;
   const showResetCreditExpiryBadge = settingsQuery.data?.showResetCreditExpiryBadge ?? true;
   const quotaDisplay = useAccountQuotaDisplayStore((s) => s.quotaDisplay);
-  const sortedAccounts = useMemo(
-    () => sortAccountsForDisplay(accounts, quotaDisplay, accountSortMode),
-    [accounts, quotaDisplay, accountSortMode],
-  );
+  const needle = search.trim().toLowerCase();
   const selectedAccountId = searchParams.get("selected");
+  const currentAccount = useMemo(
+    () => accounts.find((row) => row.accountId === selectedAccountId)
+      ?? sortAccountsForDisplay(accounts, quotaDisplay, accountSortMode)[0],
+    [accounts, selectedAccountId, quotaDisplay, accountSortMode],
+  );
+  const selectedAccount = currentAccount && matchesAccount(currentAccount, needle) ? currentAccount : null;
+  const resolvedSelectedAccountId = selectedAccount?.accountId ?? null;
 
   const handleSelectAccount = useCallback(
     (accountId: string) => {
@@ -147,28 +211,6 @@ export function AccountsPage() {
     [searchParams, setSearchParams],
   );
 
-  const resolvedSelectedAccountId = useMemo(() => {
-    if (accounts.length === 0) {
-      return null;
-    }
-    if (
-      selectedAccountId &&
-      accounts.some((account) => account.accountId === selectedAccountId)
-    ) {
-      return selectedAccountId;
-    }
-    return sortedAccounts[0]?.accountId ?? null;
-  }, [accounts, selectedAccountId, sortedAccounts]);
-
-  const selectedAccount = useMemo(
-    () =>
-      resolvedSelectedAccountId
-        ? (accounts.find(
-            (account) => account.accountId === resolvedSelectedAccountId,
-          ) ?? null)
-        : null,
-    [accounts, resolvedSelectedAccountId],
-  );
   const resetCreditsQuery = useAccountUsageResetCredits(autologinOpen ? null : resolvedSelectedAccountId);
   const emailRecovery = autologinOpen && searchParams.get("group") === "email";
   const recoveryTarget = emailRecovery
@@ -209,16 +251,8 @@ export function AccountsPage() {
     getErrorMessageOrNull(testEndpointMutation.error);
 
   return (
-    <div className="animate-fade-in-up space-y-6">
-      {/* Page header */}
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("accounts.page.title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("accounts.page.subtitle")}
-        </p>
-      </div>
-
-      {settingsQuery.data ? (
+    <div className="min-w-0 space-y-4">
+      {settingsQuery.data && !needle ? (
         <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-sm">
           <p className="font-medium">
             {t("accounts.routing.title")}: {settingsQuery.data.routingStrategy
@@ -258,6 +292,7 @@ export function AccountsPage() {
             >
               <AccountList
                 accounts={accounts}
+                inventorySearch={search}
                 selectedAccountId={resolvedSelectedAccountId}
                 onSelect={handleSelectAccount}
                 sortMode={accountSortMode}
@@ -286,9 +321,15 @@ export function AccountsPage() {
             onProbe={(accountId) => probeDialog.show(accountId)}
             onResetUsage={(accountId) => usageResetDialog.show(accountId)}
             onSetSubscriptionInfo={(accountId, payload) => subscriptionInfoMutation.mutateAsync({ accountId, payload })}
-            onSetAlias={(accountId, alias) =>
-              setAliasMutation.mutateAsync({ accountId, alias })
-            }
+            onSetAlias={async (accountId, alias) => {
+              const saved = await setAliasMutation.mutateAsync({ accountId, alias });
+              if (needle && selectedAccount && !matchesAccount({
+                ...selectedAccount, alias: saved.alias, displayName: saved.alias || selectedAccount.email,
+              }, needle)) {
+                onClearSearch();
+                handleSelectAccount(accountId);
+              }
+            }}
             onDelete={(accountId) => deleteDialog.show(accountId)}
             onReauth={() => {
               setOauthAccountId(selectedAccount?.accountId ?? null);
@@ -336,8 +377,6 @@ export function AccountsPage() {
       )}
 
       {selectedAccount && canWrite ? <AccountRoutingObservation key={`routing-${selectedAccount.accountId}`} accountId={selectedAccount.accountId} /> : null}
-
-      <ProviderAccountsSection />
 
       <AccountTestDialog
         key={probeDialog.data ?? "account-test"}

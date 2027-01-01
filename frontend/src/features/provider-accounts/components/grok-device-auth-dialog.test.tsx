@@ -224,19 +224,21 @@ describe("Grok device sign-in (provider accounts)", () => {
       },
     );
     server.use(...handlers);
-    const listRequestsBefore = state.listRequests;
-
     renderSection();
     await startFlow();
 
     await flushTimers(BASE_INTERVAL_SECONDS * 1000);
     expect(state.pollRequests).toEqual(["flow-1"]);
+    const listRequestsBefore = state.listRequests;
+    expect(listRequestsBefore).toBe(1);
 
     await flushTimers(BASE_INTERVAL_SECONDS * 1000);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(toastSuccess).toHaveBeenCalledWith("Provider account added");
-    expect(state.listRequests).toBeGreaterThan(listRequestsBefore);
-    await flushTimers();
+    expect(state.listRequests).toBe(listRequestsBefore + 1);
+    // Query publishes the refetched list on the next timer tick after the successful poll.
+    await flushTimers(1);
+    expect(state.pollRequests).toEqual(["flow-1", "flow-1"]);
     expect(screen.getByTestId("provider-account-row")).toBeInTheDocument();
     expect(screen.getByText("grok-device-acct")).toBeInTheDocument();
     expect(screen.queryByTestId("grok-device-error")).not.toBeInTheDocument();

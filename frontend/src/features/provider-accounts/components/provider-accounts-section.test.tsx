@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "@/i18n";
 import { ProviderAccountsSection } from "@/features/provider-accounts/components/provider-accounts-section";
+import { listProviderAccounts } from "@/features/provider-accounts/api";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import {
   ADMIN_PERMISSIONS,
@@ -663,6 +664,8 @@ describe("ProviderAccountsSection", () => {
 
     expect(await screen.findByText("Provider store unavailable")).toBeInTheDocument();
     expect(screen.queryByTestId("provider-account-row")).not.toBeInTheDocument();
+    expect(screen.queryByText("No provider accounts yet")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 
   it("renders the empty state when no provider accounts are stored", async () => {
@@ -732,23 +735,34 @@ describe("ProviderAccountsSection", () => {
     }
   });
 
-  it("narrows the listing through the provider filter query param", async () => {
+  it("opens the selected Cursor flow without starting sign-in", async () => {
+    const start = vi.fn();
+    server.use(...storedAccountsState().handlers, http.post("/api/provider-accounts/cursor/auth/start", () => {
+      start();
+      return new HttpResponse(null, { status: 500 });
+    }));
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><ProviderAccountsSection provider="cursor" /></QueryClientProvider>);
+    await screen.findByText("No saved accounts for Cursor");
+    expect(screen.queryByTestId("provider-accounts-grok-device")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("provider-accounts-add"));
+    expect(within(screen.getByRole("dialog")).getByRole("combobox")).toHaveTextContent("Cursor");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("filters the shared inventory locally and retains the scoped API for other callers", async () => {
     const store = storedAccountsState([
       createProviderAccount({ provider: "grok", accountKey: "grok-acct-1" }),
       createProviderAccount({ provider: "gemini", accountKey: "gemini-acct-1" }),
     ]);
     server.use(...store.handlers);
-    const user = userEvent.setup();
-
-    renderSection();
-
-    await screen.findByText("grok-acct-1");
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
-    await user.click(await screen.findByRole("option", { name: "Gemini" }));
-
-    await waitFor(() => expect(screen.getAllByTestId("provider-account-row")).toHaveLength(1));
-    expect(screen.getByText("gemini-acct-1")).toBeInTheDocument();
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><ProviderAccountsSection provider="gemini" /></QueryClientProvider>);
+    expect(await screen.findByText("gemini-acct-1")).toBeVisible();
     expect(screen.queryByText("grok-acct-1")).not.toBeInTheDocument();
+    expect(store.listRequests).toEqual([null]);
+    expect((await listProviderAccounts("gemini")).accounts.map((row) => row.accountKey)).toEqual(["gemini-acct-1"]);
     expect(store.listRequests.at(-1)).toBe("gemini");
   });
 

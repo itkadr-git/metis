@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -106,6 +106,8 @@ vi.mock("@/features/settings/hooks/use-settings", () => ({
   })),
 }));
 
+const { useProviderAccounts } = await import("@/features/provider-accounts/hooks/use-provider-accounts");
+const providerQuery = useProviderAccounts as unknown as ReturnType<typeof vi.fn>;
 const { useAccounts } = await import("@/features/accounts/hooks/use-accounts");
 const mockedUseAccounts = useAccounts as unknown as ReturnType<typeof vi.fn>;
 const { useUpstreamProxyAdmin } = await import("@/features/settings/hooks/use-settings");
@@ -172,6 +174,7 @@ describe("AccountsPage", () => {
       permissions: ADMIN_PERMISSIONS,
       canWrite: true,
     });
+    providerQuery.mockReturnValue({ data: { accounts: [] }, isPending: false, isSuccess: true, error: null, refetch: vi.fn() });
     useAccountQuotaDisplayStore.setState({ quotaDisplay: "weekly" });
     vi.spyOn(Date, "now").mockReturnValue(
       new Date("2026-01-01T12:00:00.000Z").getTime(),
@@ -181,7 +184,7 @@ describe("AccountsPage", () => {
   afterEach(() => {
     localStorage.removeItem("codex-lb-account-sort");
     vi.restoreAllMocks();
-    useAuthStore.setState({ role: "admin", permissions: ADMIN_PERMISSIONS, canWrite: true });
+    act(() => useAuthStore.setState({ role: "admin", permissions: ADMIN_PERMISSIONS, canWrite: true }));
   });
 
   it("keeps the upstream-proxy admin query idle and hides OAuth help for read-only guests", () => {
@@ -261,6 +264,68 @@ describe("AccountsPage", () => {
 
     expect(mockedUseUpstreamProxyAdmin).toHaveBeenCalledWith({ enabled: true });
     expect(screen.getByRole("button", { name: "Need help?" })).toBeInTheDocument();
+  });
+
+  it("shows one inventory with saved counts and no unrelated controls on a provider tab", async () => {
+    const user = userEvent.setup();
+    mockAccountsQuery(Array.from({ length: 224 }, (_, i) => account({ accountId: `codex-${i}` })));
+    const data = { accounts: [{ provider: "grok", accountKey: "grok-demo", state: "active" }] };
+    providerQuery.mockReturnValue({ data, isSuccess: true, isPending: false, error: null });
+    render(<MemoryRouter initialEntries={["/accounts?provider=grok"]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByTestId("provider-tab-all")).toHaveTextContent("225");
+    expect(screen.getByTestId("provider-tab-codex")).toHaveTextContent("224");
+    expect(screen.getByTestId("provider-tab-grok")).toHaveTextContent("1");
+    expect(screen.getByText("grok-demo")).toBeInTheDocument();
+    expect(screen.queryByText("Local routing observation")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("provider-tab-gemini"));
+    expect(screen.queryByText("grok-demo")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-accounts-add")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-accounts-grok-device")).not.toBeInTheDocument();
+  });
+
+  it("hides provider counts and cached rows immediately on permission loss", () => {
+    mockAccountsQuery([account({})]);
+    providerQuery.mockReturnValue({ data: { accounts: [{ provider: "grok", accountKey: "cached-key", state: "active" }] }, isSuccess: true });
+    const view = render(<MemoryRouter initialEntries={["/accounts?provider=grok"]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByText("cached-key")).toBeVisible();
+    act(() => useAuthStore.setState({ permissions: ["accounts:read:all"] }));
+    expect(screen.queryByText("cached-key")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-tab-grok")).not.toBeInTheDocument();
+    expect(screen.getByText("You do not have access to the provider list.")).toBeInTheDocument();
+    expect(screen.getByTestId("accounts-layout")).toBeVisible();
+    view.unmount();
+  });
+
+  it("drops checked rows on a provider switch and restores the linked account", async () => {
+    mockAccountsQuery([account({ accountId: "alpha" }), account({ accountId: "beta", displayName: "Beta" })]);
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/accounts?selected=beta"]}><AccountsPage /></MemoryRouter>);
+    const getCheck = () => within(screen.getByTestId("account-list-scroll-region")).getAllByRole("checkbox")[0]!;
+    await user.click(getCheck());
+    expect(getCheck()).toBeChecked();
+    await user.click(screen.getByTestId("provider-tab-cursor"));
+    expect(screen.queryByTestId("accounts-layout")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("provider-tab-codex"));
+    expect(getCheck()).not.toBeChecked();
+    expect(screen.getByRole("heading", { name: "Beta" })).toBeVisible();
+  });
+
+  it("keeps a failed refresh distinct from zero and refuses to reuse stale provider rows", async () => {
+    mockAccountsQuery([account({})]);
+    const refetch = vi.fn();
+    providerQuery.mockReturnValue({
+      data: { accounts: [{ provider: "grok", accountKey: "stale-key", state: "active" }] },
+      isSuccess: false, isPending: false, error: new Error("Unavailable"), refetch,
+    });
+    render(<MemoryRouter initialEntries={["/accounts?provider=unknown"]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByTestId("provider-tab-all")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("provider-tab-all")).toHaveTextContent("—");
+    expect(screen.getByTestId("provider-tab-codex")).toHaveTextContent("1");
+    expect(screen.getByTestId("provider-tab-gemini")).toHaveTextContent("—");
+    expect(screen.queryByText("stale-key")).not.toBeInTheDocument();
+    expect(screen.queryByText("No provider accounts yet")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
   it("combines the plan filter with status and search", async () => {

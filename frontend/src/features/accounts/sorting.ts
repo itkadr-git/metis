@@ -40,6 +40,11 @@ export const ACCOUNT_SORT_OPTIONS: readonly { value: AccountSortMode; label: str
 
 export const DEFAULT_ACCOUNT_SORT_MODE: AccountSortMode = "most_reset_credits";
 
+export function matchesAccount(account: AccountSummary, needle: string) {
+  return !needle || [account.email, account.alias, account.displayName, account.accountId, account.planType]
+    .some((value) => value?.toLowerCase().includes(needle));
+}
+
 const STATUS_ORDER: Record<DashboardAccountStatus, number> = {
   active: 0,
   paused: 1,

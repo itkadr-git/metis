@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { server } from "@/test/mocks/server";
-import { createDefaultAccounts } from "@/test/mocks/factories";
+import { createDefaultAccounts, createProviderAccount } from "@/test/mocks/factories";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -9,6 +9,65 @@ import App from "@/App";
 import { renderWithProviders } from "@/test/utils";
 
 describe("accounts flow integration", () => {
+  it("opens a saved provider URL, keeps counts across search and restores the Codex selection", async () => {
+    const user = userEvent.setup({ delay: null });
+    const credits: string[] = [];
+    const reads: string[] = [];
+    const accounts = createDefaultAccounts();
+    server.use(
+      http.get("/api/accounts", () => HttpResponse.json({ accounts })),
+      http.get("/api/provider-accounts", ({ request }) => {
+        reads.push(new URL(request.url).search);
+        return HttpResponse.json({ accounts: [createProviderAccount()] });
+      }),
+      http.get("/api/accounts/:accountId/usage-reset-credits", ({ params }) => {
+        credits.push(String(params.accountId));
+        return HttpResponse.json({ accountId: params.accountId, rateLimitResetCredits: { availableCount: 1 } });
+      }),
+    );
+    window.history.pushState({}, "", "/accounts?provider=gemini&selected=acc_secondary&keep=1");
+    renderWithProviders(<App />);
+    const group = within(await screen.findByRole("group", { name: "Account providers" }));
+    await waitFor(() => expect(group.getByTestId("provider-tab-all")).toHaveTextContent(String(accounts.length + 1)));
+    expect(group.getByTestId("provider-tab-gemini")).toHaveAttribute("aria-pressed", "true");
+    expect(group.getByTestId("provider-tab-gemini")).toHaveTextContent("0");
+    expect(screen.getByText("No saved accounts for Gemini")).toBeVisible();
+    expect(screen.getByText("Adding Gemini accounts is unavailable here.")).toBeVisible();
+    expect(screen.queryByTestId("provider-accounts-add")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-accounts-grok-device")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("accounts-layout")).not.toBeInTheDocument();
+    await user.click(group.getByTestId("provider-tab-grok"));
+    expect(screen.getByText("grok-acct-1")).toBeInTheDocument();
+    expect(new URLSearchParams(location.search).get("provider")).toBe("grok");
+    const search = screen.getByPlaceholderText("Search accounts...");
+    await user.type(search, "NOT-FOUND");
+    expect(screen.queryByTestId("provider-account-row")).not.toBeInTheDocument();
+    expect(screen.getByText("Found 0 of 1")).toBeVisible();
+    expect(group.getByTestId("provider-tab-grok")).toHaveTextContent("1");
+    expect(location.search).not.toContain("NOT-FOUND");
+    await user.clear(search);
+    expect(credits).toEqual([]);
+    await user.click(group.getByTestId("provider-tab-all"));
+    expect(new URLSearchParams(location.search).get("provider")).toBeNull();
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+    expect(new URLSearchParams(location.search).get("selected")).toBe("acc_secondary");
+    await waitFor(() => expect(credits).toEqual(["acc_secondary"]));
+    await user.type(search, "primary@");
+    const list = within(screen.getByTestId("account-list-scroll-region"));
+    expect(list.getByText("primary@example.com")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "primary@example.com" })).not.toBeInTheDocument();
+    expect(credits).toEqual(["acc_secondary"]);
+    await user.click(list.getByText("primary@example.com"));
+    await waitFor(() => expect(credits).toEqual(["acc_secondary", "acc_primary"]));
+    await user.clear(search);
+    await user.type(search, "GROK@EXAMPLE");
+    expect(screen.getByText("grok-acct-1")).toBeVisible();
+    expect(screen.queryByText("secondary@example.com")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getByTestId("accounts-layout")).toBeInTheDocument();
+    expect(reads).toEqual([""]);
+  });
+
   it("redirects the legacy autologin URL to the Accounts console", async () => {
     server.use(
       http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),
@@ -142,5 +201,6 @@ describe("accounts flow integration", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "primary@example.com" })).toBeInTheDocument();
     });
+    expect(screen.getByPlaceholderText("Search accounts...")).toHaveValue("");
   });
 });

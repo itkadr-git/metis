@@ -31,6 +31,7 @@ import { GeminiOnboardForm } from "./gemini-onboard-form";
 
 export type ProviderAccountOnboardDialogProps = {
   geminiOperatorId?: string | null;
+  initialProvider?: string;
   onReset: () => void;
   open: boolean;
   busy: boolean;
@@ -47,9 +48,10 @@ export function ProviderAccountOnboardDialog({
   onOnboard,
   onReset,
   geminiOperatorId,
+  initialProvider,
 }: ProviderAccountOnboardDialogProps) {
   const { t } = useTranslation();
-  const [provider, setProvider] = useState<string>(GROK_PROVIDER_KEY);
+  const [provider, setProvider] = useState<string>(initialProvider ?? GROK_PROVIDER_KEY);
   const isGemini = provider === "gemini";
   const isCursor = provider === CURSOR_PROVIDER_KEY;
   const [cursorBusy, setCursorBusy] = useState(false);
@@ -68,7 +70,7 @@ export function ProviderAccountOnboardDialog({
   };
 
   const resetForm = () => {
-    setProvider(GROK_PROVIDER_KEY);
+    setProvider(initialProvider ?? GROK_PROVIDER_KEY);
     setAccountKey("");
     setEmail("");
     setDisplayName("");
@@ -126,7 +128,7 @@ export function ProviderAccountOnboardDialog({
 
         <div className="space-y-2">
           <Label htmlFor="provider-account-provider">{t("providerAccounts.onboardDialog.provider")}</Label>
-          <Select value={provider} disabled={dialogBusy} onValueChange={(value) => {
+          <Select value={provider} disabled={dialogBusy || initialProvider !== undefined} onValueChange={(value) => {
             resetForm();
             onReset();
             setProvider(value);

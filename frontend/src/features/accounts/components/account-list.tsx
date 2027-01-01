@@ -19,6 +19,7 @@ import type { AccountSummary } from "@/features/accounts/schemas";
 import {
   ACCOUNT_SORT_OPTIONS,
   DEFAULT_ACCOUNT_SORT_MODE,
+  matchesAccount,
   sortAccountsForDisplay,
   type AccountSortMode,
 } from "@/features/accounts/sorting";
@@ -32,6 +33,7 @@ const STATUS_FILTER_OPTIONS = ["all", "active", "paused", "rate_limited", "quota
 
 export type AccountListProps = {
   accounts: AccountSummary[];
+  inventorySearch?: string;
   selectedAccountId: string | null;
   onSelect: (accountId: string) => void;
   onOpenImport: () => void;
@@ -48,6 +50,7 @@ export type AccountListProps = {
 
 export function AccountList({
   accounts,
+  inventorySearch,
   selectedAccountId,
   onSelect,
   onOpenImport,
@@ -61,7 +64,8 @@ export function AccountList({
   readOnly = false,
 }: AccountListProps) {
   const { t } = useTranslation();
-  const [search, setSearch] = useState("");
+  const [localSearch, setSearch] = useState("");
+  const search = inventorySearch ?? localSearch;
   const [planFilter, setPlanFilter] = useState(ALL_PLANS);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [helpOpen, setHelpOpen] = useState(false);
@@ -84,16 +88,7 @@ export function AccountList({
       if (statusFilter !== "all" && account.status !== statusFilter) {
         return false;
       }
-      if (!needle) {
-        return true;
-      }
-      return (
-        account.email.toLowerCase().includes(needle) ||
-        (account.alias?.toLowerCase().includes(needle) ?? false) ||
-        account.displayName.toLowerCase().includes(needle) ||
-        account.accountId.toLowerCase().includes(needle) ||
-        account.planType.toLowerCase().includes(needle)
-      );
+      return matchesAccount(account, needle);
     });
   }, [accounts, quotaDisplay, search, statusFilter, activeSortMode, selectedPlan]);
 
@@ -110,15 +105,19 @@ export function AccountList({
   return (
     <div className="flex max-h-[calc(100dvh-14rem)] min-h-0 min-w-0 flex-1 flex-col gap-2 max-sm:max-h-none">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div className="relative min-w-0">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" aria-hidden />
-          <Input
-            placeholder={t("accounts.list.searchPlaceholder")}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="h-8 pl-8"
-          />
-        </div>
+        {inventorySearch === undefined ? (
+          <div className="relative min-w-0">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" aria-hidden />
+            <Input
+              placeholder={t("accounts.list.searchPlaceholder")}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              className="h-8 pl-8"
+            />
+          </div>
+        ) : (
+          <span className="self-center text-sm font-medium">ChatGPT / Codex</span>
+        )}
         <Select value={selectedPlan ? planFilter : ALL_PLANS} onValueChange={setPlanFilter}>
           <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("accounts.list.planFilterAria")}>
             <SelectValue />

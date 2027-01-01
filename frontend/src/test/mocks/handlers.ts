@@ -1015,6 +1015,7 @@ export const handlers = [
   http.get("/api/accounts", () => {
     return HttpResponse.json({ accounts: state.accounts });
   }),
+  http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [] })),
 
   http.post("/api/accounts/import", async () => {
     const sequence = state.accounts.length + 1;
@@ -1175,6 +1176,19 @@ export const handlers = [
     }
     return HttpResponse.json(createAccountTrends(accountId));
   }),
+
+  http.get("/api/accounts/:accountId/routing-observation", ({ params }) => HttpResponse.json({
+    accountId: params.accountId,
+    scope: "replica_local",
+    healthTier: 0,
+    inflightStreams: 0,
+    inflightResponseCreates: 0,
+    recentErrors: 0,
+    lastSelectedAt: null,
+    cooldownUntil: null,
+    overloadBackoffUntil: null,
+    burstBackoffUntil: null,
+  })),
 
   http.get("/api/accounts/:accountId/usage-reset-credits", ({ params }) => {
     const accountId = String(params.accountId);
