@@ -1,12 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { getCacheProbePlan, runCacheProbe } from "@/features/cache-probe/api";
-import type { CacheProbeRun } from "@/features/cache-probe/schemas";
+import { getCacheProbePlan, runCacheProbe, runToolComparison } from "@/features/cache-probe/api";
+import type { CacheProbeRun, ToolComparisonRequest } from "@/features/cache-probe/schemas";
 
 export const CACHE_PROBE_QUERY_KEY = ["cache-isolation-probe", "plan"] as const;
+const RUN_FILTER = { mutationKey: ["cache-isolation-probe", "run"] } as const;
 
 const DEFAULT_SEED_REPETITIONS = 3;
 const DEFAULT_OTHER_ACCOUNT_COUNT = 4;
@@ -28,7 +29,9 @@ export function useCacheIsolationProbe(enabled: boolean) {
     refetchOnWindowFocus: false,
   });
 
+  const hasPendingRun = useIsMutating(RUN_FILTER) > 0;
   const runMutation = useMutation({
+    mutationKey: RUN_FILTER.mutationKey,
     mutationFn: () =>
       runCacheProbe({ confirm: true as const, seedRepetitions, otherAccountCount }),
     onSuccess: async (run: CacheProbeRun) => {
@@ -45,10 +48,36 @@ export function useCacheIsolationProbe(enabled: boolean) {
     },
   });
 
+  const toolComparisonMutation = useMutation({
+    mutationKey: RUN_FILTER.mutationKey,
+    mutationFn: runToolComparison,
+    retry: false,
+    networkMode: "always",
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: CACHE_PROBE_QUERY_KEY });
+    },
+  });
+
+  function startIsolationProbe() {
+    if (enabled && !queryClient.isMutating(RUN_FILTER)) {
+      runMutation.mutate();
+    }
+  }
+
+  function startToolComparison(request: ToolComparisonRequest) {
+    if (enabled && !queryClient.isMutating(RUN_FILTER)) {
+      toolComparisonMutation.mutate(request);
+    }
+  }
+
   return {
     planQuery,
     runMutation,
     result,
+    hasPendingRun,
+    startIsolationProbe,
+    toolComparisonMutation,
+    startToolComparison,
     seedRepetitions,
     otherAccountCount,
     setSeedRepetitions,

@@ -131,3 +131,9 @@ including multi-line data and CRLF split across network chunks. Forwarding still
 yields original upstream bytes. Source routing, metric qualification and report
 cohorts are unchanged. See the optional-source-metrics requirement in spec.md and
 `openspec/changes/archive/2026-09-28-harden-model-source-usage/verification.md`.
+
+## Codex tool cache comparison
+
+The operator probe compares synthetic requests on one account and model. A fresh prefix isolates each round from the previous round. Each comparison is relative to that round's successful baseline, even when the previous call was a content edit. The second round reverses comparison order. Canonical and order-sensitive fingerprints stay in memory; normal affinity and shape hashes retain their existing semantics.
+
+Only valid terminal counters enter the ratio. For example, a zero followed by an absent count gives coverage 1/2 and a zero ratio when the measured input is positive. Two missing counts give coverage 0/2 and an unknown ratio. Remote scheduling and cache population vary, so a short run does not establish causality. Diagnostic suppression follows the task context through streaming and cancellation. See the controlled-comparison and measured-series requirements in `spec.md`.

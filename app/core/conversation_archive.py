@@ -153,6 +153,11 @@ def suppress_conversation_archive() -> Generator[None]:
         _ARCHIVE_SUPPRESSED.reset(token)
 
 
+def synthetic_diagnostic_active() -> bool:
+    """The current task carries generated diagnostic traffic, even if archiving is globally off."""
+    return _ARCHIVE_SUPPRESSED.get()
+
+
 def archive_enabled() -> bool:
     """Whether the writer records traffic, as of the last dashboard-settings snapshot.
 
@@ -168,7 +173,7 @@ def archive_enabled() -> bool:
     excluded regardless of the setting: it is generated locally, not a record
     of anything Codex said.
     """
-    if _ARCHIVE_SUPPRESSED.get():
+    if synthetic_diagnostic_active():
         return False
     return resolve_archive_enabled(get_settings_cache().cached_row())
 

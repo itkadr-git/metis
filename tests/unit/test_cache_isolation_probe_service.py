@@ -102,7 +102,7 @@ class _StubSender:
         self.calls: list[tuple[str, str]] = []
         self.prefixes: list[str] = []
 
-    async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult:
+    async def send(self, account_id: str, *, model: str, prefix: str, tool_input=None) -> ProbeSendResult:
         self.calls.append((account_id, model))
         self.prefixes.append(prefix)
         queue = self._results.get(account_id)
@@ -402,7 +402,7 @@ async def test_the_generated_corpus_never_reaches_the_conversation_archive(monke
     observed: list[bool] = []
 
     class _ArchiveObservingSender(_StubSender):
-        async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult:
+        async def send(self, account_id: str, *, model: str, prefix: str, tool_input=None) -> ProbeSendResult:
             observed.append(archive_enabled())
             return await super().send(account_id, model=model, prefix=prefix)
 
@@ -419,9 +419,9 @@ async def test_the_generated_corpus_never_reaches_the_conversation_archive(monke
     assert archive_enabled() is True
 
 
-async def test_a_transport_failure_on_one_account_does_not_abort_the_run(monkeypatch) -> None:
+async def test_a_transport_failure_on_one_account_does_not_abort_the_run(monkeypatch, caplog) -> None:
     class _ExplodingSender(_StubSender):
-        async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult:
+        async def send(self, account_id: str, *, model: str, prefix: str, tool_input=None) -> ProbeSendResult:
             if account_id == "b-two":
                 raise RuntimeError("upstream socket died")
             return await super().send(account_id, model=model, prefix=prefix)
@@ -434,7 +434,6 @@ async def test_a_transport_failure_on_one_account_does_not_abort_the_run(monkeyp
 
     assert [call.status for call in result.calls] == ["hit", "error", "hit"]
     assert result.calls[1].error_code == "probe_call_failed"
-    # The message is the exception type, never its text: an unclassified
-    # failure has not been proved credential-safe.
+    assert "upstream socket died" not in caplog.text
     assert result.calls[1].account_id == "b-two"
     assert result.verdict == VERDICT_CROSS_ACCOUNT_SHARING

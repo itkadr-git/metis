@@ -74,6 +74,7 @@ EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     ("POST", "/api/firewall/ips"): PermissionRequirement(Permission.SECURITY_WRITE),
     ("DELETE", "/api/firewall/ips/{ip_address}"): PermissionRequirement(Permission.SECURITY_WRITE),
     ("POST", "/api/settings/upstream-proxy/endpoints"): PermissionRequirement(Permission.SECURITY_WRITE),
+    ("PUT", "/api/provider-accounts/copilot/auth/config"): PermissionRequirement(Permission.SECURITY_WRITE),
     # Guest-restricted reads (PR-0a-2): inventories and topology are not guest-safe.
     ("GET", "/api/api-keys"): PermissionRequirement(Permission.API_KEYS_READ),
     ("GET", "/api/api-keys/"): PermissionRequirement(Permission.API_KEYS_READ),
@@ -86,6 +87,7 @@ EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     # preview and its run sit on the operational write gate.
     ("GET", "/api/diagnostics/cache-isolation-probe"): PermissionRequirement(Permission.OPS_WRITE),
     ("POST", "/api/diagnostics/cache-isolation-probe/run"): PermissionRequirement(Permission.OPS_WRITE),
+    ("POST", "/api/diagnostics/cache-isolation-probe/tool-comparison"): PermissionRequirement(Permission.OPS_WRITE),
     ("GET", "/api/oauth/status"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
     # Pure account mutations (PR-2a): accounts:write suffices, the coarse alias is not required.
     ("POST", "/api/oauth/start"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
@@ -145,6 +147,7 @@ STEP_UP_GATED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/firewall/ips"),
         ("DELETE", "/api/firewall/ips/{ip_address}"),
         ("POST", "/api/settings/upstream-proxy/endpoints"),
+        ("PUT", "/api/provider-accounts/copilot/auth/config"),
         ("POST", "/api/dashboard-users"),
         ("PATCH", "/api/dashboard-users/{user_id}"),
         ("DELETE", "/api/dashboard-users/{user_id}"),

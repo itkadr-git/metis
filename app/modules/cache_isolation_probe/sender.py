@@ -28,10 +28,14 @@ from app.core.openai.models import ResponseUsage
 from app.core.openai.parsing import parse_sse_event
 from app.core.openai.requests import ResponsesRequest
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError, resolve_upstream_route
+from app.core.utils.json_guards import is_json_list
 from app.db.models import Account, AccountStatus
 from app.modules.accounts.auth_manager import AuthManager
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.cache_isolation_probe.prefix import PROBE_INSTRUCTIONS, PROBE_QUESTION
+from app.modules.cache_isolation_probe.tool_comparison import ToolInput
+from app.modules.model_sources.tool_fingerprints import ToolFingerprints
+from app.modules.proxy.account_cache import is_account_routing_unavailable
 
 CACHE_PROBE_HEADER = "x-codex-lb-cache-isolation-probe"
 CACHE_PROBE_USER_AGENT = "codex-lb-cache-isolation-probe"
@@ -46,7 +50,9 @@ AccountsRepoFactory = Callable[[], AbstractAsyncContextManager[AccountsRepositor
 class CacheProbeSenderPort(Protocol):
     """What the orchestrator needs from a sender, so a test can substitute one."""
 
-    async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult: ...
+    async def send(
+        self, account_id: str, *, model: str, prefix: str, tool_input: ToolInput | None = None
+    ) -> ProbeSendResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +86,9 @@ class CacheProbeSender:
         self._accounts_repo_factory = accounts_repo_factory
         self._encryptor = TokenEncryptor()
 
-    async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult:
+    async def send(
+        self, account_id: str, *, model: str, prefix: str, tool_input: ToolInput | None = None
+    ) -> ProbeSendResult:
         started = time.monotonic()
         request_id = f"cache-probe-{uuid.uuid4().hex}"
 
@@ -118,7 +126,8 @@ class CacheProbeSender:
                 "model": model,
                 "instructions": PROBE_INSTRUCTIONS,
                 "input": f"{prefix}\n{PROBE_QUESTION}",
-                "tools": [],
+                "tools": tool_input.tools if tool_input else [],
+                "tool_choice": "none" if tool_input else None,
                 "parallel_tool_calls": False,
                 "stream": True,
                 "store": False,
@@ -134,6 +143,21 @@ class CacheProbeSender:
                 "text": {"verbosity": "low"},
             }
         )
+        if tool_input is not None:
+            if (
+                account.chatgpt_account_id != tool_input.workspace_id
+                or account.delete_requested_at is not None
+                or is_account_routing_unavailable(account.id)
+            ):
+                return ProbeSendResult(ok=False, latency_ms=_elapsed_ms(started), error_code="account_not_active")
+            wire = payload.to_payload()
+            tools = wire.get("tools")
+            if (
+                wire.get("tool_choice") != "none"
+                or not is_json_list(tools)
+                or ToolFingerprints.capture(tools, tool_input.fingerprints) != tool_input.fingerprints
+            ):
+                return ProbeSendResult(ok=False, latency_ms=_elapsed_ms(started), error_code="tool_schema_mismatch")
         headers = {
             "x-request-id": request_id,
             CACHE_PROBE_HEADER: "1",
@@ -165,6 +189,13 @@ class CacheProbeSender:
                     if event.response is not None and event.response.usage is not None:
                         usage = event.response.usage
                     if event.type == "response.completed":
+                        if tool_input is not None:
+                            # Never attribute preliminary usage to a comparison whose terminal omitted it.
+                            if event.response is None or event.response.status not in (None, "completed"):
+                                return ProbeSendResult(
+                                    ok=False, latency_ms=_elapsed_ms(started), error_code="incomplete"
+                                )
+                            usage = event.response.usage
                         input_tokens, cached_tokens = _usage_tokens(usage)
                         return ProbeSendResult(
                             ok=True,

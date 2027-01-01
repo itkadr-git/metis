@@ -1,6 +1,6 @@
-"""Operator endpoints for the cross-account prompt cache isolation probe.
+"""Operator endpoints for cache isolation and tool comparisons.
 
-Both routes sit behind ``ops:write`` -- the same gate as the other
+All routes sit behind ``ops:write`` -- the same gate as the other
 operational actions that change what the fleet does -- because running the
 probe bills the account pool. ``GET`` is the cost preview the operator reads
 before deciding; ``POST`` is the spend, and it refuses to act without an
@@ -29,6 +29,10 @@ from app.modules.cache_isolation_probe.schemas import (
     CacheProbePressureResponse,
     CacheProbeRunRequest,
     CacheProbeRunResponse,
+    ToolComparisonPlanResponse,
+    ToolComparisonRequest,
+    ToolComparisonResponse,
+    ToolSeriesResponse,
 )
 from app.modules.cache_isolation_probe.service import (
     CacheIsolationProbeService,
@@ -36,6 +40,11 @@ from app.modules.cache_isolation_probe.service import (
     ProbeAccount,
     ProbePlan,
     ProbeResult,
+)
+from app.modules.cache_isolation_probe.tool_comparison import (
+    COMPARISONS_PER_SERIES,
+    TOTAL_CALLS,
+    estimated_comparison_tokens,
 )
 
 router = APIRouter(
@@ -68,6 +77,11 @@ def _account_response(account: ProbeAccount) -> CacheProbeAccountResponse:
 
 def _plan_response(plan: ProbePlan) -> CacheProbePlanResponse:
     return CacheProbePlanResponse(
+        tool_comparison=ToolComparisonPlanResponse(
+            total_calls=TOTAL_CALLS,
+            estimated_total_input_tokens=estimated_comparison_tokens(plan.estimated_input_tokens_per_call),
+            comparisons_per_series=COMPARISONS_PER_SERIES,
+        ),
         model=plan.model,
         seed_account=_account_response(plan.seed_account) if plan.seed_account is not None else None,
         available_other_accounts=[_account_response(account) for account in plan.available_other_accounts],
@@ -131,6 +145,60 @@ async def get_cache_isolation_probe_plan(
     return _plan_response(await service.plan())
 
 
+async def _reserve_probe_run() -> None:
+    async with get_background_session() as session:
+        await get_cache_isolation_probe_rate_limiter().check_and_increment(_RATE_LIMIT_KEY, session)
+
+
+@router.post(
+    "/tool-comparison",
+    response_model=ToolComparisonResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.OPS_WRITE))],
+)
+async def compare_codex_tools(
+    request: Request,
+    payload: ToolComparisonRequest,
+    principal: DashboardPrincipal = Depends(validate_dashboard_session),
+    service: CacheIsolationProbeService = Depends(get_cache_isolation_probe_service),
+) -> ToolComparisonResponse:
+    if not payload.confirm:
+        raise DashboardBadRequestError(
+            "Comparing tools spends real account quota and must be confirmed explicitly.",
+            code="cache_probe_confirmation_required",
+        )
+    try:
+        result = await service.compare_tools(
+            expected_account_id=payload.expected_account_id,
+            expected_model=payload.expected_model,
+            reserve_run=_reserve_probe_run,
+        )
+    except CacheProbeRefused as exc:
+        raise DashboardConflictError(exc.message, code=exc.code) from exc
+
+    AuditService.log_async(
+        "cache_tool_comparison_run",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("account", payload.expected_account_id),
+        details={
+            "run_id": result.run_id,
+            "model": result.model,
+            "total_calls": result.total_calls,
+            "stopped_reason": result.stopped_reason,
+            "measured": sum(row.measured for row in result.series),
+        },
+    )
+    return ToolComparisonResponse(
+        run_id=result.run_id,
+        model=result.model,
+        started_at=result.started_at,
+        completed_at=result.completed_at,
+        total_calls=result.total_calls,
+        stopped_reason=result.stopped_reason,
+        series=[ToolSeriesResponse.model_validate(row, from_attributes=True) for row in result.series],
+    )
+
+
 @router.post(
     "/run",
     response_model=CacheProbeRunResponse,
@@ -148,11 +216,7 @@ async def run_cache_isolation_probe(
             code="cache_probe_confirmation_required",
         )
 
-    # Charged before the run, in its own short-lived session, so the shared
-    # budget is spent even if the run then fails -- and so no DB session is
-    # held open across minutes of upstream calls.
-    async with get_background_session() as session:
-        await get_cache_isolation_probe_rate_limiter().check_and_increment(_RATE_LIMIT_KEY, session)
+    await _reserve_probe_run()
 
     try:
         result = await service.run(

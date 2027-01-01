@@ -69,7 +69,7 @@ from app.core.clients.thread_cache_identity import (
 )
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import Settings, get_settings
-from app.core.conversation_archive import archive_json, archive_text
+from app.core.conversation_archive import archive_json, archive_text, synthetic_diagnostic_active
 from app.core.errors import (
     OpenAIErrorDetail,
     OpenAIErrorEnvelope,
@@ -1559,6 +1559,8 @@ def _maybe_log_upstream_request_start(
     payload_json: str | None = None,
     privacy_policy: CodexControlRequestPrivacyPolicy = CodexControlRequestPrivacyPolicy.STANDARD,
 ) -> None:
+    if synthetic_diagnostic_active():
+        return
     trace_channels = get_settings().trace_channels
     if "upstream_summary" not in trace_channels and "upstream_payload" not in trace_channels:
         return
@@ -1605,7 +1607,7 @@ def _maybe_log_upstream_request_payload(
     websocket path calls this only after the in-flight byte budget admits
     the request, so a refused request never pays for the serialization.
     """
-    if payload_json is None or privacy_policy.redacts_sensitive_details:
+    if payload_json is None or privacy_policy.redacts_sensitive_details or synthetic_diagnostic_active():
         return
     logger.info(
         "upstream_request_payload request_id=%s kind=%s target=%s payload=%s",
@@ -1633,7 +1635,7 @@ def _maybe_log_upstream_request_complete(
     retryable_same_contract: bool | None = None,
     privacy_policy: CodexControlRequestPrivacyPolicy = CodexControlRequestPrivacyPolicy.STANDARD,
 ) -> None:
-    if "upstream_summary" not in get_settings().trace_channels:
+    if synthetic_diagnostic_active() or "upstream_summary" not in get_settings().trace_channels:
         return
 
     level = logging.INFO

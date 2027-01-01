@@ -15,6 +15,14 @@ The **Request Logs** token cell shows total tokens, with reported cached-input a
 
 The **Reports** page shows the reported reasoning total for the selected date range and filters. Its coverage count states how many requests supplied a reasoning value. The daily breakdown and CSV export include the same reasoning field.
 
+## Compare Codex tool caching
+
+In **Settings**, open the tool comparison next to the cache isolation probe. Review the proposed model, account, maximum calls and estimated input before confirming. A run spends real quota and shares the isolation probe's limit of three runs per hour across operators. The comparison uses the same account and HTTP transport throughout. A changed plan requires a fresh confirmation.
+
+Each of two rounds warms a fresh synthetic prefix, then measures an exact repeat, a reordered schema and an edited schema. The second round reverses their order. The instrument is inert (`tool_choice: none`). The result excludes warmups. **Measured / attempted** shows coverage; the percentage divides the provider's summed cached tokens by summed input over those measured comparisons. For example, 800/1000 and 0/4000 yield 16%. A missing counter leaves a gap in coverage; an explicit zero counts as a measurement.
+
+A stopped run keeps its earlier results. Two comparisons per variant are too few to attribute a change to the schema alone or to make a rollout decision. [Diagnostic contract](https://github.com/itkadr-git/metis/tree/feature/metis-1.31.0/openspec/specs/proxy-runtime-observability).
+
 ## Missing Usage
 
 A reported zero remains `0`. A missing value remains unknown and appears as `—` in the daily report or is omitted from request details. codex-lb does not turn missing usage into zero.

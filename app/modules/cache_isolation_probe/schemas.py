@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, StrictBool
 
 from app.modules.cache_isolation_probe.service import (
     DEFAULT_OTHER_ACCOUNTS,
@@ -20,6 +20,7 @@ from app.modules.cache_isolation_probe.service import (
     ProbeCallStatus,
     ProbeVerdict,
 )
+from app.modules.cache_isolation_probe.tool_comparison import StopReason, ToolChange
 from app.modules.shared.schemas import DashboardModel
 
 
@@ -37,7 +38,41 @@ class CacheProbePressureResponse(DashboardModel):
     pressured_account_count: int
 
 
+class ToolComparisonPlanResponse(DashboardModel):
+    total_calls: int
+    estimated_total_input_tokens: int
+    comparisons_per_series: int
+
+
+class ToolComparisonRequest(DashboardModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: StrictBool
+    expected_account_id: str = Field(min_length=1)
+    expected_model: str = Field(min_length=1)
+
+
+class ToolSeriesResponse(DashboardModel):
+    change: ToolChange
+    attempted: int
+    measured: int
+    input_tokens: int
+    cached_tokens: int
+    cache_hit_ratio: float | None
+
+
+class ToolComparisonResponse(DashboardModel):
+    run_id: str
+    model: str
+    started_at: datetime
+    completed_at: datetime
+    total_calls: int
+    stopped_reason: StopReason | None
+    series: list[ToolSeriesResponse]
+
+
 class CacheProbePlanResponse(DashboardModel):
+    tool_comparison: ToolComparisonPlanResponse
     model: str | None = None
     seed_account: CacheProbeAccountResponse | None = None
     #: Every sibling the pool can offer, capped; the client picks how many of

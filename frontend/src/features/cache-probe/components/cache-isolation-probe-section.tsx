@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ToolComparisonSection } from "@/features/cache-probe/components/tool-comparison-section";
 import { useCacheIsolationProbe } from "@/features/cache-probe/hooks/use-cache-isolation-probe";
 import type { CacheProbeCall, CacheProbeVerdict } from "@/features/cache-probe/schemas";
 import { useDialogState } from "@/hooks/use-dialog-state";
@@ -65,6 +66,10 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
     planQuery,
     runMutation,
     result,
+    hasPendingRun,
+    startIsolationProbe,
+    toolComparisonMutation,
+    startToolComparison,
     seedRepetitions,
     otherAccountCount,
     setSeedRepetitions,
@@ -82,7 +87,8 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
   const plannedCalls = seedRepetitions + plannedOtherCount;
   const estimatedTokens = (plan?.estimatedInputTokensPerCall ?? 0) * plannedCalls;
   const underPressure = plan?.pressure.underPressure ?? false;
-  const busy = disabled || runMutation.isPending;
+  const busy = disabled || hasPendingRun || runMutation.isPending || toolComparisonMutation.isPending;
+  const canRunIsolation = !busy && !underPressure && !!plan?.seedAccount && plannedOtherCount > 0;
 
   return (
     <section className="space-y-3 rounded-xl border bg-card p-5" data-testid="cache-isolation-probe">
@@ -173,7 +179,7 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
               size="sm"
               variant="outline"
               className="h-8 text-xs"
-              disabled={busy || underPressure || !plan.seedAccount || plannedOtherCount === 0}
+              disabled={!canRunIsolation}
               onClick={() => confirmDialog.show()}
             >
               {runMutation.isPending ? t("cacheProbe.actions.running") : t("cacheProbe.actions.run")}
@@ -240,12 +246,27 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
           tokens: formatNumber(estimatedTokens),
         })}
         confirmLabel={t("cacheProbe.confirm.confirmLabel")}
+        confirmDisabled={!canRunIsolation}
         onConfirm={() => {
+          if (!canRunIsolation) return;
           confirmDialog.hide();
-          runMutation.mutate();
+          startIsolationProbe();
         }}
         onOpenChange={confirmDialog.onOpenChange}
       />
+
+      {plan?.toolComparison ? (
+        <ToolComparisonSection
+          plan={plan.toolComparison}
+          model={plan.model}
+          account={plan.seedAccount}
+          disabled={busy || underPressure || planQuery.isFetching || planQuery.isPaused || planQuery.isError}
+          result={toolComparisonMutation.isPending ? undefined : toolComparisonMutation.data}
+          failed={toolComparisonMutation.isError}
+          running={toolComparisonMutation.isPending}
+          onRun={startToolComparison}
+        />
+      ) : null}
     </section>
   );
 }

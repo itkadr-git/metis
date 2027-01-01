@@ -37,7 +37,46 @@ export const CacheProbePlanSchema = z.object({
   maxSeedRepetitions: z.number().int().positive(),
   maxOtherAccounts: z.number().int().positive(),
   pressure: CacheProbePressureSchema,
+  toolComparison: z.object({
+    totalCalls: z.literal(8),
+    estimatedTotalInputTokens: z.number().int().nonnegative(),
+    comparisonsPerSeries: z.literal(2),
+  }).optional(),
 });
+
+export const TOOL_COMPARISON_CHANGES = ["unchanged", "reordered", "changed"] as const;
+
+const ToolComparisonSeriesSchema = z.object({
+  change: z.enum(TOOL_COMPARISON_CHANGES),
+  attempted: z.number().int().min(0).max(2),
+  measured: z.number().int().min(0).max(2),
+  inputTokens: z.number().int().nonnegative().nullish(),
+  cachedTokens: z.number().int().nonnegative().nullish(),
+  cacheHitRatio: z.number().min(0).max(1).nullable(),
+}).refine((series) => series.measured <= series.attempted);
+
+export const ToolComparisonRunSchema = z.object({
+  runId: z.string().min(1),
+  model: z.string().min(1),
+  startedAt: z.iso.datetime({ offset: true }),
+  completedAt: z.iso.datetime({ offset: true }),
+  totalCalls: z.number().int().min(0).max(8),
+  stoppedReason: z.enum([
+    "account_unavailable", "pool_under_pressure", "call_failed", "schema_mismatch",
+  ]).nullable(),
+  series: z.array(ToolComparisonSeriesSchema).length(3).refine(
+    (series) => new Set(series.map(({ change }) => change)).size === TOOL_COMPARISON_CHANGES.length,
+  ),
+});
+
+export const ToolComparisonRequestSchema = z.strictObject({
+  confirm: z.literal(true),
+  expectedAccountId: z.string().min(1),
+  expectedModel: z.string().min(1),
+});
+
+export type ToolComparisonRequest = z.infer<typeof ToolComparisonRequestSchema>;
+export type ToolComparisonRun = z.infer<typeof ToolComparisonRunSchema>;
 
 export const CacheProbeCallSchema = z.object({
   sequence: z.number().int().positive(),

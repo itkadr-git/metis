@@ -88,7 +88,11 @@ function mockHook(overrides: Record<string, unknown> = {}) {
   const mutate = vi.fn();
   useCacheIsolationProbeMock.mockReturnValue({
     planQuery: { data: plan(), error: null, isLoading: false },
-    runMutation: { mutate, isPending: false, error: null },
+    runMutation: { isPending: false, error: null },
+    startIsolationProbe: mutate,
+    hasPendingRun: false,
+    toolComparisonMutation: { isPending: false, isError: false },
+    startToolComparison: vi.fn(),
     result: null,
     seedRepetitions: 3,
     otherAccountCount: 4,

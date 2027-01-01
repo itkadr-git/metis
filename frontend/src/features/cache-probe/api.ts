@@ -4,6 +4,9 @@ import {
   CacheProbePlanSchema,
   CacheProbeRunRequestSchema,
   CacheProbeRunSchema,
+  ToolComparisonRequestSchema,
+  ToolComparisonRunSchema,
+  type ToolComparisonRequest,
 } from "@/features/cache-probe/schemas";
 
 const CACHE_PROBE_PATH = "/api/diagnostics/cache-isolation-probe";
@@ -17,4 +20,12 @@ export function runCacheProbe(payload: unknown) {
   // be sent by accident from here either.
   const validated = CacheProbeRunRequestSchema.parse(payload);
   return post(`${CACHE_PROBE_PATH}/run`, CacheProbeRunSchema, { body: validated });
+}
+
+export function runToolComparison(payload: ToolComparisonRequest) {
+  const body = ToolComparisonRequestSchema.parse(payload);
+  return post(`${CACHE_PROBE_PATH}/tool-comparison`, ToolComparisonRunSchema, {
+    body,
+    skipStepUp: true, // A quota-spending confirmation is single-use; do not replay this POST.
+  });
 }

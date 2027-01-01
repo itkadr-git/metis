@@ -29,7 +29,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -51,6 +51,7 @@ from app.modules.cache_isolation_probe.prefix import (
     new_probe_nonce,
 )
 from app.modules.cache_isolation_probe.sender import CacheProbeSender, CacheProbeSenderPort, ProbeSendResult
+from app.modules.cache_isolation_probe.tool_comparison import StopReason, ToolComparison, compare_tool_cache
 
 logger = logging.getLogger(__name__)
 
@@ -293,8 +294,21 @@ def _verdict_for(*, cross_account_hit: bool, seed_hit_count: int, other_call_cou
     return VERDICT_NO_CROSS_ACCOUNT_HIT
 
 
+@contextlib.contextmanager
+def _probe_context() -> Generator[None]:
+    with (
+        override_stream_timeouts(
+            connect_timeout_seconds=_PROBE_CONNECT_TIMEOUT_SECONDS,
+            idle_timeout_seconds=_PROBE_IDLE_TIMEOUT_SECONDS,
+            total_timeout_seconds=_PROBE_TOTAL_TIMEOUT_SECONDS,
+        ),
+        suppress_conversation_archive(),
+    ):
+        yield
+
+
 class CacheIsolationProbeService:
-    """Plans and runs the cross-account prompt cache isolation probe."""
+    """Plans and runs the account and tool cache diagnostics."""
 
     def __init__(self, sender: CacheProbeSenderPort | None = None) -> None:
         self._sender = sender or CacheProbeSender(_accounts_repo)
@@ -328,6 +342,64 @@ class CacheIsolationProbeService:
             pressure=pressure,
         )
 
+    @contextlib.asynccontextmanager
+    async def _admit(self) -> AsyncGenerator[list[Account]]:
+        if _run_lock.locked():
+            raise CacheProbeRefused("probe_already_running", "A cache probe is already running.")
+        async with _run_lock:
+            accounts = await self._list_accounts()
+            pressure = assess_pool_pressure(accounts)
+            if pressure.under_pressure:
+                raise CacheProbeRefused(
+                    pressure.reason or "pool_under_pressure",
+                    pressure.detail or "The account pool is under pressure.",
+                )
+            with _probe_context():
+                yield accounts
+
+    async def compare_tools(
+        self,
+        *,
+        expected_account_id: str,
+        expected_model: str,
+        reserve_run: Callable[[], Awaitable[None]],
+    ) -> ToolComparison:
+        async with self._admit() as accounts:
+            seed, _ = self._choose_accounts(accounts, 0)
+            if (
+                seed is None
+                or not seed.chatgpt_account_id
+                or seed.id != expected_account_id
+                or default_probe_model() != expected_model
+            ):
+                raise CacheProbeRefused(
+                    "cache_probe_plan_changed", "The probe plan changed. Review it and confirm again."
+                )
+            workspace_id = seed.chatgpt_account_id
+            await reserve_run()
+
+            async def check_eligibility() -> StopReason | None:
+                current = await self._list_accounts()
+                if not any(
+                    a.id == expected_account_id
+                    and a.chatgpt_account_id == workspace_id
+                    and a.status == AccountStatus.ACTIVE
+                    and a.delete_requested_at is None
+                    for a in current
+                ):
+                    return "account_unavailable"
+                if assess_pool_pressure(current).under_pressure:
+                    return "pool_under_pressure"
+                return None
+
+            return await compare_tool_cache(
+                self._sender,
+                account_id=expected_account_id,
+                workspace_id=workspace_id,
+                model=expected_model,
+                check_eligibility=check_eligibility,
+            )
+
     async def run(
         self,
         *,
@@ -353,16 +425,7 @@ class CacheIsolationProbeService:
                 f"Other account count must be between 1 and {MAX_OTHER_ACCOUNTS}.",
             )
 
-        if _run_lock.locked():
-            raise CacheProbeRefused("probe_already_running", "A cache isolation probe is already running.")
-        async with _run_lock:
-            accounts = await self._list_accounts()
-            pressure = assess_pool_pressure(accounts)
-            if pressure.under_pressure:
-                raise CacheProbeRefused(
-                    pressure.reason or "pool_under_pressure",
-                    pressure.detail or "The account pool is under pressure.",
-                )
+        async with self._admit() as accounts:
             seed, others = self._choose_accounts(accounts, other_account_count)
             if seed is None or not others:
                 raise CacheProbeRefused(
@@ -398,24 +461,12 @@ class CacheIsolationProbeService:
         # Sequential by design: the seed must finish warming the prefix before a
         # sibling asks for it, and one upstream call in flight is also the
         # gentlest possible load on a pool that is serving real traffic.
-        with (
-            override_stream_timeouts(
-                connect_timeout_seconds=_PROBE_CONNECT_TIMEOUT_SECONDS,
-                idle_timeout_seconds=_PROBE_IDLE_TIMEOUT_SECONDS,
-                total_timeout_seconds=_PROBE_TOTAL_TIMEOUT_SECONDS,
-            ),
-            # The corpus is generated filler, not a record of anything Codex
-            # said, and ten 28k-token calls would bury the real traffic around
-            # them. Keep it out of the archive even when the operator has
-            # archiving on.
-            suppress_conversation_archive(),
-        ):
-            for _ in range(seed_repetitions):
-                sequence += 1
-                calls.append(await self._one_call(sequence, seed, SEED_ROLE, model=model, prefix=prefix))
-            for account in others:
-                sequence += 1
-                calls.append(await self._one_call(sequence, account, OTHER_ROLE, model=model, prefix=prefix))
+        for _ in range(seed_repetitions):
+            sequence += 1
+            calls.append(await self._one_call(sequence, seed, SEED_ROLE, model=model, prefix=prefix))
+        for account in others:
+            sequence += 1
+            calls.append(await self._one_call(sequence, account, OTHER_ROLE, model=model, prefix=prefix))
 
         seed_calls = [call for call in calls if call.role == SEED_ROLE]
         other_calls = [call for call in calls if call.role == OTHER_ROLE]
@@ -471,7 +522,7 @@ class CacheIsolationProbeService:
         try:
             send_result = await self._sender.send(account.id, model=model, prefix=prefix)
         except Exception as exc:
-            logger.warning("Cache isolation probe call failed for account %s", account.id, exc_info=True)
+            logger.warning("Cache isolation probe call failed for account %s: %s", account.id, type(exc).__name__)
             send_result = ProbeSendResult(
                 ok=False,
                 latency_ms=0,

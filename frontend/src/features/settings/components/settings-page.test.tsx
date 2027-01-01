@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
@@ -15,6 +16,7 @@ import {
   createSessionUser,
   createUpstreamProxyAdmin,
 } from "@/test/mocks/factories";
+import { server } from "@/test/mocks/server";
 
 const useSettingsMock = vi.fn();
 const useAccountsMock = vi.fn();
@@ -189,6 +191,19 @@ describe("SettingsPage", () => {
   }
 
   beforeEach(() => {
+    server.use(http.get("/api/diagnostics/cache-isolation-probe", () => HttpResponse.json({
+      model: "gpt-probe",
+      seedAccount: { accountId: "seed", label: "Seed" },
+      availableOtherAccounts: [{ accountId: "other", label: "Other" }],
+      seedRepetitions: 3,
+      totalCalls: 4,
+      estimatedInputTokensPerCall: 1_000,
+      estimatedTotalInputTokens: 4_000,
+      maxSeedRepetitions: 5,
+      maxOtherAccounts: 5,
+      pressure: { underPressure: false, selectableAccountCount: 2, eligibleAccountCount: 2, pressuredAccountCount: 0 },
+      toolComparison: { totalCalls: 8, estimatedTotalInputTokens: 8_000, comparisonsPerSeries: 2 },
+    })));
     useAuthStore.setState({
       authMode: "standard",
       passwordManagementEnabled: true,
@@ -308,6 +323,15 @@ describe("SettingsPage", () => {
       expect.objectContaining({ busy: false, canCreateEndpoint: false }),
     );
     expect(modelSourcesSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: false }));
+    expect(await screen.findByTestId("cache-tool-comparison-run")).toBeEnabled();
+  });
+
+  it("keeps cache diagnostics out of advanced settings without ops:write", async () => {
+    useAuthStore.setState({ permissions: ADMIN_PERMISSIONS.filter((permission) => !permission.startsWith("ops:write:")) });
+    renderSettings();
+    await expandAdvancedSettings();
+    expect(screen.getByText("Sticky Sessions Section")).toBeInTheDocument();
+    expect(screen.queryByTestId("cache-isolation-probe")).not.toBeInTheDocument();
   });
 
   it("mounts every advanced section after one expand interaction", async () => {

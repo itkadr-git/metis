@@ -147,6 +147,29 @@ async def test_password_account_steps_up_with_its_password(async_client: AsyncCl
 
 
 @pytest.mark.asyncio
+async def test_stale_admin_may_preview_cache_but_cannot_replace_copilot_config(
+    async_client: AsyncClient, monkeypatch
+) -> None:
+    clock = _Clock(monkeypatch)
+    await _setup(async_client)
+    clock.advance(301)
+    plan = await async_client.get("/api/diagnostics/cache-isolation-probe")
+    assert plan.status_code == 200 and plan.json()["toolComparison"]["totalCalls"] == 8
+    refused = await async_client.post(
+        "/api/diagnostics/cache-isolation-probe/tool-comparison",
+        json={"confirm": False, "expectedAccountId": "probe", "expectedModel": "gpt-probe"},
+    )
+    assert refused.status_code == 400 and _error(refused)["code"] == "cache_probe_confirmation_required"
+    path = "/api/provider-accounts/copilot/auth/config"
+    before = await async_client.get(path)
+    assert before.status_code == 200
+    blocked = await async_client.put(path, json={"clientId": "new-client", "requiredOrganization": "new-org"})
+    assert blocked.status_code == 403 and _error(blocked)["code"] == "step_up_required"
+    assert _error(blocked)["param"] == "security:write"
+    assert (await async_client.get(path)).json() == before.json()
+
+
+@pytest.mark.asyncio
 async def test_password_account_with_totp_presents_both_factors(async_client: AsyncClient, monkeypatch) -> None:
     clock = _Clock(monkeypatch)
     await _setup(async_client)
