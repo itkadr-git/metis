@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, closing
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from anyio import to_thread
-from sqlalchemy import inspect, text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import inspect, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.core.clients.proxy import ProxyResponseError
+from app.core.crypto import TokenEncryptor
+from app.db.backup import create_sqlite_pre_migration_backup
 from app.db.migrate import _build_alembic_config, run_upgrade
+from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, RequestLog, StickySessionKind
+from app.modules.api_keys.last_used_coalescer import ApiKeyLastUsedCoalescer
+from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.api_keys.service import ApiKeyCreateData, ApiKeyRequestUsageBudget, ApiKeysService, LimitRuleInput
+from app.modules.proxy.context_repository import ContextRepository
+from app.modules.proxy.sticky_repository import StickySessionsRepository
+from app.modules.request_logs.repository import RequestLogsRepository
 from tests.integration.test_provider_accounts_migration import (
     ATTRIBUTION_REVISION,
     BILLING_SNAPSHOTS_REVISION,
@@ -236,3 +248,170 @@ async def test_subscription_release_upgrade_round_trip_and_snapshot_restore(tmp_
     assert result.current_revision == CURRENT_HEAD
     await _assert_release_state(db_url, original, upgraded=True)
     await _assert_release_state(f"sqlite+aiosqlite:///{restored}", original, upgraded=False)
+
+
+_OWNER = "release-seat"
+_DIALOG = "00000000-0000-4000-8000-000000000011"
+_MODEL = "gpt-5.1"
+
+
+@asynccontextmanager
+async def _open_store(path: Path) -> AsyncGenerator[AsyncSession]:
+    assert path.is_file()
+    engine = _fk_enforcing_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            assert await session.scalar(text("PRAGMA foreign_keys")) == 1
+            yield session
+    finally:
+        await engine.dispose()
+
+
+def _keys(session: AsyncSession) -> ApiKeysService:
+    return ApiKeysService(ApiKeysRepository(session), last_used_coalescer=ApiKeyLastUsedCoalescer())
+
+
+async def _reserve(session: AsyncSession, key_id: str) -> str:
+    reservation = await _keys(session).enforce_limits_for_request(
+        key_id, request_model=_MODEL, request_usage_budget=ApiKeyRequestUsageBudget(input_tokens=100, output_tokens=20)
+    )
+    assert reservation is not None
+    return reservation.reservation_id
+
+
+async def _complete(session: AsyncSession, key_id: str, reservation_id: str, *, tokens: int) -> int:
+    service = _keys(session)
+    for _ in range(2):
+        assert await service.finalize_usage_reservation(
+            reservation_id,
+            model=_MODEL,
+            input_tokens=tokens,
+            output_tokens=10,
+            cached_input_tokens=5,
+            cost_microdollars=2 * tokens,
+        )
+    # A timestamp and a client-supplied request ID need not be unique across the snapshot boundary.
+    log = await RequestLogsRepository(session).add_log(
+        account_id=_OWNER,
+        api_key_id=key_id,
+        conversation_id=_DIALOG,
+        session_id=_DIALOG,
+        request_id="repeated-id",
+        requested_at=datetime(2026, 12, 30, 12),
+        model=_MODEL,
+        status="success",
+        input_tokens=tokens,
+        output_tokens=10,
+        cached_input_tokens=5,
+        cache_reported=True,
+        cost_usd=2 * tokens / 1_000_000,
+        latency_ms=10,
+        error_code=None,
+    )
+    return log.id
+
+
+async def _check_dialog(session: AsyncSession, credential: str, *, used: int, turns: int) -> None:
+    assert (await session.execute(text("PRAGMA foreign_key_check"))).all() == []
+    assert (await session.execute(text("PRAGMA integrity_check"))).scalars().all() == ["ok"]
+    key = await _keys(session).validate_key(credential)
+    assert key.account_assignment_scope_enabled and key.assigned_account_ids == [_OWNER]
+    (limit,) = key.limits
+    assert limit.current_value == used
+    context = ContextRepository(session)
+    owner = await context.get(_DIALOG, key.id)
+    assert owner is not None and owner.owner_account_id == _OWNER
+    assert await context.participants(_DIALOG) == [_OWNER]
+    with pytest.raises(ProxyResponseError) as denied:
+        await context.get(_DIALOG, "unrelated-client")
+    assert denied.value.status_code == 403
+    assert (
+        await StickySessionsRepository(session).get_account_id(_DIALOG, kind=StickySessionKind.CODEX_SESSION) == _OWNER
+    )
+    details = await RequestLogsRepository(session).get_conversation_details(_DIALOG)
+    assert details is not None and details.account_count == 1
+    (stats,) = details.model_stats
+    assert (stats.model, stats.request_count, stats.cached_input_tokens) == (_MODEL, turns, 5 * turns)
+
+
+@pytest.mark.asyncio
+async def test_release_restore_reconciles_dialog_and_charges_by_id(tmp_path: Path) -> None:
+    database = tmp_path / "release.sqlite"
+    restored = tmp_path / "recovered.sqlite"
+    url = f"sqlite+aiosqlite:///{database}"
+    result = await to_thread.run_sync(lambda: run_upgrade(url, BILLING_SNAPSHOTS_REVISION, bootstrap_legacy=False))
+    assert result.current_revision == BILLING_SNAPSHOTS_REVISION
+    cipher = TokenEncryptor(key_file=tmp_path / "fixture.key")
+    async with _open_store(database) as session:
+        session.add(
+            Account(
+                id=_OWNER,
+                email="seat@example.invalid",
+                plan_type="plus",
+                status=AccountStatus.ACTIVE,
+                last_refresh=datetime(2026, 12, 24),
+                access_token_encrypted=cipher.encrypt("fixture-access"),
+                refresh_token_encrypted=cipher.encrypt("fixture-refresh"),
+                id_token_encrypted=cipher.encrypt("fixture-id"),
+            )
+        )
+        await session.commit()
+        client = await _keys(session).create_key(
+            ApiKeyCreateData(
+                name="Release check",
+                allowed_models=[_MODEL],
+                assigned_account_ids=[_OWNER],
+                limits=[LimitRuleInput(limit_type="total_tokens", limit_window="5h", max_value=1000)],
+            )
+        )
+        await ContextRepository(session).record(_DIALOG, client.id, _OWNER)
+        await session.commit()
+        await StickySessionsRepository(session).upsert(_DIALOG, _OWNER, kind=StickySessionKind.CODEX_SESSION)
+        first = await _reserve(session, client.id)
+        first_log = await _complete(session, client.id, first, tokens=50)
+        pending = await _reserve(session, client.id)
+
+    # Deliberately capture an in-flight reservation. A restore must expose this difference before traffic resumes.
+    snapshot = await to_thread.run_sync(lambda: create_sqlite_pre_migration_backup(database, max_files=1))
+    result = await to_thread.run_sync(lambda: run_upgrade(url, "head", bootstrap_legacy=False))
+    assert result.current_revision == CURRENT_HEAD
+    async with _open_store(database) as session:
+        await _check_dialog(session, client.key, used=180, turns=1)
+        late_log = await _complete(session, client.id, pending, tokens=30)
+        new = await _reserve(session, client.id)
+        new_log = await _complete(session, client.id, new, tokens=70)
+        cancelled = await _reserve(session, client.id)
+        assert await _keys(session).release_usage_reservation(cancelled)
+
+    await to_thread.run_sync(_backup_sqlite, snapshot, restored)
+    async with _open_store(database) as candidate, _open_store(restored) as recovered:
+        assert await recovered.scalar(text("SELECT version_num FROM alembic_version")) == BILLING_SNAPSHOTS_REVISION
+        await _check_dialog(candidate, client.key, used=180, turns=3)
+        await _check_dialog(recovered, client.key, used=180, turns=1)
+        for db in (candidate, recovered):
+            account = await db.get(Account, _OWNER)
+            assert account is not None and account.status == AccountStatus.ACTIVE
+            assert cipher.decrypt(account.access_token_encrypted) == "fixture-access"
+
+        log_rows = select(RequestLog.id, RequestLog.request_id, RequestLog.input_tokens, RequestLog.output_tokens)
+        current_logs = {r.id: tuple(r[1:]) for r in await candidate.execute(log_rows)}
+        restored_logs = {r.id: tuple(r[1:]) for r in await recovered.execute(log_rows)}
+        assert restored_logs == {first_log: ("repeated-id", 50, 10)}
+        assert current_logs == {**restored_logs, late_log: ("repeated-id", 30, 10), new_log: ("repeated-id", 70, 10)}
+        assert current_logs.keys() - restored_logs.keys() == {late_log, new_log}
+
+        async def ledger(db: AsyncSession) -> dict[str, tuple[str, int | None, int | None]]:
+            rows = await db.scalars(select(ApiKeyUsageReservation))
+            return {r.id: (r.status, r.items[0].actual_delta, r.cost_microdollars) for r in rows}
+
+        current = await ledger(candidate)
+        previous = await ledger(recovered)
+        assert previous == {first: ("finalized", 60, 100), pending: ("reserved", None, None)}
+        assert current == {
+            first: previous[first],
+            pending: ("finalized", 40, 60),
+            new: ("finalized", 80, 140),
+            cancelled: ("released", 0, None),
+        }
+        assert current.keys() - previous.keys() == {new, cancelled}
+        assert {k for k in current.keys() & previous.keys() if current[k] != previous[k]} == {pending}
