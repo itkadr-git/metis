@@ -44,12 +44,18 @@ Supply the [private permit](https://github.com/itkadr-git/metis/blob/feature/met
 
 Run `python -m app.gemini_pilot check --config /run/metis-pilot/approval.json` as the service user. This offline check reports the declared billing mode and model count. Check Google permissions and network reachability separately. To withdraw approval, remove the file from the mounted directory. A change, replacement or expiration invalidates the permit at the next check. Use a fresh pilot process to authorize a replacement. Revoking the permit stops pending enrollments; manage existing grants separately.
 
-For an approved private run, prepare a separate, current SQLite installation with its own local password administrator in the preset admin role. Use a service-owned `0700` directory named `gemini-pilot` containing `store.db` and its private `encryption.key`. Keep the permit outside this directory. Use the standard authentication and encryption fingerprint policies, single-worker defaults and loopback proxy trust. Disable automatic migrations, metrics, tracing and sign-in connectors. For example, with the isolated directory already provisioned:
+For an approved private run, prepare a separate, current SQLite installation with its own local password administrator in the preset admin role. Use a service-owned `0700` directory named `gemini-pilot` containing `store.db` and its private `encryption.key`. Keep the permit outside this directory. Use the standard authentication and encryption fingerprint policies, single-worker defaults and loopback proxy trust. Disable automatic migrations, metrics, tracing and sign-in connectors.
+
+Run the [local preflight](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-pilot-verifies-local-operator-eligibility-before-launch) as the service user with the intended launch settings:
 
 ```bash
 CODEX_LB_DATA_DIR=/var/lib/gemini-pilot CODEX_LB_DATABASE_MIGRATE_ON_STARTUP=false \
-  python -m app.gemini_pilot serve --config /run/metis-pilot/approval.json
+  python -m app.gemini_pilot preflight --config /run/metis-pilot/approval.json
 ```
+
+`local_checks_passed` means the permit, launch settings, file metadata and named administrator passed the local checks. If the check reports an operator problem, verify the approved administrator is active, has a local password and has completed any required password change. Under emergency-only sign-in that same account must be designated for emergency access and have a configured second factor. A policy error calls for checking the isolated installation's saved dashboard settings.
+
+For an approved launch, replace `preflight` with `serve` in the same command. It repeats the checks. Verify the actual dashboard sign-in, Google permissions, network route, model catalog and billing approval separately.
 
 The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a private HTTPS endpoint in that namespace. Keep the pilot off public networks.
 

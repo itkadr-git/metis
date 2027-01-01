@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.upstream_proxy import ResolvedUpstreamRoute, resolve_upstream_route
-from app.db.models import AccountProxyBinding, DashboardSettings
+from app.db.models import AccountProxyBinding, DashboardSettings, DashboardUserStatus, LocalLoginPolicy
 from app.modules.account_providers.gemini_auth import GeminiOwnerError, GeminiOwnerFlow
 from app.modules.account_providers.gemini_enrollment import GeminiCatalogApproval
 from app.modules.account_providers.gemini_pilot import GeminiPilot, GeminiProject
@@ -32,6 +32,11 @@ if TYPE_CHECKING:
 
 _MAX_BYTES = 16 * 1024
 _INVALID = "Проверьте файл разрешения Gemini, его владельца, права доступа и срок действия."
+_DEPLOYMENT = "Проверьте настройки запуска gemini-pilot: изоляцию, режим входа и параметры служб."
+_STORAGE = "Проверьте хранилище gemini-pilot: путь, права доступа, файл ключа и схему базы данных."
+_OPERATOR = "Нужен активный администратор панели с локальным паролем без требования сменить его."
+_POLICY = "Проверьте сохранённую политику локального входа в панели gemini-pilot."
+_EMERGENCY = "Политика допускает только аварийный вход. Проверьте статус администратора и настройку второго фактора."
 
 
 class _Approval(BaseModel):
@@ -185,55 +190,56 @@ def build_pilot_app(path: Path) -> FastAPI:
     return _assemble(_load(path))
 
 
-def _prepared_store(root: Path, operator: str) -> bool:
-    from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
+def _store_issue(root: Path, operator: str) -> str | None:
     from app.db.session import engine
+    from app.modules.dashboard_users.break_glass import is_admin_preset, qualifies
 
     database = root / "store.db"
     if engine.url.drivername != "sqlite+aiosqlite" or engine.url.database != str(database):
-        return False
+        return _STORAGE
     try:
         info = root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            return False
+            return _STORAGE
         for path in (database, root / "encryption.key"):
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
-                return False
+                return _STORAGE
             if path.name == "encryption.key" and info.st_mode & 0o077:
-                return False
+                return _STORAGE
         with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=1)) as db:
             db.execute("PRAGMA query_only=ON")
             row = db.execute(
-                "SELECT 1 FROM dashboard_users WHERE id=? AND role_id=? AND status='active' "
-                "AND NOT must_change_password AND password_hash IS NOT NULL AND password_hash != ''",
-                (operator, PRESET_ROLE_IDS[PresetRoleSlug.ADMIN]),
+                "SELECT s.local_login_policy, u.role_id, u.status, u.must_change_password, u.is_break_glass, "
+                "u.password_hash IS NOT NULL AND u.password_hash != '', u.totp_secret_encrypted IS NOT NULL "
+                "FROM dashboard_settings AS s LEFT JOIN dashboard_users AS u ON u.id=? WHERE s.id=1",
+                (operator,),
             ).fetchone()
-            return row is not None
     except (OSError, sqlite3.Error):
-        return False
+        return _STORAGE
+    if row is None:
+        return _POLICY
+    policy, role, status, must_change, emergency, has_password, has_totp = row
+    if policy not in LocalLoginPolicy:
+        return _POLICY
+    if status != DashboardUserStatus.ACTIVE.value or not is_admin_preset(role) or must_change != 0 or not has_password:
+        return _OPERATOR
+    if policy == LocalLoginPolicy.BREAK_GLASS_ONLY.value and not qualifies(
+        is_break_glass=emergency == 1,
+        role_id=role,
+        status=status,
+        has_password=bool(has_password),
+        has_totp=bool(has_totp),
+    ):
+        return _EMERGENCY
+    return None
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Проверка и запуск пилота Gemini API.", allow_abbrev=False)
-    parser.add_argument("action", choices=("check", "serve"))
-    parser.add_argument("--config", required=True, type=Path, help="Абсолютный путь к закрытому файлу разрешения.")
-    args = parser.parse_args(argv)
-    try:
-        permit = _load(args.config)
-    except ValueError:
-        raise SystemExit(_INVALID) from None
-    if args.action == "check":
-        print(json.dumps({"status": "valid", "billing": permit.choice.billing, "models": len(permit.choice.models)}))
-        return
-
-    from app.cli import _build_log_config, _run_server
+def _preflight(permit: _Permit) -> None:
     from app.core.auth.dashboard_mode import DashboardAuthMode
     from app.core.config.settings import get_settings
-    from app.core.ingress_limits import MAX_DECOMPRESSED_RESPONSES_BODY_BYTES
 
     settings = get_settings()
-    root = settings.data_dir
     if (
         settings.dashboard_auth_mode != DashboardAuthMode.STANDARD
         or settings.metrics_enabled
@@ -245,16 +251,50 @@ def main(argv: Sequence[str] | None = None) -> None:
         or settings.encryption_key_fingerprint_mode != "enforce"
         or settings.forwarded_allow_ips not in (None, "127.0.0.1")
         or len(settings.http_responses_session_bridge_instance_ring) > 1
-        or not root.is_absolute()
-        or root.resolve() != root
-        or root.name != "gemini-pilot"
-        or settings.database_url != f"sqlite+aiosqlite:///{root / 'store.db'}"
-        or settings.encryption_key_file != root / "encryption.key"
-        or permit.path.is_relative_to(root)
-        or not _prepared_store(root, permit.operator)
-        or not permit.projects(permit.operator)
     ):
-        raise SystemExit("Проверьте изолированный каталог gemini-pilot и режим доступа к панели.")
+        raise SystemExit(_DEPLOYMENT)
+    root = settings.data_dir
+    try:
+        if (
+            not root.is_absolute()
+            or root.resolve() != root
+            or root.name != "gemini-pilot"
+            or settings.database_url != f"sqlite+aiosqlite:///{root / 'store.db'}"
+            or settings.encryption_key_file != root / "encryption.key"
+            or permit.path.is_relative_to(root)
+        ):
+            raise SystemExit(_STORAGE)
+    except OSError:
+        raise SystemExit(_STORAGE) from None
+    if issue := _store_issue(root, permit.operator):
+        raise SystemExit(issue)
+    if not permit.projects(permit.operator):
+        raise SystemExit(_INVALID)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Проверка и запуск пилота Gemini API.", allow_abbrev=False)
+    parser.add_argument(
+        "action",
+        choices=("check", "preflight", "serve"),
+        help="check — файл разрешения; preflight — условия запуска и допуск администратора; serve — запуск пилота.",
+    )
+    parser.add_argument("--config", required=True, type=Path, help="Абсолютный путь к закрытому файлу разрешения.")
+    args = parser.parse_args(argv)
+    try:
+        permit = _load(args.config)
+    except ValueError:
+        raise SystemExit(_INVALID) from None
+    if args.action != "check":
+        _preflight(permit)
+    if args.action != "serve":
+        status = "valid" if args.action == "check" else "local_checks_passed"
+        print(json.dumps({"status": status, "billing": permit.choice.billing, "models": len(permit.choice.models)}))
+        return
+
+    from app.cli import _build_log_config, _run_server
+    from app.core.ingress_limits import MAX_DECOMPRESSED_RESPONSES_BODY_BYTES
+
     _run_server(
         _assemble(permit),
         host="127.0.0.1",

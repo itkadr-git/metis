@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from app import cli, gemini_pilot
+from app.core.auth.dashboard_mode import DashboardAuthMode
+from app.core.config import settings as settings_module
 from app.gemini_pilot import main
 from tests.fixtures.fake_idp import CLIENT_SECRET
 
@@ -44,6 +47,13 @@ def _rejection(path: Path | str, config: dict[str, object], capsys: pytest.Captu
         main(["check", "--config", str(path)])
 
     message = str(exc.value)
+    _assert_private_diagnostic(message, path, config, capsys)
+    return message
+
+
+def _assert_private_diagnostic(
+    message: str, path: Path | str, config: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
     out, err = capsys.readouterr()
     private_values = [
         config[key] for key in ("clientId", "clientSecret", "redirectUri", "operatorId", "subject", "project", "label")
@@ -54,7 +64,6 @@ def _rejection(path: Path | str, config: dict[str, object], capsys: pytest.Captu
             assert str(value) not in channel
     assert len(message.splitlines()) == 1
     assert re.search(r"[А-Яа-яЁё]", message)
-    return message
 
 
 @pytest.fixture
@@ -64,8 +73,15 @@ def fixed_error(tmp_path: Path, config: dict[str, object], capsys: pytest.Captur
 
 @pytest.mark.parametrize("billing,egress", [("free_tier", "default_pool"), ("paid_api", "direct")])
 def test_check_reports_only_status_billing_and_count(
-    tmp_path: Path, config: dict[str, object], capsys: pytest.CaptureFixture[str], billing: str, egress: str
+    tmp_path: Path,
+    config: dict[str, object],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    billing: str,
+    egress: str,
 ) -> None:
+    monkeypatch.setattr(settings_module, "get_settings", lambda: pytest.fail("check read deployment settings"))
+    monkeypatch.setattr(gemini_pilot, "_store_issue", _unexpected_store_check)
     config.update(billing=billing, egress=egress)
     path = _write(tmp_path / "pilot.json", _json(config))
 
@@ -187,43 +203,145 @@ def test_unsafe_path_and_ambiguous_origins_are_rejected(tmp_path, config, capsys
     assert _rejection(path, config, capsys) == fixed_error
 
 
-def test_serve_rejects_ordinary_storage_before_launch(tmp_path, config, monkeypatch):
-    from app import cli
-
-    monkeypatch.setattr(cli, "_run_server", lambda *a, **kw: pytest.fail("ordinary store used for pilot"))
-    path = _write(tmp_path / "approval.json", _json(config))
-    with pytest.raises(SystemExit, match="gemini-pilot"):
-        main(["serve", "--config", str(path)])
+def _unexpected_store_check(_root: Path, _operator: str) -> None:
+    pytest.fail("permit or deployment gate reached the store")
 
 
-def test_serve_uses_only_prepared_private_loopback_installation(tmp_path, config, monkeypatch):
-    from app import cli, gemini_pilot
-    from app.core.config.settings import get_settings
-
-    path = _write(tmp_path / "approval.json", _json(config))
+@pytest.fixture
+def pilot_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> settings_module.Settings:
     root = tmp_path / "gemini-pilot"
-    settings = get_settings()
-    monkeypatch.setattr(settings, "data_dir", root)
-    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{root / 'store.db'}")
-    monkeypatch.setattr(settings, "encryption_key_file", root / "encryption.key")
-    monkeypatch.setattr(settings, "database_migrate_on_startup", False)
-    monkeypatch.setattr(settings, "autologin_backend", "connector")
-    calls = []
-    monkeypatch.setattr(cli, "_run_server", lambda app, **kw: calls.append((app, kw)))
-    with pytest.raises(SystemExit, match="gemini-pilot"):
-        main(["serve", "--config", str(path)])
-    assert not calls and not root.exists()
-    monkeypatch.setattr(
-        gemini_pilot, "_prepared_store", lambda folder, uid: folder == root and uid == config["operatorId"]
+    settings = settings_module.Settings.model_construct(
+        data_dir=root,
+        database_url=f"sqlite+aiosqlite:///{root / 'store.db'}",
+        encryption_key_file=root / "encryption.key",
+        dashboard_auth_mode=DashboardAuthMode.STANDARD,
+        metrics_enabled=False,
+        otel_enabled=False,
+        autologin_backend="connector",
+        autologin_api_base_url=None,
+        autologin_api_token_file=None,
+        database_migrate_on_startup=False,
+        encryption_key_fingerprint_mode="enforce",
+        forwarded_allow_ips="127.0.0.1",
+        http_responses_session_bridge_instance_ring=[],
     )
+    monkeypatch.setattr(settings_module, "get_settings", lambda: settings)
+    return settings
+
+
+@pytest.fixture
+def no_pilot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gemini_pilot, "_assemble", lambda *_: pytest.fail("pilot app assembled"))
+    monkeypatch.setattr(cli, "_run_server", lambda *a, **kw: pytest.fail("pilot server started"))
+
+
+@pytest.mark.parametrize("action", ["preflight", "serve"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        pytest.param("metrics_enabled", True, id="metrics"),
+        pytest.param("forwarded_allow_ips", "*", id="forwarded-ips"),
+        pytest.param("database_migrate_on_startup", True, id="startup-migrations"),
+        pytest.param("database_url", "sqlite+aiosqlite:///ordinary-store.db", id="ordinary-store"),
+    ],
+)
+def test_private_cli_rejects_unsuitable_deployment_before_store_check(
+    tmp_path, config, capsys, monkeypatch, pilot_settings, no_pilot_start, action, field, value
+):
+    path = _write(tmp_path / "approval.json", _json(config))
+    monkeypatch.setattr(pilot_settings, field, value)
+    monkeypatch.setattr(gemini_pilot, "_store_issue", _unexpected_store_check)
+
+    with pytest.raises(SystemExit, match="gemini-pilot") as exc:
+        main([action, "--config", str(path)])
+
+    _assert_private_diagnostic(str(exc.value), path, config, capsys)
+
+
+@pytest.mark.parametrize("action", ["preflight", "serve"])
+def test_private_cli_rejects_store_issue(tmp_path, config, capsys, monkeypatch, pilot_settings, no_pilot_start, action):
+    path = _write(tmp_path / "approval.json", _json(config))
+    issue = "Проверьте хранилище gemini-pilot."
+
+    def store_issue(root: Path, operator: str) -> str:
+        assert root == pilot_settings.data_dir and operator == config["operatorId"]
+        return issue
+
+    monkeypatch.setattr(gemini_pilot, "_store_issue", store_issue)
+    with pytest.raises(SystemExit) as exc:
+        main([action, "--config", str(path)])
+
+    assert str(exc.value) == issue
+    _assert_private_diagnostic(str(exc.value), path, config, capsys)
+
+
+@pytest.mark.parametrize("action", ["preflight", "serve"])
+def test_private_cli_rejects_invalid_permit_before_store_check(
+    tmp_path, config, capsys, monkeypatch, pilot_settings, no_pilot_start, action
+):
+    path = _write(tmp_path / "approval.json", _json({**config, "billing": "unknown"}))
+    monkeypatch.setattr(gemini_pilot, "_store_issue", _unexpected_store_check)
+
+    with pytest.raises(SystemExit) as exc:
+        main([action, "--config", str(path)])
+
+    assert str(exc.value) == gemini_pilot._INVALID
+    _assert_private_diagnostic(str(exc.value), path, config, capsys)
+
+
+@pytest.mark.parametrize("action", ["preflight", "serve"])
+def test_private_cli_rejects_permit_revoked_during_store_check(
+    tmp_path, config, capsys, monkeypatch, pilot_settings, no_pilot_start, action
+):
+    path = _write(tmp_path / "approval.json", _json(config))
+
+    def revoke_permit(root: Path, operator: str) -> None:
+        assert root == pilot_settings.data_dir and operator == config["operatorId"]
+        path.unlink()
+
+    monkeypatch.setattr(gemini_pilot, "_store_issue", revoke_permit)
+    with pytest.raises(SystemExit) as exc:
+        main([action, "--config", str(path)])
+
+    assert not path.exists()
+    assert str(exc.value) == gemini_pilot._INVALID
+    _assert_private_diagnostic(str(exc.value), path, config, capsys)
+
+
+def test_preflight_reports_only_local_checks_billing_and_count(
+    tmp_path, config, capsys, monkeypatch, pilot_settings, no_pilot_start
+):
+    path = _write(tmp_path / "approval.json", _json(config))
+    checked = []
+
+    def store_issue(root: Path, operator: str) -> None:
+        checked.append((root, operator))
+
+    monkeypatch.setattr(gemini_pilot, "_store_issue", store_issue)
+    main(["preflight", "--config", str(path)])
+
+    assert checked == [(pilot_settings.data_dir, config["operatorId"])]
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report == {"status": "local_checks_passed", "billing": "free_tier", "models": 2}
+    assert type(report["models"]) is int
+    assert err == ""
+
+
+def test_serve_uses_only_prepared_private_loopback_installation(tmp_path, config, monkeypatch, pilot_settings):
+    path = _write(tmp_path / "approval.json", _json(config))
+    calls = []
+
+    def store_issue(root: Path, operator: str) -> None:
+        assert root == pilot_settings.data_dir and operator == config["operatorId"]
+
+    monkeypatch.setattr(gemini_pilot, "_store_issue", store_issue)
+    monkeypatch.setattr(cli, "_run_server", lambda app, **kw: calls.append((app, kw)))
     main(["serve", "--config", str(path)])
+
     ((app, options),) = calls
     assert app.state.gemini_pilot is not None
-    assert options["host"] == "127.0.0.1" and options["port"] == 2456 and options["proxy_headers"] is False
-    app.state.gemini_pilot.close()
-    for key, value in (("metrics_enabled", True), ("forwarded_allow_ips", "*"), ("database_migrate_on_startup", True)):
-        with monkeypatch.context() as patch:
-            patch.setattr(settings, key, value)
-            with pytest.raises(SystemExit, match="gemini-pilot"):
-                main(["serve", "--config", str(path)])
-    assert len(calls) == 1
+    try:
+        assert options["host"] == "127.0.0.1" and options["port"] == 2456 and options["proxy_headers"] is False
+    finally:
+        app.state.gemini_pilot.close()
