@@ -7,7 +7,7 @@ from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountStatus
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.autologin.relogin import AutoReloginCoverage
-from app.modules.dashboard.schemas import DashboardPoolSummary
+from app.modules.dashboard.schemas import AutologinUnavailable, DashboardPoolSummary
 from app.modules.proxy.account_eligibility import (
     ROUTABLE_STATUSES,
     account_access_token_expires_at,
@@ -21,7 +21,7 @@ def build_pool_summary(
     *,
     now: datetime,
     encryptor: TokenEncryptor,
-    autologin: AutoReloginCoverage | None = None,
+    autologin: AutoReloginCoverage | AutologinUnavailable,
     grok_reauth_required: int = 0,
 ) -> DashboardPoolSummary:
     by_id = {summary.account_id: summary for summary in summaries}
@@ -56,7 +56,7 @@ def build_pool_summary(
             primary += summary.capacity_credits_primary or 0.0
         secondary += summary.capacity_credits_secondary or 0.0
 
-    recovery = autologin or AutoReloginCoverage(ready=0, pending=0, stopped=0, missing_credentials=0)
+    recovery = autologin if isinstance(autologin, AutoReloginCoverage) else None
     return DashboardPoolSummary(
         total_accounts=len(accounts),
         active_accounts=active,
@@ -64,22 +64,23 @@ def build_pool_summary(
         reauth_required_accounts=reauth,
         reauth_routable_accounts=reauth_routable,
         rate_limited_accounts=limited,
-        autologin_running_accounts=recovery.running,
-        autologin_queued_accounts=recovery.queued,
-        autologin_cooldown_accounts=recovery.cooldown,
-        autologin_email_code_accounts=recovery.email_code,
-        autologin_blocked_accounts=recovery.blocked,
-        autologin_attention_reauth_records=recovery.attention_reauth,
-        autologin_attention_active_records=recovery.attention_active,
-        autologin_attention_limited_records=recovery.attention_limited,
-        autologin_ready_accounts=recovery.ready,
-        autologin_pending_accounts=recovery.pending,
-        autologin_stopped_accounts=recovery.stopped,
-        autologin_stopped_reasons=recovery.stopped_reasons,
-        autologin_attention_accounts=recovery.attention,
-        autologin_needs_action_accounts=recovery.needs_action,
-        autologin_error_accounts=recovery.errors,
-        missing_signin_credentials_accounts=recovery.missing_credentials,
+        autologin_coverage=autologin if isinstance(autologin, str) else "measured",
+        autologin_running_accounts=recovery.running if recovery else None,
+        autologin_queued_accounts=recovery.queued if recovery else None,
+        autologin_cooldown_accounts=recovery.cooldown if recovery else None,
+        autologin_email_code_accounts=recovery.email_code if recovery else None,
+        autologin_blocked_accounts=recovery.blocked if recovery else None,
+        autologin_attention_reauth_records=recovery.attention_reauth if recovery else None,
+        autologin_attention_active_records=recovery.attention_active if recovery else None,
+        autologin_attention_limited_records=recovery.attention_limited if recovery else None,
+        autologin_ready_accounts=recovery.ready if recovery else None,
+        autologin_pending_accounts=recovery.pending if recovery else None,
+        autologin_stopped_accounts=recovery.stopped if recovery else None,
+        autologin_stopped_reasons=recovery.stopped_reasons if recovery else None,
+        autologin_attention_accounts=recovery.attention if recovery else None,
+        autologin_needs_action_accounts=recovery.needs_action if recovery else None,
+        autologin_error_accounts=recovery.errors if recovery else None,
+        missing_signin_credentials_accounts=recovery.missing_credentials if recovery else None,
         grok_reauth_required_accounts=grok_reauth_required,
         expired_subscription_accounts=expired,
         capacity_credits_primary=primary,

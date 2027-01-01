@@ -46,6 +46,13 @@ describe("DashboardOverviewSchema", () => {
     expect(poolSchema.parse(legacyPool)).not.toHaveProperty("autologinRunningAccounts");
   });
 
+  it.each(["connector", "read_error", "measured"])("keeps %s coverage without supplying absent measurements", (autologinCoverage) => {
+    const parsed = poolSchema.parse({ ...legacyPool, autologinCoverage });
+    expect(parsed).toHaveProperty("autologinCoverage", autologinCoverage);
+    expect(parsed).not.toHaveProperty("missingSigninCredentialsAccounts");
+    expect(Object.keys(parsed ?? {}).filter((key) => key.startsWith("autologin"))).toEqual(["autologinCoverage"]);
+  });
+
   it.each(Object.keys(poolBreakdown))("rejects invalid counts in %s", (field) => {
     for (const value of [-1, 0.5, "1", null]) {
       expect(poolSchema.safeParse({ ...legacyPool, [field]: value }).success).toBe(false);

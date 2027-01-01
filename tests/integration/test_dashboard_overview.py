@@ -77,9 +77,12 @@ def test_weekly_credit_pace_timing_treats_naive_reset_as_utc():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_overview_pool_summary(async_client, db_setup):
+async def test_dashboard_overview_pool_summary(async_client, db_setup, monkeypatch):
     from app.core.balancer import PERMANENT_FAILURE_CODES
+    from app.core.config.settings import get_settings
 
+    monkeypatch.setattr(get_settings(), "autologin_backend", "connector")
+    monkeypatch.setattr("app.modules.dashboard.service.auto_relogin_coverage", lambda _: pytest.fail("unexpected read"))
     today = utcnow().date()
     plus = _make_account("plus", "plus@example.com")
     plus.subscription_expires_on = today
@@ -111,26 +114,96 @@ async def test_dashboard_overview_pool_summary(async_client, db_setup):
         "reauthRequiredAccounts": 2,
         "reauthRoutableAccounts": 1,
         "rateLimitedAccounts": 0,
-        "autologinRunningAccounts": 0,
-        "autologinQueuedAccounts": 0,
-        "autologinCooldownAccounts": 0,
-        "autologinEmailCodeAccounts": 0,
-        "autologinBlockedAccounts": 0,
-        "autologinAttentionReauthRecords": 0,
-        "autologinAttentionActiveRecords": 0,
-        "autologinAttentionLimitedRecords": 0,
-        "autologinReadyAccounts": 0,
-        "autologinPendingAccounts": 0,
-        "autologinStoppedAccounts": 0,
-        "autologinAttentionAccounts": 0,
-        "autologinNeedsActionAccounts": 0,
-        "autologinErrorAccounts": 0,
-        "missingSigninCredentialsAccounts": 0,
+        "autologinCoverage": "connector",
         "grokReauthRequiredAccounts": 0,
         "expiredSubscriptionAccounts": 2,
         "capacityCreditsPrimary": 450,
         "capacityCreditsSecondary": 15120,
         "capacityCreditsMonthly": 2268,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken_file", ["registry.json", "queue.json"])
+async def test_dashboard_signin_read_error_and_recovery(async_client, db_setup, tmp_path, monkeypatch, broken_file):
+    from app.core.config.settings import get_settings
+    from app.modules.autologin.local.store import LocalAutologinStore
+    from app.modules.read_snapshots.service import SnapshotReader
+
+    store = LocalAutologinStore(tmp_path / "signin", TokenEncryptor())
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    monkeypatch.setattr(LocalAutologinStore, "from_settings", classmethod(lambda cls: store))
+    async with SessionLocal() as session, session.begin():
+        for name in ("one", "two"):
+            session.add(_make_account(name, f"{name}@example.org", status=AccountStatus.REAUTH_REQUIRED))
+        session.add(_make_account("working", "working@example.org"))
+
+    path = "/api/dashboard/overview"
+    broken = store.root / broken_file
+    broken.write_text("private-test-marker", encoding="utf-8")
+    await prepare_read_snapshot(path)
+    for timeframe in ("1d", "7d", "30d"):
+        response = await async_client.get(path, params={"timeframe": timeframe})
+        assert response.status_code == 200
+        pool = response.json()["summary"]["pool"]
+        assert pool["reauthRequiredAccounts"] == 2
+        assert pool["activeAccounts"] == 1
+        assert pool["routableAccounts"] == 1 + pool["reauthRoutableAccounts"]
+        assert pool["autologinCoverage"] == "read_error"
+        assert [key for key in pool if key.startswith("autologin")] == ["autologinCoverage"]
+        assert "missingSigninCredentialsAccounts" not in pool
+        assert "private-test-marker" not in response.text and str(tmp_path) not in response.text
+    assert broken.read_text(encoding="utf-8") == "private-test-marker"
+    broken.unlink()
+    assert (await async_client.get(path)).json()["summary"]["pool"]["autologinCoverage"] == "read_error"
+    await prepare_read_snapshot(path)
+    recovered = (await async_client.get(path)).json()
+    assert recovered["snapshot"]["generation"] > response.json()["snapshot"]["generation"]
+    pool = recovered["summary"]["pool"]
+    assert pool["autologinCoverage"] == "measured"
+    assert pool["missingSigninCredentialsAccounts"] == 2
+    assert pool["autologinReadyAccounts"] == pool["autologinStoppedAccounts"] == pool["autologinPendingAccounts"] == 0
+    assert pool["autologinAttentionAccounts"] == 0
+    assert pool["autologinNeedsActionAccounts"] == pool["autologinErrorAccounts"] == 0
+    async with SessionLocal() as session:
+        viewer = await SnapshotReader(session).dashboard(timeframe="7d", redact_identity=True)
+    summary, accounts = viewer["summary"], viewer["accounts"]
+    assert isinstance(summary, dict) and summary["pool"] == pool
+    assert isinstance(accounts, list) and len(accounts) == 3
+    assert all(isinstance(row, dict) and row["email"] != "working@example.org" for row in accounts)
+    assert not list(store.root.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_dashboard_keeps_partial_legacy_signin_fields(async_client, db_setup, monkeypatch):
+    from app.modules.read_snapshots import scheduler
+
+    collect = scheduler.dashboard_snapshot
+
+    async def legacy_dashboard(session):
+        snapshot = await collect(session)
+        overviews = snapshot["overviews"]
+        assert isinstance(overviews, dict)
+        overview = overviews["7d"]
+        assert isinstance(overview, dict)
+        summary = overview["summary"]
+        assert isinstance(summary, dict)
+        pool = summary["pool"]
+        assert isinstance(pool, dict)
+        for key in list(pool):
+            if key.startswith(("autologin", "missingSignin")):
+                del pool[key]
+        pool["autologinPendingAccounts"] = 0
+        return snapshot
+
+    monkeypatch.setattr(scheduler, "dashboard_snapshot", legacy_dashboard)
+    path = "/api/dashboard/overview"
+    await prepare_read_snapshot(path)
+    response = await async_client.get(path)
+    assert response.status_code == 200
+    pool = response.json()["summary"]["pool"]
+    assert {key: value for key, value in pool.items() if key.startswith(("autologin", "missingSignin"))} == {
+        "autologinPendingAccounts": 0
     }
 
 

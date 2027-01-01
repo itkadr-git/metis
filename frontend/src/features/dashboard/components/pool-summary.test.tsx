@@ -141,7 +141,7 @@ describe("PoolSummary", () => {
   it("expands a separate console breakdown and computes other records from the total", async () => {
     renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, activeAccounts: 187, routableAccounts: 198,
       rateLimitedAccounts: 23, autologinAttentionAccounts: 66, autologinNeedsActionAccounts: 50, autologinErrorAccounts: 16,
-      autologinPendingAccounts: 6, autologinRunningAccounts: 2, autologinQueuedAccounts: 3,
+      autologinPendingAccounts: 6, autologinStoppedAccounts: 6, autologinRunningAccounts: 2, autologinQueuedAccounts: 3,
     }} />);
 
     expectCount("Running", "2");
@@ -159,6 +159,62 @@ describe("PoolSummary", () => {
     expectCount("Other records", "4");
     await userEvent.keyboard(" ");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([
+    ["connector", /check the external connector/i],
+    ["read_error", /could not read automatic sign-in data/i],
+  ] as const)("keeps routing and actions when coverage is %s even with leftover counts", (autologinCoverage, message) => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, autologinCoverage }} />);
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expectCount("Reauthentication required", "14");
+    expectCount("Still eligible for routing", "11");
+    expectCount("Unavailable until sign-in", "3");
+    expectCount("Grok reauthentication required", "1");
+    expect(screen.getByRole("link", { name: "Open automatic sign-in" })).toBeInTheDocument();
+    for (const label of ["Automatic sign-in stopped", "Sign-in credentials missing", "Running", "Email code needed",
+      "Automatic sign-in records", "Ready for automatic sign-in", "Automatic sign-in pending"]) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+    }
+  });
+
+  it.each([undefined, 1, 3])("rejects incomplete or inconsistent recovery with missing=%s but retains history", async (missing) => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown, missingSigninCredentialsAccounts: missing }} />);
+    expect(screen.getByText(/automatic sign-in details are incomplete/i)).toBeInTheDocument();
+    expectCount("Reauthentication required", "14");
+    expect(screen.queryByText("Automatic sign-in stopped")).not.toBeInTheDocument();
+    expect(screen.queryByText("Waiting to retry")).not.toBeInTheDocument();
+    expect(screen.queryByText("Email code needed")).not.toBeInTheDocument();
+    await openRecords();
+    expectCount("Automatic sign-in problems", "67");
+  });
+
+  it.each([0, 18])("does not present legacy placeholder zeros as measurements for %i current accounts", (reauth) => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, reauthRequiredAccounts: reauth,
+      autologinStoppedAccounts: 0, autologinPendingAccounts: 0, missingSigninCredentialsAccounts: 0,
+      autologinAttentionAccounts: 0, autologinNeedsActionAccounts: 0, autologinErrorAccounts: 0,
+    }} />);
+    expectCount("Reauthentication required", String(reauth));
+    expect(screen.getByText(/automatic sign-in details are incomplete/i)).toBeInTheDocument();
+    expect(screen.queryByText("Sign-in credentials missing")).not.toBeInTheDocument();
+    expect(screen.queryByText("Automatic sign-in records")).not.toBeInTheDocument();
+  });
+
+  it.each(["measured", undefined] as const)("shows zero measurements with %s coverage and an empty stop map", async (coverage) => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, reauthRequiredAccounts: 0, autologinCoverage: coverage,
+      autologinStoppedReasons: {}, autologinStoppedAccounts: 0, autologinPendingAccounts: 0,
+      missingSigninCredentialsAccounts: 0, autologinAttentionAccounts: 0, autologinNeedsActionAccounts: 0, autologinErrorAccounts: 0,
+    }} />);
+    expectCount("Ready for automatic sign-in", "0");
+    expectCount("Sign-in credentials missing", "0");
+    await openRecords();
+    expectCount("Automatic sign-in problems", "0");
+  });
+
+  it("keeps valid recovery even when console totals disagree", () => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, autologinAttentionAccounts: 7 }} />);
+    expectCount("Automatic sign-in stopped", "11");
+    expect(screen.queryByText("Automatic sign-in records")).not.toBeInTheDocument();
   });
 
   it("keeps old API totals without inventing missing breakdowns", async () => {

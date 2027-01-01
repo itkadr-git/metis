@@ -353,6 +353,25 @@ describe("DashboardPage", () => {
     expect(pool.compareDocumentPosition(screen.getByTestId("stats-grid")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("keeps measured recovery counts alongside the stale snapshot notice", () => {
+    const overview = mockReadyDashboard();
+    overview.snapshot = {
+      generatedAt: "2026-10-23T00:00:00Z", stale: true, refreshing: false,
+      lastError: null, generation: 1, refreshIntervalSeconds: 300,
+    };
+    overview.summary.pool = {
+      totalAccounts: 3, activeAccounts: 1, routableAccounts: 1, reauthRequiredAccounts: 2,
+      autologinCoverage: "measured", autologinReadyAccounts: 0, autologinPendingAccounts: 0,
+      autologinStoppedAccounts: 0, missingSigninCredentialsAccounts: 2,
+      autologinAttentionAccounts: 0, autologinNeedsActionAccounts: 0, autologinErrorAccounts: 0,
+      grokReauthRequiredAccounts: 0, expiredSubscriptionAccounts: 0,
+      capacityCreditsPrimary: 0, capacityCreditsSecondary: 0, capacityCreditsMonthly: 0,
+    };
+    renderWithProviders(<DashboardPage />);
+    expect(screen.getAllByTestId("read-snapshot-status")).toHaveLength(1);
+    expect(screen.getByText("Sign-in credentials missing").closest("dt")?.nextElementSibling).toHaveTextContent("2");
+  });
+
   it("keeps the page-wide skeleton while overview data is unavailable", () => {
     mockReadyDashboard();
     useDashboardMock.mockReturnValue({

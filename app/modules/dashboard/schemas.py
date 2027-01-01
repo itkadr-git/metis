@@ -48,6 +48,9 @@ class DashboardMetricsComparison(DashboardModel):
     previous: DashboardMetricsComparisonPrevious
 
 
+AutologinUnavailable = Literal["connector", "read_error"]
+
+
 class DashboardPoolSummary(DashboardModel):
     total_accounts: int = Field(ge=0)
     active_accounts: int = Field(ge=0)
@@ -55,6 +58,9 @@ class DashboardPoolSummary(DashboardModel):
     reauth_required_accounts: int = Field(ge=0)
     reauth_routable_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     rate_limited_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    autologin_coverage: Literal["measured"] | AutologinUnavailable | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     autologin_running_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     autologin_queued_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     autologin_cooldown_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -63,14 +69,14 @@ class DashboardPoolSummary(DashboardModel):
     autologin_attention_reauth_records: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     autologin_attention_active_records: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     autologin_attention_limited_records: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
-    autologin_ready_accounts: int = Field(default=0, ge=0)
-    autologin_pending_accounts: int = Field(default=0, ge=0)
-    autologin_stopped_accounts: int = Field(default=0, ge=0)
+    autologin_ready_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    autologin_pending_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    autologin_stopped_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     autologin_stopped_reasons: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
-    autologin_attention_accounts: int = Field(default=0, ge=0)
-    autologin_needs_action_accounts: int = Field(default=0, ge=0)
-    autologin_error_accounts: int = Field(default=0, ge=0)
-    missing_signin_credentials_accounts: int = Field(default=0, ge=0)
+    autologin_attention_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    autologin_needs_action_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    autologin_error_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    missing_signin_credentials_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     grok_reauth_required_accounts: int = Field(default=0, ge=0)
     expired_subscription_accounts: int = Field(ge=0)
     capacity_credits_primary: float = Field(ge=0)

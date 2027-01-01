@@ -45,14 +45,36 @@ function PoolMetrics({ rows, highlight }: { rows: readonly Metric[]; highlight?:
   );
 }
 
+function signInDetails(pool: DashboardPoolSummary) {
+  const {
+    autologinCoverage: coverage, autologinReadyAccounts: ready, autologinPendingAccounts: pending,
+    autologinStoppedAccounts: stopped, missingSigninCredentialsAccounts: missing,
+    autologinAttentionAccounts: alerts, autologinNeedsActionAccounts: action, autologinErrorAccounts: errors,
+  } = pool;
+  if (coverage === "connector" || coverage === "read_error") {
+    return {
+      notice: coverage === "connector" ? "coverageConnector" : "coverageReadError",
+      records: false,
+    };
+  }
+  // Earlier snapshots used all-zero placeholders when the internal planner did not run.
+  const measured = coverage === "measured" || pool.autologinStoppedReasons !== undefined
+    || [ready, pending, stopped, missing, alerts].some((count) => count !== undefined && count > 0);
+  const recovery = measured && ready !== undefined && pending !== undefined && stopped !== undefined && missing !== undefined
+    && ready + pending + stopped + missing === pool.reauthRequiredAccounts;
+  const records = measured && action !== undefined && errors !== undefined && alerts === action + errors;
+  return { notice: recovery ? undefined : "coverageIncomplete", records };
+}
+
 export function PoolSummary({ pool }: PoolSummaryProps) {
   const { t } = useTranslation();
   const attention = pool.reauthRequiredAccounts > 0 || pool.expiredSubscriptionAccounts > 0 || pool.grokReauthRequiredAccounts > 0;
+  const { notice, records } = signInDetails(pool);
   const { reauthRoutableAccounts, autologinAttentionReauthRecords, autologinAttentionActiveRecords, autologinAttentionLimitedRecords } = pool;
   const reauthUnavailable = reauthRoutableAccounts === undefined
     ? undefined
     : Math.max(0, pool.reauthRequiredAccounts - reauthRoutableAccounts);
-  const otherRecords = autologinAttentionReauthRecords === undefined
+  const otherRecords = pool.autologinAttentionAccounts === undefined || autologinAttentionReauthRecords === undefined
     || autologinAttentionActiveRecords === undefined || autologinAttentionLimitedRecords === undefined
     ? undefined
     : Math.max(0, pool.autologinAttentionAccounts - autologinAttentionReauthRecords
@@ -64,6 +86,16 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
     if (count) reasons.push([`autologin.stop.${key}`, count, 2]);
   }
   const reconciled = reasons.reduce((sum, [, count]) => sum + Number(count), 0) === pool.autologinStoppedAccounts;
+  const recovery: Metric[] = notice ? [] : [
+    ["autologinStopped", pool.autologinStoppedAccounts, 1],
+    ...(reconciled ? reasons : []),
+    ["missingSignin", pool.missingSigninCredentialsAccounts, 1],
+    ["autologinReady", pool.autologinReadyAccounts, 1],
+    ["autologinPending", pool.autologinPendingAccounts, 1],
+    ["autologinRunning", pool.autologinRunningAccounts, 2],
+    ["autologinQueued", pool.autologinQueuedAccounts, 2],
+    ["autologinCooldown", pool.autologinCooldownAccounts, 2],
+  ];
   const groups = [
     {
       title: "accounts", icon: Users, tone: "text-teal-700 dark:text-teal-300",
@@ -81,14 +113,7 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
         ["reauth", pool.reauthRequiredAccounts],
         ["reauthRoutable", reauthRoutableAccounts, 1],
         ["reauthUnavailable", reauthUnavailable, 1],
-        ["autologinStopped", pool.autologinStoppedAccounts, 1],
-        ...(reconciled ? reasons : []),
-        ["missingSignin", pool.missingSigninCredentialsAccounts, 1],
-        ["autologinReady", pool.autologinReadyAccounts, 1],
-        ["autologinPending", pool.autologinPendingAccounts, 1],
-        ["autologinRunning", pool.autologinRunningAccounts, 2],
-        ["autologinQueued", pool.autologinQueuedAccounts, 2],
-        ["autologinCooldown", pool.autologinCooldownAccounts, 2],
+        ...recovery,
         ["grokReauth", pool.grokReauthRequiredAccounts],
         ["expired", pool.expiredSubscriptionAccounts],
       ],
@@ -121,7 +146,12 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
           <PoolMetrics rows={rows} highlight={tone} />
           {title === "attention" && (
             <>
-              {hasBlockerCounts && (
+              {notice && (
+                <p className="mt-3 border-t pt-3 text-xs leading-relaxed text-muted-foreground">
+                  {t(`dashboard.pool.${notice}`)}
+                </p>
+              )}
+              {!notice && hasBlockerCounts && (
                 <div className="mt-3 border-t pt-3">
                   <h3 className="mb-1.5 text-xs font-medium">{t("dashboard.pool.reauthBlockers")}</h3>
                   <PoolMetrics rows={[
@@ -142,7 +172,7 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
           )}
         </section>
       ))}
-      <Collapsible className="min-w-0 rounded-xl border bg-card md:col-span-3">
+      {records && <Collapsible className="min-w-0 rounded-xl border bg-card md:col-span-3">
         <CollapsibleTrigger className="group flex w-full items-center gap-2 rounded-xl px-4 py-3 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
           <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" aria-hidden="true" />
           <span className="text-sm font-medium">{t("dashboard.pool.autologinRecords")}</span>
@@ -168,7 +198,7 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
             )}
           </div>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
     </section>
   );
 }

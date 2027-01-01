@@ -9,10 +9,10 @@ from app.core.crypto import TokenEncryptor
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.usage.types import UsageWindowRow
 from app.core.utils.time import to_utc_naive, utcnow
-from app.db.models import UsageHistory
+from app.db.models import Account, UsageHistory
 from app.modules.accounts.mappers import build_account_summaries
 from app.modules.accounts.usage_time_rollup_read import LabeledWindow
-from app.modules.autologin.relogin import MetisAccountView, auto_relogin_coverage
+from app.modules.autologin.relogin import AutoReloginCoverage, MetisAccountView, auto_relogin_coverage
 from app.modules.dashboard.builders import (
     build_dashboard_overview_summary,
     build_overview_timeframe,
@@ -21,6 +21,7 @@ from app.modules.dashboard.builders import (
 from app.modules.dashboard.pool import build_pool_summary
 from app.modules.dashboard.repository import DashboardRepository
 from app.modules.dashboard.schemas import (
+    AutologinUnavailable,
     DashboardMetricsComparison,
     DashboardMetricsComparisonPrevious,
     DashboardOverviewResponse,
@@ -88,6 +89,26 @@ def _parse_weekly_pace_working_days(value: str) -> set[int]:
     if days == set(range(7)):
         return set()
     return days
+
+
+def _signin_coverage(accounts: list[Account]) -> AutoReloginCoverage | AutologinUnavailable:
+    if get_settings().autologin_backend != "internal":
+        return "connector"
+    views = [
+        MetisAccountView(
+            account_id=account.id,
+            email=account.email,
+            status=account.status,
+            chatgpt_account_id=account.chatgpt_account_id,
+            workspace_id=account.workspace_id,
+        )
+        for account in accounts
+    ]
+    try:
+        return auto_relogin_coverage(views)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, OverflowError):
+        # Invalid local files or a record removed during collection affect only this optional measurement.
+        return "read_error"
 
 
 class DashboardService:
@@ -172,20 +193,7 @@ class DashboardService:
             ),
         )
 
-        autologin = None
-        if get_settings().autologin_backend == "internal":
-            autologin = auto_relogin_coverage(
-                [
-                    MetisAccountView(
-                        account_id=account.id,
-                        email=account.email,
-                        status=account.status,
-                        chatgpt_account_id=account.chatgpt_account_id,
-                        workspace_id=account.workspace_id,
-                    )
-                    for account in accounts
-                ]
-            )
+        autologin = _signin_coverage(accounts)
         grok_reauth_required = await self._repo.count_grok_reauth_required(now=now)
 
         summary = build_dashboard_overview_summary(

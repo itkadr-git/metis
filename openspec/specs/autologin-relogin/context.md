@@ -13,6 +13,10 @@ A challenge waiting for the owner cannot be resolved by another unattended attem
 
 The overview counts eligible accounts and [console records](../autologin-console/context.md#email-verification) separately. For example, 184 active accounts plus 11 usable sessions with a reauthentication warning give 195 routing candidates. A limit can change independently of the most recent sign-in attempt. The console reads current state and the dashboard uses the last published snapshot.
 
+## Sign-in measurement availability
+
+The [overview coverage](spec.md#requirement-pool-snapshots-identify-automatic-sign-in-coverage) belongs to one background measurement, separate from snapshot age. For example, 18 accounts can require sign-in in connector mode; there is no internal measurement of how many lack credentials. A readable empty internal registry would instead yield 18 missing credentials and zero ready accounts. A failed registry or queue read affects the optional details for that collection. The next collection tries again. A single unusable private record keeps its existing planner classification. There are no additional network calls or sign-in attempts.
+
 ## Federated sign-in redirect
 
 For example, Google's email-or-phone identifier can look like an OpenAI phone verification form when only the input label is considered. The worker distinguishes the known Google route by host and path. The native OpenAI entry point is already allowlisted; the recovery needs no new browser origin. A recurring redirect leaves the browser open for a provider-assisted sign-in. See the [recovery requirement](spec.md#requirement-bounded-recovery-from-google-sign-in-identifier).
