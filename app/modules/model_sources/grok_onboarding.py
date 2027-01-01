@@ -6,7 +6,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,8 +44,8 @@ from app.modules.account_providers.states import ProviderAccountState
 from app.modules.model_sources.catalog import (
     GROK_MODEL_ID_PREFIX,
     GROK_UPSTREAM_MODEL_METADATA_KEY,
-    grok_mapping_id,
     grok_source_models_to_upstream_models,
+    grok_streaming_mappings,
 )
 from app.modules.model_sources.grok_catalog_repository import CatalogAttempt, GrokCatalogRepository
 from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
@@ -104,12 +104,25 @@ def _billing_view(row: ProviderAccountBillingSnapshot | None) -> GrokBillingObse
     return GrokBillingObservation(**json.loads(row.snapshot_json), observed_at=row.observed_at)
 
 
+async def _catalog_source(session: AsyncSession, sources: list[ModelSource]) -> ModelSource | None:
+    enabled = [source for source in sources if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION and source.is_enabled]
+    if not enabled:
+        return None
+    source, blocked = _managed_source(enabled, await GrokCatalogRepository(session).binding())
+    return None if blocked else source
+
+
+async def list_unsupported_grok_models(session: AsyncSession, *, now: datetime) -> list[str] | None:
+    source = await _catalog_source(session, await GrokCatalogRepository(session).sources())
+    if source is None:
+        return None
+    confirmed = await confirmed_provider_models(session, ProviderKey.GROK, now=now)
+    return sorted(entry.model for entry, upstream in grok_streaming_mappings(source) if upstream not in confirmed)
+
+
 async def list_grok_catalog_models(session: AsyncSession, sources: list[ModelSource]) -> list[UpstreamModel]:
-    grok_sources = [source for source in sources if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION]
-    if not grok_sources:
-        return []
-    source, blocked = _managed_source(grok_sources, await GrokCatalogRepository(session).binding())
-    if blocked or source is None:
+    source = await _catalog_source(session, sources)
+    if source is None:
         return []
     confirmed = await confirmed_provider_models(session, ProviderKey.GROK)
     return grok_source_models_to_upstream_models([source], confirmed=confirmed)
@@ -181,9 +194,8 @@ async def grok_source_setups(session: AsyncSession, accounts: Sequence[ProviderA
     source, blocked = _managed_source(sources, await repository.binding())
     public: dict[str, list[str]] = defaultdict(list)
     if not blocked and source is not None:
-        for model in source.models:
-            if model.is_enabled and model.supports_streaming and (upstream := grok_mapping_id(model)):
-                public[upstream].append(model.model)
+        for model, upstream in grok_streaming_mappings(source):
+            public[upstream].append(model.model)
     results: dict[str, GrokSourceSetup] = {}
     for key, row in grok_accounts.items():
         sync = syncs.get(key)

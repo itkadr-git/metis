@@ -78,6 +78,7 @@ class DashboardPoolSummary(DashboardModel):
     autologin_error_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     missing_signin_credentials_accounts: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     grok_reauth_required_accounts: int = Field(default=0, ge=0)
+    grok_unsupported_models: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     expired_subscription_accounts: int = Field(ge=0)
     capacity_credits_primary: float = Field(ge=0)
     capacity_credits_secondary: float = Field(ge=0)

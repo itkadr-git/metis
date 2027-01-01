@@ -192,6 +192,7 @@ const DashboardPoolSummarySchema = z.object({
   autologinErrorAccounts: OptionalPoolCountSchema,
   missingSigninCredentialsAccounts: OptionalPoolCountSchema,
   grokReauthRequiredAccounts: z.number().int().nonnegative().default(0),
+  grokUnsupportedModels: z.array(z.string().min(1)).optional(),
   expiredSubscriptionAccounts: z.number().int().nonnegative(),
   capacityCreditsPrimary: z.number().nonnegative(),
   capacityCreditsSecondary: z.number().nonnegative(),

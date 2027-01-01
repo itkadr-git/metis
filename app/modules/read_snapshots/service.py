@@ -84,6 +84,7 @@ class SnapshotReader:
         *,
         timeframe: DashboardOverviewTimeframeKey | None,
         redact_identity: bool = False,
+        include_grok_coverage: bool = False,
         timezone_hint: str | None = None,
     ) -> dict[str, JsonValue]:
         await self.watch_timezone(timezone_hint)
@@ -94,6 +95,11 @@ class SnapshotReader:
         else:
             overviews = cast(dict[str, JsonValue], bundle["overviews"])
             result = cast(dict[str, JsonValue], overviews[timeframe])
+            if redact_identity or not include_grok_coverage:
+                summary = result.get("summary")
+                pool = summary.get("pool") if isinstance(summary, dict) else None
+                if isinstance(pool, dict):
+                    pool.pop("grokUnsupportedModels", None)
             if redact_identity:
                 for item in cast(list[dict[str, JsonValue]], result["accounts"]):
                     email = item.get("email")

@@ -92,9 +92,10 @@ async def confirmed_provider_models(
     *,
     allowed_account_keys: set[str] | None = None,
     provider_project_id: str | None = None,
+    now: datetime | None = None,
 ) -> set[str]:
     stmt = (
-        _confirmed_model_accounts(provider_key.value, utcnow())
+        _confirmed_model_accounts(provider_key.value, now if now is not None else utcnow())
         .with_only_columns(ProviderAccountModelCapability.upstream_model, maintain_column_froms=True)
         .distinct()
     )

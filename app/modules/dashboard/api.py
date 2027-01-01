@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from app.core.auth.dashboard_access import DashboardPrincipal, Permission
+from app.core.auth.dashboard_access import DashboardPrincipal, DashboardRole, Permission, PresetRoleSlug
 from app.core.auth.dependencies import (
     require_dashboard_permission,
     set_dashboard_error_format,
@@ -45,6 +45,12 @@ async def get_overview(
     payload = await SnapshotReader(context.session).dashboard(
         timeframe=timeframe,
         redact_identity=not principal.has(Permission.ACCOUNTS_WRITE),
+        include_grok_coverage=(
+            principal.role == DashboardRole.ADMIN
+            and principal.role_slug in (None, PresetRoleSlug.ADMIN.value)
+            and principal.has(Permission.ACCOUNTS_WRITE)
+            and principal.has(Permission.CONVERSATIONS_READ)
+        ),
         timezone_hint=timezone_hint,
     )
     return DashboardOverviewResponse.model_validate(payload)

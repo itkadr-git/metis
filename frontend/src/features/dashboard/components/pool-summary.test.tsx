@@ -70,6 +70,37 @@ describe("PoolSummary", () => {
     }
   });
 
+  it("shows affected Grok models separately and opens the full provider list", () => {
+    const grokUnsupportedModels = ["grok/alpha", "grok/local-name"];
+    renderWithProviders(<PoolSummary pool={{ ...pool, grokUnsupportedModels }} />);
+    expect(screen.getByRole("heading", { name: "Grok models without a supporting account: 2" })).toBeVisible();
+    for (const id of grokUnsupportedModels) expect(screen.getByText(id)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Review Grok accounts" })).toHaveAttribute("href", "/accounts?provider=grok");
+    expectCount("Total accounts", "224");
+    expectCount("Grok reauthentication required", "1");
+  });
+
+  it.each([{ grokUnsupportedModels: undefined }, { grokUnsupportedModels: [] }])("omits the Grok warning for %j", ({ grokUnsupportedModels }) => {
+    renderWithProviders(<PoolSummary pool={{ ...pool, grokUnsupportedModels }} />);
+    expect(screen.queryByText(/Grok models without/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Review Grok accounts" })).toBeNull();
+  });
+
+  it.each([
+    ["custom", ADMIN_PERMISSIONS],
+    ["preset", ["accounts:read:all", "conversations:read:all"]],
+    ["preset", ["accounts:read:all", "accounts:write:own", "conversations:read:all"]],
+    ["preset", ["accounts:read:all", "accounts:write:all", "conversations:read:own"]],
+    ["preset", ["accounts:read:own", "accounts:write:all", "conversations:read:all"]],
+  ] as const)("hides cached Grok gaps from restricted readers: %s %j", (kind, permissions) => {
+    useAuthStore.setState({ permissions: [...permissions], user: kind === "custom" ? createSessionUser({
+      role: { id: "custom", slug: "custom", name: "Custom", kind },
+    }) : null });
+    renderWithProviders(<PoolSummary pool={{ ...pool, grokUnsupportedModels: ["grok/hidden"] }} />);
+    expect(screen.queryByText("grok/hidden")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Review Grok accounts" })).toBeNull();
+  });
+
   it("shows the Codex split and links pool counts independently of console history", () => {
     renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
     expect(screen.getByRole("heading", { name: /ChatGPT \/ Codex/ })).toBeVisible();

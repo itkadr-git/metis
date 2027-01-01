@@ -6,7 +6,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { POOL_GROUPS, poolAvailability } from "@/features/accounts/pool-availability";
 import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
-import { useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
+import { grantedScope, useAuthStore, useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
+import { canReviewGrokCatalog } from "@/features/provider-accounts/grok-access";
 import { useCanReadProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber } from "@/utils/formatters";
@@ -67,6 +68,10 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
   const canRead = usePermission("accounts:read");
   const canWrite = usePermission("accounts:write");
   const canReadProviders = useCanReadProviderInventory();
+  const permissions = useAuthStore((state) => state.permissions);
+  const canReviewGrok = canReadProviders && grantedScope(permissions, "accounts:read") === "all"
+    && canReviewGrokCatalog({ canWrite, permissions });
+  const missingModels = canReviewGrok ? pool.grokUnsupportedModels : undefined;
   const canAutologin = useCanOpenAutologin();
   const links: MetricLinks = {};
   if (canRead && canWrite) {
@@ -194,6 +199,24 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
           )}
         </section>
       ))}
+      {missingModels?.length ? (
+        <section className="min-w-0 rounded-xl border border-amber-500/35 bg-amber-50/60 p-4 md:col-span-3 dark:bg-amber-500/5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold">{t("dashboard.pool.grokGaps", { total: missingModels.length })}</h2>
+            <Link to="/accounts?provider=grok" className="text-xs font-medium text-primary underline underline-offset-4">
+              {t("dashboard.pool.grokAccounts")}
+            </Link>
+          </div>
+          <p className="my-2 text-xs leading-relaxed text-muted-foreground">{t("dashboard.pool.grokGapHint")}</p>
+          <ul className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+            {missingModels.map((name) => (
+              <li key={name} className="min-w-0 rounded-md border bg-card px-2 py-1 font-mono text-xs [overflow-wrap:anywhere]">
+                {name}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {records && <Collapsible className="min-w-0 rounded-xl border bg-card md:col-span-3">
         <CollapsibleTrigger className="group flex w-full items-center gap-2 rounded-xl px-4 py-3 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
           <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" aria-hidden="true" />

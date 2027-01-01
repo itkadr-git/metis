@@ -190,6 +190,7 @@ class DashboardService:
             encryptor=self._encryptor,
             autologin=await _signin_coverage(accounts),
             grok_reauth_required=await self._repo.count_grok_reauth_required(now=now),
+            grok_unsupported_models=None if redact_identity else await self._repo.unsupported_grok_models(now=now),
         )
         secondary_minutes = usage_core.resolve_window_minutes("secondary", secondary_rows)
         primary_window_minutes = usage_core.resolve_window_minutes("primary", primary_rows)

@@ -6,6 +6,12 @@ See [requirements](spec.md) and [Grok device authorization](../grok-auth/spec.md
 
 A source owns public names, prices and client-key assignments. Discovery is evidence about one credential generation. For example, when A reports `alpha` and B reports `beta`, a request for `grok/beta` can use B only. If B stops reporting `beta`, retaining its model row preserves operator settings but cannot qualify either account to serve it.
 
+## Dashboard model coverage
+
+The [pool comparison](spec.md#requirement-operators-can-identify-grok-models-without-account-support) answers a different question from the preview for one account. For example, `grok/local` maps to `alpha` on accounts A and B. Pausing A leaves support on B. If B then loses `alpha` in a successful sync, the next overview lists `grok/local` even if neither account needs sign-in. Resuming A restores support while its grant and observation still match. A failed refresh alone does not erase the last success.
+
+The overview uses the picker’s enabled source selection before client key filters. Its account link opens current rows, which may have changed since collection. A missing field means no measurement is available to this reader; an empty list means no gaps were found. Neither tests inference or remaining quota.
+
 ## Initial tool advertisement
 
 The existing model setting `supportsTools` also controls the native catalog's parallel function flag. A new mapping starts enabled for tools only when the catalog explicitly reports `supports_parallel_tool_calls: true` with no conflicting `supports_tool_use` or `supports_tools` value. Duplicate declarations must agree. Serial-only support is insufficient for this combined setting. Later synchronizations preserve the operator's choice, including an explicit disable. This is separate from individual tool selection and permission to use hosted tools.

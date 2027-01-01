@@ -19,6 +19,7 @@ def build_pool_summary(
     encryptor: TokenEncryptor,
     autologin: AutoReloginCoverage | AutologinUnavailable,
     grok_reauth_required: int = 0,
+    grok_unsupported_models: list[str] | None = None,
 ) -> DashboardPoolSummary:
     by_id = {summary.account_id: summary for summary in summaries}
     today = now.date()
@@ -74,6 +75,7 @@ def build_pool_summary(
         autologin_error_accounts=recovery.errors if recovery else None,
         missing_signin_credentials_accounts=recovery.missing_credentials if recovery else None,
         grok_reauth_required_accounts=grok_reauth_required,
+        grok_unsupported_models=grok_unsupported_models,
         expired_subscription_accounts=expired,
         capacity_credits_primary=primary,
         capacity_credits_secondary=secondary,

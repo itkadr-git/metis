@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Final
 
 from app.core.openai.model_registry import (
@@ -429,9 +430,18 @@ def source_model_supports_vision(source: ModelSource, model: str) -> bool:
 def grok_mapping_id(entry: ModelSourceModel) -> str | None:
     try:
         value = _raw_metadata(entry).get(GROK_UPSTREAM_MODEL_METADATA_KEY)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return value if isinstance(value, str) and value.strip() else None
+
+
+def grok_streaming_mappings(source: ModelSource) -> Iterator[tuple[ModelSourceModel, str]]:
+    if source.kind != MODEL_SOURCE_KIND_GROK_SUBSCRIPTION or not source.is_enabled or not source.supports_responses:
+        return
+    for entry in source.models:
+        if entry.is_enabled and entry.supports_streaming and entry.model.startswith(GROK_MODEL_ID_PREFIX):
+            if upstream := grok_mapping_id(entry):
+                yield entry, upstream
 
 
 def grok_source_models_to_upstream_models(sources: list[ModelSource], *, confirmed: set[str]) -> list[UpstreamModel]:
@@ -439,12 +449,8 @@ def grok_source_models_to_upstream_models(sources: list[ModelSource], *, confirm
     return [
         _to_upstream_model(source, entry)
         for source in sources
-        if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION and source.is_enabled and source.supports_responses
-        for entry in source.models
-        if entry.is_enabled
-        and entry.supports_streaming
-        and entry.model.startswith(GROK_MODEL_ID_PREFIX)
-        and grok_mapping_id(entry) in confirmed
+        for entry, upstream in grok_streaming_mappings(source)
+        if upstream in confirmed
     ]
 
 
