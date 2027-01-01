@@ -148,6 +148,12 @@ export const ProviderAccountSchema = z.object({
 });
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
 
+export function visibleGeminiSetup(account: ProviderAccount, authorized: boolean) {
+  if (!authorized || account.provider !== "gemini" || !/^gemini-api-[a-f0-9]{32}$/.test(account.accountKey)) return;
+  if (account.geminiSetup?.status === "configured" && account.state !== "active") return;
+  return account.geminiSetup;
+}
+
 const CursorProviderAccountSchema = ProviderAccountSchema.extend({
   provider: z.literal(CURSOR_PROVIDER_KEY),
   sourceSetup: CursorSourceSetupSchema.nullish(),

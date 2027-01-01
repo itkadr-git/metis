@@ -101,8 +101,16 @@ class DashboardRepository:
             .where(
                 ProviderAccount.provider_key == "grok",
                 (ProviderAccount.state == "reauth_required")
-                | (ProviderAccountModelSync.status == "reauth_required")
-                | ((ProviderAccount.state == "active") & (ProviderAccount.access_expires_at <= now)),
+                | (
+                    (ProviderAccount.state == "active")
+                    & (
+                        (ProviderAccount.access_expires_at <= now)
+                        | (
+                            (ProviderAccountModelSync.status == "reauth_required")
+                            & (ProviderAccountModelSync.attempted_at >= ProviderAccount.last_refresh)
+                        )
+                    )
+                ),
             )
         )
         return int((await self._session.scalar(stmt)) or 0)

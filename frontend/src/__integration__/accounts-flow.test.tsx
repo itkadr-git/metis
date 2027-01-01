@@ -68,6 +68,49 @@ describe("accounts flow integration", () => {
     expect(reads).toEqual([""]);
   });
 
+  it("opens the exact issue group without selecting a record or starting an account request", async () => {
+    const user = userEvent.setup({ delay: null });
+    const actions: string[] = [];
+    const accounts = createDefaultAccounts();
+    Object.assign(accounts[1]!, { status: "reauth_required", subscriptionExpiresOn: "2020-01-01" });
+    server.use(
+      http.get("/api/accounts", () => HttpResponse.json({ accounts })),
+      http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [
+        createProviderAccount({ state: "active", sourceSetup: {
+          status: "reauth_required", sourceId: null, models: [], lastSuccessAt: null,
+        } }),
+      ] })),
+      http.get("/api/accounts/:accountId/usage-reset-credits", ({ params }) => {
+        actions.push(String(params.accountId));
+        return HttpResponse.json({ accountId: params.accountId, rateLimitResetCredits: { availableCount: 0 } });
+      }),
+    );
+    window.history.pushState({}, "", "/accounts?provider=codex&issue=reauth&keep=1");
+    renderWithProviders(<App />);
+    expect(await screen.findByText("secondary@example.com")).toBeVisible();
+    expect(screen.queryByText("primary@example.com")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-account-row")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-issue-attention")).toHaveTextContent("1");
+    expect(screen.getByTestId("account-issue-expired")).toHaveTextContent("1");
+    const search = screen.getByPlaceholderText("Search accounts...");
+    await user.click(screen.getByRole("button", { name: "Select filtered" }));
+    expect(screen.getByRole("button", { name: "Review removal (1)" })).toBeEnabled();
+    await user.type(search, "secondary");
+    await user.click(screen.getByTestId("account-issue-expired"));
+    expect(search).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Review removal (0)" })).toBeDisabled();
+    expect(new URLSearchParams(location.search).get("issue")).toBe("expired");
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+    expect(actions).toEqual([]);
+    await user.click(screen.getByTestId("provider-tab-grok"));
+    expect(new URLSearchParams(location.search).has("issue")).toBe(false);
+    await user.click(screen.getByTestId("account-issue-reauth"));
+    expect(screen.getByTestId("provider-account-row")).toHaveTextContent("grok-acct-1");
+    expect(screen.queryByTestId("account-issue-source")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(actions).toEqual([]);
+  });
+
   it("redirects the legacy autologin URL to the Accounts console", async () => {
     server.use(
       http.get("/api/autologin", () => HttpResponse.json({ accounts: [] })),

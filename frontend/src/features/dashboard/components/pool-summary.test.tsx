@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { PoolSummary } from "@/features/dashboard/components/pool-summary";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { ADMIN_PERMISSIONS } from "@/test/mocks/factories";
 import i18n, { SUPPORTED_LANGUAGES } from "@/i18n";
 import { renderWithProviders } from "@/test/utils";
 
@@ -90,6 +92,31 @@ describe("PoolSummary", () => {
     expect(screen.getByRole("link", { name: "Open accounts" })).toHaveAttribute("href", "/accounts");
     expect(screen.getByRole("link", { name: "Open automatic sign-in" })).toHaveAttribute("href", "/accounts?autologin=1");
     expect(screen.queryByText("67")).not.toBeInTheDocument();
+  });
+
+  it("links current issue counts to their provider and restricts privileged drill-downs", () => {
+    const previous = useAuthStore.getState();
+    useAuthStore.setState({ initialized: true, authenticated: true, role: "admin", user: null, permissions: ADMIN_PERMISSIONS });
+    const view = renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
+    try {
+      for (const [label, provider, issue] of [
+        ["Reauthentication required", "codex", "reauth"],
+        ["Rate-limited accounts", "codex", "limited"],
+        ["Subscription expired", "codex", "expired"],
+        ["Grok reauthentication required", "grok", "reauth"],
+      ]) {
+        expect(screen.getByText(label).closest("a")).toHaveAttribute("href", `/accounts?provider=${provider}&issue=${issue}`);
+      }
+      view.unmount();
+      useAuthStore.setState({ permissions: ["accounts:read:all"] });
+      const limited = renderWithProviders(<PoolSummary pool={{ ...pool, ...breakdown }} />);
+      expect(screen.getByText("Grok reauthentication required").closest("a")).toBeNull();
+      expect(screen.getByText("Rate-limited accounts").closest("a")).toBeNull();
+      limited.unmount();
+    } finally {
+      view.unmount();
+      useAuthStore.setState(previous);
+    }
   });
 
   it("shows the measured stop breakdown independently of live email challenges", () => {

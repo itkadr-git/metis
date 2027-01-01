@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AlertMessage } from "@/components/alert-message";
@@ -8,6 +8,8 @@ import { LoadingOverlay } from "@/components/layout/loading-overlay";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { AccountProviderNavigation } from "@/features/accounts/components/account-provider-navigation";
+import { AccountIssueFilters } from "@/features/accounts/components/account-issue-filters";
+import { ACCOUNT_ISSUES, selectIssueRows } from "@/features/accounts/account-issues";
 import { accountScope, useProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { AccountDetail } from "@/features/accounts/components/account-detail";
@@ -71,11 +73,41 @@ export function AccountsPage() {
   const inventory = useProviderInventory();
   const codex = useAccounts();
   const { accountsQuery } = codex;
-  const scope = inventory.canRead ? accountScope(searchParams.get("provider")) : "codex";
-  const showCodex = scope === "all" || scope === "codex";
-  const searching = search.trim().length > 0;
-  const providerRows = scope !== "codex" && (
-    <ProviderAccountRows key={`provider:${scope}`} inventory={inventory} provider={scope} search={search} />
+  const requested = accountScope(searchParams.get("provider"));
+  const scope = inventory.canRead ? requested : "codex";
+  const restrictedProvider = scope !== requested && requested !== "all";
+  const requestedIssue = ACCOUNT_ISSUES.find((key) => key === searchParams.get("issue"));
+  const issue = searchParams.get("autologin") === "1" || restrictedProvider ? undefined : requestedIssue;
+  const inaccessibleGroup = restrictedProvider && !!requestedIssue;
+  const utcDay = new Date().toISOString().slice(0, 10);
+  const codexRows = accountsQuery.error ? undefined : accountsQuery.data;
+  const { accounts: providerAccounts, geminiOperatorId } = inventory;
+  const matching = useMemo(
+    () => selectIssueRows(scope, issue, codexRows, { accounts: providerAccounts, geminiOperatorId }, utcDay),
+    [scope, issue, codexRows, providerAccounts, geminiOperatorId, utcDay],
+  );
+  if (inaccessibleGroup) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-semibold tracking-tight">{t("accounts.page.title")}</h1>
+        <AlertMessage variant="warning">{t("accounts.inventory.noAccess")}</AlertMessage>
+        <Link className="inline-block text-sm font-medium text-primary underline" to="/accounts?provider=codex">
+          ChatGPT / Codex
+        </Link>
+      </div>
+    );
+  }
+  const showCodex = (scope === "all" || scope === "codex") && (!issue || matching.codexRows?.length !== 0);
+  const providerFirst = !!issue || !!search.trim() || !!inventory.error;
+  const listKey = `${scope}:${issue ?? "all"}`;
+  const providerRows = scope !== "codex" && (!issue || matching.providers?.length !== 0) && (
+    <ProviderAccountRows
+      key={`provider:${listKey}`}
+      inventory={{ ...inventory, accounts: matching.providers }}
+      provider={scope}
+      issueFiltered={!!issue}
+      search={search}
+    />
   );
   return (
     <div className="animate-fade-in-up min-w-0 space-y-5">
@@ -91,10 +123,23 @@ export function AccountsPage() {
           const params = new URLSearchParams(searchParams);
           if (next === "all") params.delete("provider");
           else params.set("provider", next);
+          params.delete("issue");
           setSearchParams(params);
         }}
         search={search}
         onSearch={setSearch}
+      />
+      <AccountIssueFilters
+        counts={matching.counts}
+        selected={issue}
+        onChange={(next) => {
+          const params = new URLSearchParams(searchParams);
+          if (next) params.set("issue", next);
+          else params.delete("issue");
+          params.delete("selected");
+          setSearch("");
+          setSearchParams(params);
+        }}
       />
       {accountsQuery.error && (
         <AlertMessage variant="error">
@@ -104,23 +149,29 @@ export function AccountsPage() {
           </Button>
         </AlertMessage>
       )}
-      {(searching || inventory.error) && providerRows}
+      {providerFirst && providerRows}
       {showCodex && !accountsQuery.error && (
-        <CodexAccounts key={scope} codex={codex} search={search}
-          onClearSearch={() => setSearch((current) => current === search ? "" : current)} />
+        <CodexAccounts
+          key={listKey}
+          codex={codex}
+          issueRows={issue ? matching.codexRows : undefined}
+          search={search}
+          onClearSearch={() => setSearch((current) => current === search ? "" : current)}
+        />
       )}
-      {!searching && !inventory.error && providerRows}
+      {!providerFirst && providerRows}
     </div>
   );
 }
 
 type CodexAccountsProps = {
   codex: ReturnType<typeof useAccounts>;
+  issueRows?: ReturnType<typeof useAccounts>["accountsQuery"]["data"];
   search: string;
   onClearSearch: () => void;
 };
 
-function CodexAccounts({ codex, search, onClearSearch }: CodexAccountsProps) {
+function CodexAccounts({ codex, issueRows, search, onClearSearch }: CodexAccountsProps) {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(readAccountSortMode);
@@ -185,8 +236,8 @@ function CodexAccounts({ codex, search, onClearSearch }: CodexAccountsProps) {
   const [deleteHistory, setDeleteHistory] = useState(false);
 
   const accounts = useMemo(
-    () => accountsQuery.data ?? [],
-    [accountsQuery.data],
+    () => issueRows ?? accountsQuery.data ?? [],
+    [issueRows, accountsQuery.data],
   );
   const redeemAllTargets = useMemo(() => getRedeemAllTargets(accounts), [accounts]);
   const showResetCreditBadges = settingsQuery.data?.showResetCreditBadges ?? true;
@@ -196,8 +247,8 @@ function CodexAccounts({ codex, search, onClearSearch }: CodexAccountsProps) {
   const selectedAccountId = searchParams.get("selected");
   const currentAccount = useMemo(
     () => accounts.find((row) => row.accountId === selectedAccountId)
-      ?? sortAccountsForDisplay(accounts, quotaDisplay, accountSortMode)[0],
-    [accounts, selectedAccountId, quotaDisplay, accountSortMode],
+      ?? (issueRows ? undefined : sortAccountsForDisplay(accounts, quotaDisplay, accountSortMode)[0]),
+    [accounts, selectedAccountId, issueRows, quotaDisplay, accountSortMode],
   );
   const selectedAccount = currentAccount && matchesAccount(currentAccount, needle) ? currentAccount : null;
   const resolvedSelectedAccountId = selectedAccount?.accountId ?? null;
@@ -252,7 +303,7 @@ function CodexAccounts({ codex, search, onClearSearch }: CodexAccountsProps) {
 
   return (
     <div className="min-w-0 space-y-4">
-      {settingsQuery.data && !needle ? (
+      {settingsQuery.data && !needle && !issueRows ? (
         <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-sm">
           <p className="font-medium">
             {t("accounts.routing.title")}: {settingsQuery.data.routingStrategy

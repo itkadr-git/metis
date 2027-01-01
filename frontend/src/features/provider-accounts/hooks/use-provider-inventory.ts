@@ -9,12 +9,16 @@ export function accountScope(value: string | null): AccountScope {
   return PROVIDER_ACCOUNT_PROVIDERS.find(({ value: provider }) => value === provider)?.value ?? "all";
 }
 
-export function useProviderInventory() {
+export function useCanReadProviderInventory() {
   const admin = useAuthStore((state) =>
     state.authenticated && state.initialized && state.role === "admin" &&
     (!state.user || (state.user.role.kind === "preset" && state.user.role.slug === "admin")),
   );
-  const canRead = usePermission("conversations:read") && admin;
+  return usePermission("conversations:read") && admin;
+}
+
+export function useProviderInventory() {
+  const canRead = useCanReadProviderInventory();
   const canWrite = usePermission("accounts:write") && canRead;
   const query = useProviderAccounts(null, canRead);
   const data = canRead && query.isSuccess && !query.error ? query.data : undefined;

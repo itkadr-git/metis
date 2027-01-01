@@ -310,6 +310,70 @@ describe("AccountsPage", () => {
     expect(screen.getByRole("heading", { name: "Beta" })).toBeVisible();
   });
 
+  it("opens the current issue union once per identity and narrows it without selecting a healthy record", async () => {
+    const user = userEvent.setup();
+    mockAccountsQuery([
+      account({ accountId: "ok", email: "ok@example.test" }),
+      account({ accountId: "twice", status: "reauth_required", subscriptionExpiresOn: "2020-01-01" }),
+      account({ accountId: "limited", status: "active", storedStatus: "rate_limited" }),
+      account({ accountId: "paused", status: "paused" }),
+    ]);
+    providerQuery.mockReturnValue({ data: { accounts: [
+      { provider: "grok", accountKey: "same", state: "active", sourceSetup: { status: "reauth_required", models: [] } },
+      { provider: "cursor", accountKey: "same", state: "active", sourceSetup: { status: "source_disabled", models: [] } },
+      { provider: "grok", accountKey: "paused", state: "paused", sourceSetup: { status: "reauth_required", models: [] } },
+    ] }, isSuccess: true, error: null });
+    render(<MemoryRouter initialEntries={["/accounts?issue=attention"]}><AccountsPage /></MemoryRouter>);
+    const issue = (name: string) => screen.getByTestId(`account-issue-${name}`);
+    expect(issue("attention")).toHaveTextContent("4");
+    expect(issue("reauth")).toHaveTextContent("2");
+    expect(issue("limited")).toHaveTextContent("1");
+    expect(issue("expired")).toHaveTextContent("1");
+    expect(issue("source")).toHaveTextContent("1");
+    expect(screen.getAllByTestId("provider-account-row")).toHaveLength(2);
+    expect(within(screen.getByTestId("account-list-scroll-region")).getAllByRole("checkbox")).toHaveLength(2);
+    expect(screen.queryByText("Local routing observation")).not.toBeInTheDocument();
+    await user.click(issue("limited"));
+    expect(screen.queryByTestId("provider-account-row")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("account-list-scroll-region")).getAllByRole("checkbox")).toHaveLength(1);
+    expect(screen.getByTestId("provider-tab-all")).toHaveTextContent("7");
+    await user.click(issue("source"));
+    expect(screen.getByTestId("provider-account-row")).toHaveTextContent("Cursor");
+    expect(screen.queryByTestId("provider-accounts-grok-device")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("accounts-layout")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("provider-tab-grok"));
+    expect(issue("attention")).toHaveTextContent("1");
+    expect(screen.getAllByTestId("provider-account-row")).toHaveLength(2);
+  });
+
+  it("keeps empty and inaccessible issue links from selecting an unrelated Codex account", () => {
+    mockAccountsQuery([account({ accountId: "healthy" })]);
+    const view = render(<MemoryRouter initialEntries={["/accounts?provider=grok&issue=reauth&selected=healthy"]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByText("No matching issues in this group")).toBeVisible();
+    expect(screen.queryByTestId("accounts-layout")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-accounts-add")).not.toBeInTheDocument();
+    act(() => useAuthStore.setState({ permissions: ["accounts:read:all"] }));
+    expect(screen.getByText("You do not have access to the provider list.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Default" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("account-issue-reauth")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("accounts-layout")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "ChatGPT / Codex" })).toHaveAttribute("href", "/accounts?provider=codex");
+    view.unmount();
+  });
+
+  it("withholds the union when the provider read fails and keeps only matching Codex rows", () => {
+    mockAccountsQuery([account({ accountId: "expired", subscriptionExpiresOn: "2020-01-01" }), account({ accountId: "ok" })]);
+    providerQuery.mockReturnValue({ data: { accounts: [{ provider: "grok", accountKey: "old", state: "banned" }] },
+      isSuccess: false, error: new Error("Unavailable"), refetch: vi.fn() });
+    render(<MemoryRouter initialEntries={["/accounts?issue=attention"]}><AccountsPage /></MemoryRouter>);
+    expect(screen.getByTestId("account-issue-attention")).toHaveTextContent("—");
+    expect(screen.getByText("Issue totals are unavailable until both lists load.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.queryByTestId("provider-account-row")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select expired" })).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: "Select ok" })).not.toBeInTheDocument();
+  });
+
   it("keeps a failed refresh distinct from zero and refuses to reuse stale provider rows", async () => {
     mockAccountsQuery([account({})]);
     const refetch = vi.fn();

@@ -210,6 +210,53 @@ async def test_dashboard_matches_grok_setup_when_configured_grant_expires(async_
 
 
 @pytest.mark.asyncio
+async def test_grok_pool_matches_current_rejections_in_account_list(async_client, db_setup, monkeypatch):
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: now)
+    monkeypatch.setattr("app.modules.model_sources.grok_onboarding.utcnow", lambda: now)
+    refreshed = now - timedelta(minutes=5)
+    async with SessionLocal() as session, session.begin():
+        for key, state, offset in (
+            ("before-refresh", "active", -1),
+            ("at-refresh", "active", 0),
+            ("after-refresh", "active", 1),
+            ("paused", "paused", 1),
+            ("retired", "retired", 1),
+            ("banned", "banned", 1),
+            ("lifecycle", "reauth_required", -1),
+        ):
+            session.add(
+                ProviderAccount(
+                    provider_key="grok",
+                    account_key=key,
+                    state=state,
+                    access_token_encrypted=b"encrypted",
+                    last_refresh=refreshed,
+                )
+            )
+            session.add(
+                ProviderAccountModelSync(
+                    provider_key="grok",
+                    account_key=key,
+                    attempt_id=key,
+                    attempted_at=refreshed + timedelta(seconds=offset),
+                    status="reauth_required",
+                    grant_refreshed_at=None,
+                )
+            )
+    listing = await async_client.get("/api/provider-accounts?provider=grok")
+    assert listing.status_code == 200
+    current = {
+        row["accountKey"] for row in listing.json()["accounts"] if row["sourceSetup"]["status"] == "reauth_required"
+    }
+    assert current == {"at-refresh", "after-refresh", "lifecycle"}
+    await prepare_read_snapshot("/api/dashboard/overview")
+    overview = await async_client.get("/api/dashboard/overview")
+    assert overview.status_code == 200
+    assert overview.json()["summary"]["pool"]["grokReauthRequiredAccounts"] == len(current)
+
+
+@pytest.mark.asyncio
 async def test_grok_expiry_count_is_scoped_and_deduplicated(async_client, db_setup, monkeypatch):
     now = utcnow().replace(microsecond=0)
     monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: now)

@@ -26,6 +26,7 @@ import {
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import { cn } from "@/lib/utils";
 import { formatSlug } from "@/utils/formatters";
+import { normalizeStatus } from "@/utils/account-status";
 
 const ALL_PLANS = "all";
 
@@ -267,6 +268,11 @@ export function AccountList({
                   showResetCreditBadge={showResetCreditBadges}
                   onSelect={onSelect}
                 />
+                {account.storedStatus && account.storedStatus !== account.status && (
+                  <p className="px-2.5 pb-1 text-xs text-muted-foreground">
+                    {t("accounts.issues.stored", { status: t(`common.status.${normalizeStatus(account.storedStatus)}`) })}
+                  </p>
+                )}
               </div>
             </div>
           ))

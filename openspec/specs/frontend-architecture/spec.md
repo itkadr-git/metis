@@ -4485,7 +4485,7 @@ The dashboard SHALL resolve Russian and regional Russian language preferences to
 
 ### Requirement: Pool attention shows the recovery action for each account group
 
-The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count each Grok account once if its lifecycle or latest catalog attempt requires reauthentication or if its active grant has a known expiry at or before the overview time. Responses and UI MUST NOT expose credentials or private error bodies.
+The pool summary SHALL report ChatGPT reauthentication as ready, pending, stopped, or missing complete credentials using the existing planner gates. It SHALL count each Grok account once if its lifecycle requires reauthentication or if its active grant has a current catalog rejection or a known expiry at or before the overview time. Responses and UI MUST NOT expose credentials or private error bodies.
 
 #### Scenario: Automatic and waiting records are visible
 
@@ -4495,8 +4495,13 @@ The pool summary SHALL report ChatGPT reauthentication as ready, pending, stoppe
 #### Scenario: Grok grant rejection is visible despite active lifecycle
 
 - **GIVEN** a Grok account is locally active
-- **WHEN** its latest catalog attempt is `reauth_required`
+- **WHEN** its latest catalog attempt for the current grant is `reauth_required`
 - **THEN** the pool counts it as requiring reauthentication and the operator sees the recovery action
+
+#### Scenario: A Grok rejection is no longer actionable
+
+- **WHEN** an account is paused, banned or retired, or its last refresh is newer than the rejected catalog attempt
+- **THEN** that attempt alone contributes no reauthentication count, matching the provider setup view
 
 #### Scenario: An active Grok grant expires after successful discovery
 
@@ -4508,6 +4513,7 @@ The pool summary SHALL report ChatGPT reauthentication as ready, pending, stoppe
 
 - **WHEN** the pool attention card is displayed
 - **THEN** links open the existing accounts page and the existing autologin panel without creating a second recovery implementation
+- **AND** positive Codex reauthentication, rate-limit and subscription expiry counts and Grok reauthentication counts link to their matching account filters for authorized operators
 
 ### Requirement: Pool attention remains compact and localized
 

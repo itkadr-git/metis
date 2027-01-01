@@ -26,6 +26,7 @@ import {
   CURSOR_PROVIDER_KEY,
   PROVIDER_ACCOUNT_PROVIDERS,
   GROK_PROVIDER_KEY,
+  visibleGeminiSetup,
   type ProviderAccount,
   type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -60,11 +61,10 @@ function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t
   return option ? t(option.labelKey) : provider;
 }
 
-function GeminiSetupSummary({ account }: { account: ProviderAccount }) {
+function GeminiSetupSummary({ account, authorized }: { account: ProviderAccount; authorized: boolean }) {
   const { t } = useTranslation();
-  const setup = account.geminiSetup;
-  if (!setup || account.provider !== "gemini" || !/^gemini-api-[a-f0-9]{32}$/.test(account.accountKey)) return null;
-  if (setup.status === "configured" && account.state !== "active") return null;
+  const setup = visibleGeminiSetup(account, authorized);
+  if (!setup) return null;
   return (
     <div className="mt-1 w-56 space-y-1 text-xs whitespace-normal [overflow-wrap:anywhere]">
       <p className="font-medium">{setup.label} · {t(setup.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}</p>
@@ -127,7 +127,7 @@ function ProviderAccountRow({
       <TableCell className="max-w-56 truncate font-mono text-xs">{account.accountKey}</TableCell>
       <TableCell>
         <Badge variant="outline">{stateLabel}</Badge>
-        {showGeminiSetup && <GeminiSetupSummary account={account} />}
+        <GeminiSetupSummary account={account} authorized={showGeminiSetup} />
         {isGrok && account.state === "reauth_required" ? (
           <p
             data-testid="provider-account-reauth-hint"
@@ -194,6 +194,7 @@ function ProviderAccountRow({
 type SectionProps = {
   inventory: ProviderInventory;
   provider?: string;
+  issueFiltered?: boolean;
   search?: string;
 };
 
@@ -202,7 +203,7 @@ export function ProviderAccountsSection({ provider }: { provider?: string }) {
   return <ProviderAccountRows key={provider} inventory={inventory} provider={provider} />;
 }
 
-export function ProviderAccountRows({ inventory, provider = "all", search = "" }: SectionProps) {
+export function ProviderAccountRows({ inventory, provider = "all", search = "", issueFiltered = false }: SectionProps) {
   const { t } = useTranslation();
   const { canRead, canWrite, geminiOperatorId, offersOnboarding } = inventory;
   const all = provider === "all";
@@ -242,7 +243,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "" }
     }
   }
 
-  if (!canRead || (all && needle && inventory.accounts && !accounts.length)) {
+  if (!canRead || (all && !issueFiltered && needle && inventory.accounts && !accounts.length)) {
     return null;
   }
 
@@ -257,6 +258,8 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "" }
   }
 
   const searching = !!needle && group.length > 0;
+  const showGrokDevice = provider === GROK_PROVIDER_KEY
+    || (all && (!issueFiltered || accounts.some((row) => row.provider === GROK_PROVIDER_KEY)));
   return (
     <section
       data-testid="provider-accounts-section"
@@ -266,7 +269,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "" }
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1 sm:flex-[1_1_20rem]">
           <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-          {all && !needle && <p className="text-sm text-muted-foreground">
+          {all && !needle && !issueFiltered && <p className="text-sm text-muted-foreground">
             {t(geminiOperatorId ? "providerAccounts.gemini.description" : "providerAccounts.description")}
           </p>}
           {inventory.accounts && !canAdd && (
@@ -280,7 +283,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "" }
           data-testid="provider-accounts-toolbar"
           className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:whitespace-normal"
         >
-          {canAdd && (
+          {canAdd && (!issueFiltered || !all) && (
             <Button
               data-testid="provider-accounts-add"
               onClick={() => onboardDialog.show()}
@@ -290,7 +293,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "" }
               {all ? t("providerAccounts.actions.add") : t("accounts.inventory.add", { provider: label })}
             </Button>
           )}
-          {(all || provider === GROK_PROVIDER_KEY) && (
+          {showGrokDevice && (
             <Button
               data-testid="provider-accounts-grok-device"
               variant="outline"

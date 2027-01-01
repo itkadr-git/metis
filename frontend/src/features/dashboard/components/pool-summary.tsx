@@ -5,6 +5,8 @@ import { Link } from "react-router-dom";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
+import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useCanReadProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber } from "@/utils/formatters";
 
@@ -16,13 +18,22 @@ type Metric = readonly [label: string, value: number | string | undefined, depth
 
 function PoolMetrics({ rows, highlight }: { rows: readonly Metric[]; highlight?: string }) {
   const { t } = useTranslation();
+  const canWrite = usePermission("accounts:write");
+  const canReadProviders = useCanReadProviderInventory();
+  const links: Record<string, string | undefined> = {
+    autologinEmailCode: "/accounts?autologin=1&group=email",
+    reauth: canWrite ? "/accounts?provider=codex&issue=reauth" : undefined,
+    rateLimited: canWrite ? "/accounts?provider=codex&issue=limited" : undefined,
+    expired: canWrite ? "/accounts?provider=codex&issue=expired" : undefined,
+    grokReauth: canReadProviders ? "/accounts?provider=grok&issue=reauth" : undefined,
+  };
   return (
     <dl className="space-y-1.5">
       {rows.map(([label, value, depth]) => value === undefined ? null : (
-        <div key={label} className={cn("flex items-baseline justify-between gap-3", depth === 1 && "ps-3", depth === 2 && "ps-6")}>
+        <div key={label} className={cn("relative flex items-baseline justify-between gap-3", depth === 1 && "ps-3", depth === 2 && "ps-6")}>
           <dt className="text-xs text-muted-foreground">
-            {label === "autologinEmailCode" && Number(value) > 0 ? (
-              <Link to="/accounts?autologin=1&group=email" className="font-medium text-primary underline underline-offset-4">
+            {links[label] && Number(value) > 0 ? (
+              <Link to={links[label]} className="font-medium text-primary underline underline-offset-4 after:absolute after:inset-0">
                 {t(`dashboard.pool.${label}`)}
               </Link>
             ) : label.startsWith("autologin.stop.") ? t(label) : t(`dashboard.pool.${label}`)}
