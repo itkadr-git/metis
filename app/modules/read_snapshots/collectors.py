@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import aclosing
 from datetime import date
 from typing import cast
 
@@ -19,9 +20,9 @@ async def dashboard_snapshot(session: AsyncSession) -> dict[str, JsonValue]:
     service = DashboardService(DashboardRepository(session))
     projections = await service.get_projections()
     overviews: dict[str, JsonValue] = {}
-    for timeframe in DASHBOARD_RANGES:
-        overview = await service.get_overview(timeframe, precomputed_projections=projections)
-        overviews[timeframe] = overview.model_dump(mode="json", by_alias=True)
+    async with aclosing(service.iter_overviews(DASHBOARD_RANGES, precomputed_projections=projections)) as ranges:
+        async for overview in ranges:
+            overviews[overview.timeframe.key] = overview.model_dump(mode="json", by_alias=True)
     return {
         "overviews": overviews,
         "projections": projections.model_dump(mode="json", by_alias=True),

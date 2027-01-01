@@ -5,11 +5,12 @@ from zoneinfo import ZoneInfo
 
 from app.core.types import JsonValue
 from app.core.utils.time import utcnow
+from app.modules.dashboard.schemas import DashboardOverviewTimeframeKey
 from app.modules.reports.repository import MAX_DAILY_REPORT_DAYS
 from app.modules.reports.service import InvalidReportDateRangeError, resolve_report_range
 
 REPORT_PRESETS = (7, 30, 90)
-DASHBOARD_RANGES = ("1d", "7d", "30d")
+DASHBOARD_RANGES: tuple[DashboardOverviewTimeframeKey, ...] = ("1d", "7d", "30d")
 
 
 def local_today(zone: str, now: datetime | None = None) -> date:

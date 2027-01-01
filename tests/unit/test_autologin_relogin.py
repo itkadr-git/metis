@@ -453,6 +453,34 @@ def test_coverage_separates_current_email_waits_from_old_and_unrelated_alerts(st
     assert (coverage.attention_reauth, coverage.attention_active, coverage.attention_limited) == (2, 1, 1)
 
 
+def test_coverage_reads_one_registry_per_measurement(store, monkeypatch) -> None:
+    from collections import Counter
+
+    views = [_view(f"record-{i}@example.org", f"acc-{i}") for i in range(24)]
+    for i, view in enumerate(views):
+        _record(store, view.email, account_id=view.account_id, complete=False, halt=i == 0)
+    (store.root / "credentials" / "acc2.enc").write_bytes(b"corrupt-test-fixture")
+    n = store.create_account("other", provider="grok")
+    store.save_state(n, state="parked")
+    store.enqueue(n, now=_NOW)
+    raw_read = store._read_json
+    reads = Counter()
+
+    def counted(path):
+        reads[path.name] += 1
+        return raw_read(path)
+
+    monkeypatch.setattr(store, "_read_json", counted)
+    first = auto_relogin_coverage(views, store=store, now=_NOW)
+    assert (first.stopped, first.missing_credentials, first.needs_action) == (1, 23, 1)
+    assert reads["registry.json"] == reads["queue.json"] == 1
+    store.save_state(1, halt=False)
+    second = auto_relogin_coverage(views, store=store, now=_NOW)
+    assert (second.stopped, second.missing_credentials, second.needs_action) == (0, 24, 1)
+    assert reads["registry.json"] == reads["queue.json"] == 2
+    assert [row["n"] for row in store.queue_items()] == [n]
+
+
 def test_coverage_matches_console_attention_categories(store) -> None:
     for index in range(50):
         _record(store, f"parked-{index}@example.org", state="parked")

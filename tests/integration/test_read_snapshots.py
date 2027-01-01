@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -47,7 +49,7 @@ async def test_http_misses_never_run_collectors(async_client, db_setup, monkeypa
         pytest.fail("HTTP read entered an analytical collector")
 
     for cls, methods in (
-        (DashboardService, ("get_overview", "get_projections")),
+        (DashboardService, ("get_overview", "iter_overviews", "get_projections")),
         (ReportsService, ("get_reports", "get_options", "get_thread_identity")),
     ):
         for method in methods:
@@ -78,7 +80,7 @@ async def test_proactive_worker_warms_all_ranges_and_presets_before_http(async_c
         pytest.fail("Published HTTP read recalculated history")
 
     for cls, methods in (
-        (DashboardService, ("get_overview", "get_projections")),
+        (DashboardService, ("get_overview", "iter_overviews", "get_projections")),
         (ReportsService, ("get_reports", "get_options", "get_thread_identity")),
     ):
         for method in methods:
@@ -244,6 +246,116 @@ async def test_cancellation_joins_collector_and_preserves_payload(db_setup, monk
     assert value.last_error == "cancelled"
     async with SessionLocal() as session:
         assert await session.get(SchedulerLeader, 100 + SCHEMA_VERSION) is None
+
+
+@pytest.mark.asyncio
+async def test_dashboard_gives_ready_tasks_a_turn_between_range_exports(async_client, db_setup, monkeypatch):
+    from app.modules.dashboard.schemas import DashboardOverviewResponse
+    from tests.snapshot_helpers import prepare_read_snapshot
+
+    loop = asyncio.get_running_loop()
+    events: list[str] = []
+    export = DashboardOverviewResponse.model_dump
+
+    def observe(overview, *args, **kwargs):
+        events.append(overview.timeframe.key)
+        loop.call_soon(events.append, "ready")
+        return export(overview, *args, **kwargs)
+
+    monkeypatch.setattr(DashboardOverviewResponse, "model_dump", observe)
+    path = "/api/dashboard/overview"
+    await prepare_read_snapshot(path)
+    assert events == ["1d", "ready", "7d", "ready", "30d", "ready"]
+    for key in ("1d", "7d", "30d"):
+        response = await async_client.get(path, params={"timeframe": key})
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["timeframe"]["key"] == key
+        assert payload["snapshot"]["generation"] == 1
+
+
+@pytest.mark.asyncio
+async def test_dashboard_refresh_cancellation_joins_signin_read_and_preserves_payload(db_setup, monkeypatch):
+    from app.modules.dashboard import service as dashboard_service
+
+    worker = ReadSnapshotScheduler()
+    assert await worker.leader.try_acquire()
+    try:
+        key = await _register()
+        async with SessionLocal() as session:
+            repository = SnapshotRepository(session)
+            generation = await repository.claim(key, worker.leader)
+            assert generation is not None
+            assert await repository.publish(
+                key, generation, worker.leader, {"value": "good"}, interval_seconds=0, duration_ms=1
+            )
+
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.current_thread()
+        entered, left = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        ran_on_loop = False
+
+        def read_coverage(_accounts):
+            nonlocal ran_on_loop
+            loop.call_soon_threadsafe(entered.set)
+            try:
+                if threading.current_thread() is loop_thread:
+                    ran_on_loop = True
+                    raise AssertionError("Dashboard sign-in coverage ran on the event-loop thread")
+                assert release.wait(timeout=10), "Dashboard sign-in read was not released"
+                return dashboard_service.AutoReloginCoverage(ready=0, pending=0, stopped=0, missing_credentials=0)
+            finally:
+                loop.call_soon_threadsafe(left.set)
+
+        get_background_session = scheduler_module.get_background_session
+        read_left_on_cancel: list[bool] = []
+
+        @asynccontextmanager
+        async def observe_session_exit():
+            async with get_background_session() as session:
+                try:
+                    yield session
+                except asyncio.CancelledError:
+                    # Observe cancellation before asynchronous session rollback can hide an abandoned read.
+                    read_left_on_cancel.append(left.is_set())
+                    raise
+
+        monkeypatch.setattr(dashboard_service.get_settings(), "autologin_backend", "internal")
+        monkeypatch.setattr(dashboard_service, "auto_relogin_coverage", read_coverage)
+        monkeypatch.setattr(scheduler_module, "get_background_session", observe_session_exit)
+        refresh = asyncio.create_task(worker.refresh_one(key, "dashboard", {}))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert not ran_on_loop, "Dashboard sign-in coverage ran on the event-loop thread"
+            if refresh.done():
+                refresh.result()
+            assert refresh.cancel()
+            await asyncio.sleep(0)
+            assert not left.is_set(), "Sign-in read exited before release"
+            assert not read_left_on_cancel, "Refresh unwound the collector session before the read exited"
+            assert not refresh.done(), "Refresh finished before the sign-in read exited"
+
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(refresh, timeout=5)
+            assert left.is_set()
+            assert read_left_on_cancel == [True]
+            value = await _read(key)
+            assert value is not None
+            assert value.payload == {"value": "good"}
+            assert value.generation == generation
+            assert value.last_error == "cancelled"
+            assert not value.refreshing
+        finally:
+            release.set()
+            if not refresh.done() and not refresh.cancelling():
+                refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
+            if entered.is_set():
+                await asyncio.wait_for(left.wait(), timeout=5)
+    finally:
+        await worker.stop()
 
 
 @pytest.mark.asyncio

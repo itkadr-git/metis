@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from anyio import to_thread
 
 from app.core import usage as usage_core
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.usage.types import UsageWindowRow
+from app.core.utils.shared_future import _await_result_deferring_cancellation
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import Account, UsageHistory
 from app.modules.accounts.mappers import build_account_summaries
 from app.modules.accounts.usage_time_rollup_read import LabeledWindow
 from app.modules.autologin.relogin import AutoReloginCoverage, MetisAccountView, auto_relogin_coverage
 from app.modules.dashboard.builders import (
+    DashboardOverviewTimeframeConfig,
     build_dashboard_overview_summary,
     build_overview_timeframe,
     resolve_overview_timeframe,
@@ -36,6 +42,8 @@ from app.modules.dashboard.schemas import (
 )
 from app.modules.dashboard.weekly_pace import DEMAND_WINDOW, FLEET_BURN_WINDOW, build_weekly_credit_pace
 from app.modules.usage.builders import (
+    ActivityCostSummary,
+    ActivityMetricsSummary,
     align_bucket_window_start,
     build_activity_summaries,
     build_trends_from_buckets,
@@ -49,6 +57,7 @@ from app.modules.usage.depletion_service import (
 )
 from app.modules.usage.mappers import usage_history_to_window_row
 from app.modules.usage.repository import NormalizedUsageWindow
+from app.modules.usage.schemas import MetricsTrends
 
 _REQUEST_ACTIVITY_DAYS = 180
 
@@ -91,10 +100,18 @@ def _parse_weekly_pace_working_days(value: str) -> set[int]:
     return days
 
 
-def _signin_coverage(accounts: list[Account]) -> AutoReloginCoverage | AutologinUnavailable:
+def _read_signin_coverage(views: tuple[MetisAccountView, ...]) -> AutoReloginCoverage | AutologinUnavailable:
+    try:
+        return auto_relogin_coverage(views)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, OverflowError):
+        # Invalid local files or a record removed during collection affect only this optional measurement.
+        return "read_error"
+
+
+async def _signin_coverage(accounts: list[Account]) -> AutoReloginCoverage | AutologinUnavailable:
     if get_settings().autologin_backend != "internal":
         return "connector"
-    views = [
+    views = tuple(
         MetisAccountView(
             account_id=account.id,
             email=account.email,
@@ -103,12 +120,11 @@ def _signin_coverage(accounts: list[Account]) -> AutoReloginCoverage | Autologin
             workspace_id=account.workspace_id,
         )
         for account in accounts
-    ]
-    try:
-        return auto_relogin_coverage(views)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, OverflowError):
-        # Invalid local files or a record removed during collection affect only this optional measurement.
-        return "read_error"
+    )
+    result, cancellation = await _await_result_deferring_cancellation(to_thread.run_sync(_read_signin_coverage, views))
+    if cancellation is not None:
+        raise cancellation
+    return result
 
 
 class DashboardService:
@@ -123,8 +139,21 @@ class DashboardService:
         redact_identity: bool = False,
         precomputed_projections: DashboardProjectionsResponse | None = None,
     ) -> DashboardOverviewResponse:
+        async with aclosing(
+            self.iter_overviews(
+                (timeframe_key,), redact_identity=redact_identity, precomputed_projections=precomputed_projections
+            )
+        ) as overviews:
+            return await anext(overviews)
+
+    async def iter_overviews(
+        self,
+        timeframes: tuple[DashboardOverviewTimeframeKey, ...],
+        *,
+        redact_identity: bool = False,
+        precomputed_projections: DashboardProjectionsResponse | None = None,
+    ) -> AsyncGenerator[DashboardOverviewResponse]:
         now = utcnow()
-        overview_timeframe = resolve_overview_timeframe(timeframe_key)
         accounts = await self._repo.list_accounts()
         account_ids = [account.id for account in accounts]
         primary_usage = await self._repo.latest_usage_by_account("primary")
@@ -154,68 +183,16 @@ class DashboardService:
             secondary_rows_raw,
         )
 
-        bucket_since = now - timedelta(minutes=overview_timeframe.window_minutes)
-        bucket_query_since = align_bucket_window_start(
-            bucket_since,
-            overview_timeframe.bucket_seconds,
+        pool = build_pool_summary(
+            accounts,
+            account_summaries,
+            now=now,
+            encryptor=self._encryptor,
+            autologin=await _signin_coverage(accounts),
+            grok_reauth_required=await self._repo.count_grok_reauth_required(now=now),
         )
-        bucket_rows = await self._repo.aggregate_logs_by_bucket(
-            bucket_query_since,
-            overview_timeframe.bucket_seconds,
-        )
-        conversation_bucket_rows = await self._repo.aggregate_conversations_by_bucket(
-            bucket_query_since,
-            overview_timeframe.bucket_seconds,
-        )
-        trends, _, _ = build_trends_from_buckets(
-            bucket_rows,
-            bucket_since,
-            bucket_seconds=overview_timeframe.bucket_seconds,
-            bucket_count=overview_timeframe.bucket_count,
-            conversation_rows=conversation_bucket_rows,
-        )
-        previous_window_start = bucket_since - timedelta(minutes=overview_timeframe.window_minutes)
-        activity_aggregate = await self._repo.aggregate_activity_between(bucket_since, now)
-        previous_activity_aggregate = await self._repo.aggregate_activity_between(previous_window_start, bucket_since)
-        top_error = await self._repo.top_error_between(bucket_since, now)
-        earliest_activity_at = await self._repo.earliest_activity_at()
-        activity_metrics, activity_cost = build_activity_summaries(
-            activity_aggregate,
-            top_error=top_error,
-        )
-        previous_metrics, previous_cost = build_activity_summaries(previous_activity_aggregate)
-        comparison = DashboardMetricsComparison(
-            canCompare=earliest_activity_at is not None and earliest_activity_at <= previous_window_start,
-            previous=DashboardMetricsComparisonPrevious(
-                requests=previous_metrics.requests or 0,
-                tokens=previous_metrics.tokens or 0,
-                costUsd=previous_cost.total_usd,
-            ),
-        )
-
-        autologin = _signin_coverage(accounts)
-        grok_reauth_required = await self._repo.count_grok_reauth_required(now=now)
-
-        summary = build_dashboard_overview_summary(
-            accounts=accounts,
-            primary_rows=primary_rows,
-            secondary_rows=secondary_rows,
-            activity_metrics=activity_metrics,
-            activity_cost=activity_cost,
-            comparison=comparison,
-            pool=build_pool_summary(
-                accounts,
-                account_summaries,
-                now=now,
-                encryptor=self._encryptor,
-                autologin=autologin,
-                grok_reauth_required=grok_reauth_required,
-            ),
-        )
-
         secondary_minutes = usage_core.resolve_window_minutes("secondary", secondary_rows)
         primary_window_minutes = usage_core.resolve_window_minutes("primary", primary_rows)
-
         windows = DashboardUsageWindows(
             primary=build_usage_window_response(
                 window_key="primary",
@@ -257,19 +234,73 @@ class DashboardService:
                 smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             )
             await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
-
         else:
             weekly_credit_pace = precomputed_projections.weekly_credit_pace
         additional_ts = await self._repo.latest_additional_recorded_at()
-        return DashboardOverviewResponse(
-            last_sync_at=_latest_recorded_at(primary_usage, secondary_usage, monthly_usage, additional_ts),
-            timeframe=build_overview_timeframe(overview_timeframe),
-            accounts=account_summaries,
-            summary=summary,
-            windows=windows,
-            trends=trends,
-            weekly_credit_pace=weekly_credit_pace,
+        last_sync_at = _latest_recorded_at(primary_usage, secondary_usage, monthly_usage, additional_ts)
+        earliest_activity_at = await self._repo.earliest_activity_at()
+        for key in timeframes:
+            timeframe = resolve_overview_timeframe(key)
+            trends, metrics, cost, comparison = await self._range_activity(timeframe, now, earliest_activity_at)
+            yield DashboardOverviewResponse(
+                last_sync_at=last_sync_at,
+                timeframe=build_overview_timeframe(timeframe),
+                accounts=account_summaries,
+                summary=build_dashboard_overview_summary(
+                    accounts=accounts,
+                    primary_rows=primary_rows,
+                    secondary_rows=secondary_rows,
+                    activity_metrics=metrics,
+                    activity_cost=cost,
+                    comparison=comparison,
+                    pool=pool,
+                ),
+                windows=windows,
+                trends=trends,
+                weekly_credit_pace=weekly_credit_pace,
+            )
+
+    async def _range_activity(
+        self, overview_timeframe: DashboardOverviewTimeframeConfig, now: datetime, earliest_activity_at: datetime | None
+    ) -> tuple[MetricsTrends, ActivityMetricsSummary, ActivityCostSummary, DashboardMetricsComparison]:
+        bucket_since = now - timedelta(minutes=overview_timeframe.window_minutes)
+        bucket_query_since = align_bucket_window_start(
+            bucket_since,
+            overview_timeframe.bucket_seconds,
         )
+        bucket_rows = await self._repo.aggregate_logs_by_bucket(
+            bucket_query_since,
+            overview_timeframe.bucket_seconds,
+        )
+        conversation_bucket_rows = await self._repo.aggregate_conversations_by_bucket(
+            bucket_query_since,
+            overview_timeframe.bucket_seconds,
+        )
+        trends, _, _ = build_trends_from_buckets(
+            bucket_rows,
+            bucket_since,
+            bucket_seconds=overview_timeframe.bucket_seconds,
+            bucket_count=overview_timeframe.bucket_count,
+            conversation_rows=conversation_bucket_rows,
+        )
+        previous_window_start = bucket_since - timedelta(minutes=overview_timeframe.window_minutes)
+        activity_aggregate = await self._repo.aggregate_activity_between(bucket_since, now)
+        previous_activity_aggregate = await self._repo.aggregate_activity_between(previous_window_start, bucket_since)
+        top_error = await self._repo.top_error_between(bucket_since, now)
+        activity_metrics, activity_cost = build_activity_summaries(
+            activity_aggregate,
+            top_error=top_error,
+        )
+        previous_metrics, previous_cost = build_activity_summaries(previous_activity_aggregate)
+        comparison = DashboardMetricsComparison(
+            canCompare=earliest_activity_at is not None and earliest_activity_at <= previous_window_start,
+            previous=DashboardMetricsComparisonPrevious(
+                requests=previous_metrics.requests or 0,
+                tokens=previous_metrics.tokens or 0,
+                costUsd=previous_cost.total_usd,
+            ),
+        )
+        return trends, activity_metrics, activity_cost, comparison
 
     async def get_projections(self) -> DashboardProjectionsResponse:
         now = utcnow()

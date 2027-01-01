@@ -175,6 +175,63 @@ async def test_dashboard_signin_read_error_and_recovery(async_client, db_setup, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_read_fails", [False, True])
+async def test_dashboard_periods_share_one_signin_measurement(
+    async_client, db_setup, tmp_path, monkeypatch, first_read_fails
+):
+    import threading
+
+    from app.core.config.settings import get_settings
+    from app.modules.autologin.local.store import LocalAutologinStore
+    from app.modules.autologin.relogin import MetisAccountView, auto_relogin_coverage
+
+    store = LocalAutologinStore(tmp_path / "overview", TokenEncryptor())
+    monkeypatch.setattr(get_settings(), "autologin_backend", "internal")
+    async with SessionLocal() as session, session.begin():
+        session.add(_make_account("current", "current@example.org", status=AccountStatus.REAUTH_REQUIRED))
+        session.add(_make_account("working", "working@example.org"))
+    record = store.create_account("fixture")
+    store.set_account_email(record, "current@example.org")
+    store.save_state(record, state="parked", step="email_code")
+    caller = threading.get_ident()
+    readers = []
+
+    def observe(views):
+        readers.append(threading.get_ident())
+        assert len(views) == 2 and all(isinstance(view, MetisAccountView) for view in views)
+        if first_read_fails and len(readers) == 1:
+            raise OSError("temporary test error")
+        result = auto_relogin_coverage(views, store=store)
+        store.save_state(record, state="idle", step=None)
+        return result
+
+    monkeypatch.setattr("app.modules.dashboard.service.auto_relogin_coverage", observe)
+    path = "/api/dashboard/overview"
+    for generation in (1, 2):
+        await prepare_read_snapshot(path)
+        periods = []
+        for timeframe, buckets in (("1d", 24), ("7d", 28), ("30d", 30)):
+            response = await async_client.get(path, params={"timeframe": timeframe})
+            assert response.status_code == 200
+            body = response.json()
+            assert body["timeframe"]["key"] == timeframe
+            assert len(body["trends"]["requests"]) == buckets
+            periods.append((body["summary"]["pool"], body["accounts"], body["windows"], body["lastSyncAt"]))
+        assert periods[0] == periods[1] == periods[2]
+        assert len(readers) == generation and caller not in readers
+        pool = periods[0][0]
+        assert pool["reauthRequiredAccounts"] == 1
+        if first_read_fails and generation == 1:
+            assert pool["autologinCoverage"] == "read_error"
+        else:
+            assert pool["autologinCoverage"] == "measured"
+            stopped = int(first_read_fails or generation == 1)
+            assert pool["autologinStoppedAccounts"] == stopped
+            assert pool["missingSigninCredentialsAccounts"] == 1 - stopped
+    assert not store.queue_items()
+
+
+@pytest.mark.asyncio
 async def test_dashboard_keeps_partial_legacy_signin_fields(async_client, db_setup, monkeypatch):
     from app.modules.read_snapshots import scheduler
 

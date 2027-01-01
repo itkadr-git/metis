@@ -304,7 +304,7 @@ def auto_relogin_coverage(
 ) -> AutoReloginCoverage:
     now = time.time() if now is None else now
     scheduler = AutoReloginScheduler(store or LocalAutologinStore.from_settings())
-    records = scheduler._record_snapshots(now=now)
+    records = scheduler._record_snapshots(now=now, coverage_only=True)
     plan, skipped, stopped_reasons = _plan_auto_relogin(accounts, records, now=now)
     links = linked_pool_accounts(accounts, [record for record in records if record.provider == "openai"])
     needs_action = errors = email_code = blocked = 0
@@ -400,11 +400,16 @@ class AutoReloginScheduler:
             scan_truncated=scan_truncated,
         )
 
-    def _record_snapshots(self, *, now: float) -> list[AutologinRecordSnapshot]:
-        queue_numbers = {int(item["n"]) for item in self._store.queue_items()}
-        active_attempt = self._store.current_attempt(now)
+    def _record_snapshots(self, *, now: float, coverage_only: bool = False) -> list[AutologinRecordSnapshot]:
+        if coverage_only:
+            records, queue_numbers = self._store.coverage_inventory()
+            active_attempt = self._store.current_attempt(now)
+        else:
+            queue_numbers = {int(item["n"]) for item in self._store.queue_items()}
+            active_attempt = self._store.current_attempt(now)
+            records = self._store.list_accounts()
         snapshots: list[AutologinRecordSnapshot] = []
-        for record in self._store.list_accounts():
+        for record in records:
             provider = self._store.supported_provider(record)
             if provider is None:
                 continue
@@ -412,7 +417,11 @@ class AutoReloginScheduler:
             state = self._store.load_state(n)
             onboarding = self._store.view_onboarding(n) or {}
             try:
-                credentials_complete = self._store.credentials_complete(n)
+                credentials_complete = (
+                    self._store.record_credentials_complete(n, provider)
+                    if coverage_only
+                    else self._store.credentials_complete(n)
+                )
             except ValueError:
                 credentials_complete = False
             snapshots.append(

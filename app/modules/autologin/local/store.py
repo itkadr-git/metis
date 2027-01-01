@@ -248,7 +248,9 @@ class LocalAutologinStore:
             self._write_bytes(self._path("credentials", n, ".enc"), self._encryptor.encrypt(payload))
 
     def credentials_complete(self, n: int) -> bool:
-        provider = self.account_provider(n)
+        return self.record_credentials_complete(n, self.account_provider(n))
+
+    def record_credentials_complete(self, n: int, provider: str) -> bool:
         credentials = self.load_credentials(n)
         return all(credentials.get(field) for field in _PROVIDER_REQUIRED_CREDENTIALS[provider])
 
@@ -481,9 +483,18 @@ class LocalAutologinStore:
         return (numbers.index(n) + 1, len(numbers)) if n in numbers else None
 
     def queue_items(self) -> list[dict[str, Any]]:
+        return self._queue_for()
+
+    def _queue_for(self, supported: set[int] | None = None) -> list[dict[str, Any]]:
         items = self._read_json(self.root / "queue.json").get("items", [])
-        supported = self._supported_numbers()
+        if supported is None:
+            supported = self._supported_numbers()
         return [item for item in items if item["n"] in supported]
+
+    def coverage_inventory(self) -> tuple[list[dict[str, Any]], set[int]]:
+        records = self.list_accounts()
+        supported = {record["n"] for record in records if self.supported_provider(record)}
+        return records, {int(item["n"]) for item in self._queue_for(supported)}
 
     def view_onboarding(self, n: int) -> dict[str, Any] | None:
         marker = self._read_json(self._path("onboarding", n))
