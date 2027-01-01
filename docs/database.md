@@ -83,7 +83,15 @@ For `gemini_source_assigned`, review the existing client assignments before expa
 
 Use the [temporary catalog grant](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-gemini-pilot-catalog-access-is-a-separate-one-model-decision) on the same single-worker HTTPS pilot. Use the designated administrator session with API key read and assignment permissions. The dashboard API takes the existing client key's UUID, the enrolled account's server-issued `accountKey` from the account list and the exact configured public name. Keep the bearer credential on the client.
 
-The following administrative POST requests use the `/api/provider-accounts/gemini/auth/access` prefix:
+In **Accounts → Gemini**, open [**Client catalog**](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-pilot-administrators-manage-catalog-visibility-from-the-account-row) on an active, configured account:
+
+1. Choose an existing API key by name and ID suffix, then a configured model. Select **Review selection**. Check the client, project label, API billing mode and public name. Choose **Show model to client** within five minutes.
+2. With the selected client, check `GET /api/gemini-pilot/v1/models`. Visibility lasts at most 15 minutes. This leaves ordinary key assignments intact. Generation and spending require separate approval.
+3. To stop sharing, reopen **Client catalog** if needed, select the same key and choose **Revoke access → Confirm revocation**. This clears the key's pilot access or pending review across projects. A model selection is unnecessary. Verify an empty list in the client.
+
+Closing the dialog discards the local review but does not withdraw a grant. If a reply is lost, check the private list from the client before taking further action. Reopen the dialog to revoke by key if needed.
+
+The equivalent administrative POST requests use the `/api/provider-accounts/gemini/auth/access` prefix:
 
 1. `/preview` with `{"apiKeyId":"<key UUID>","accountKey":"<enrolled account key>","model":"gemini/<slug>"}`. Review the project label, declared API billing mode and public name. A new preview replaces the previous reference for this key in this session.
 2. `/confirm` with `{"ref":"<preview reference>","confirmed":true}` within five minutes. `granted` permits discovery for at most 15 minutes, bounded by the administrator session, key, account and pilot permit. Revoke a current grant before changing the model.

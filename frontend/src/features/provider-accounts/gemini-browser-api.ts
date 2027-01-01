@@ -51,6 +51,35 @@ export async function confirmGeminiSource(ref: string, expectedModel: string, si
   if (!result.success || result.data.model !== expectedModel) throw new Error("Invalid Gemini setup");
 }
 
+const catalogPreview = sourcePreview.extend({ expiresInSeconds: z.literal(300) });
+const catalogGrant = z.strictObject({ status: z.literal("granted"), model: z.string(), expiresInSeconds: z.literal(900) });
+const catalogRevocation = z.strictObject({ status: z.literal("revoked") });
+
+export async function previewGeminiCatalog(
+  apiKeyId: string, accountKey: string, expected: GeminiSourceSelection, signal: AbortSignal,
+) {
+  const result = catalogPreview.safeParse(await post(`${base}/access/preview`, z.unknown(), {
+    ...options, signal, body: { apiKeyId, accountKey, model: expected.model },
+  }));
+  if (!result.success || result.data.label !== expected.label || result.data.billing !== expected.billing ||
+      result.data.model !== expected.model) throw new Error("Invalid catalog preview");
+  return result.data;
+}
+
+export async function confirmGeminiCatalog(ref: string, expectedModel: string, signal: AbortSignal) {
+  const result = catalogGrant.safeParse(await post(`${base}/access/confirm`, z.unknown(), {
+    ...options, signal, body: { ref, confirmed: true },
+  }));
+  if (!result.success || result.data.model !== expectedModel) throw new Error("Invalid catalog confirmation");
+}
+
+export async function revokeGeminiCatalog(apiKeyId: string, signal: AbortSignal) {
+  const result = catalogRevocation.safeParse(await post(`${base}/access/revoke`, z.unknown(), {
+    ...options, signal, body: { apiKeyId, confirmed: true },
+  }));
+  if (!result.success) throw new Error("Invalid catalog withdrawal");
+}
+
 export function geminiSourceFailure(error: unknown, stage: "preview" | "confirm") {
   switch (error instanceof ApiError ? error.code : null) {
     case "gemini_source_offer_expired": return { message: "providerAccounts.gemini.sourceExpired", retry: false };

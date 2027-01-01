@@ -45,3 +45,7 @@ The selected provider uses the `provider` query parameter; existing `selected`, 
 ## Current issues
 
 The [issue filters](spec.md#requirement-current-provider-issues-open-the-matching-account-records) use `issue=attention` for the union and `reauth`, `limited`, `quota`, `blocked`, `expired` or `source` for the reasons. A saved Codex rate limit can coexist with a projected quota status, so the list shows the stored status when they differ. Rate limits and sign-in use the stored state where available; quota exhaustion uses the displayed state. Expiration uses the UTC report date. Source problems use the same setup information the operator may see in the row. A lifecycle and a setup rejection are one sign-in issue. A masked or filtered list cannot disclose other provider identities through its counts.
+
+## Private Gemini catalog
+
+The [account-row dialog](spec.md#requirement-gemini-pilot-administrators-manage-catalog-visibility-from-the-account-row) keeps the pilot decision separate from changing a client's ordinary source assignments. For example, an administrator can review one prepared `gemini/flash` mapping for five minutes and enable [private discovery](../model-source-routing/spec.md#requirement-private-gemini-discovery-rechecks-current-authority) for up to fifteen minutes. The client checks its own list; the administrator needs only key metadata. After a lost reply the operator can reopen the dialog and withdraw by key, even if the original model is unknown. A grant can lapse early and carries no generation or billing approval.

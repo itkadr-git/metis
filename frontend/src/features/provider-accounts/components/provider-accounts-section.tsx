@@ -34,6 +34,7 @@ import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatDateTimeInline } from "@/utils/formatters";
 
 import { CursorSourceSetupSummary } from "./cursor-source-setup-summary";
+import { GeminiCatalogControl } from "./gemini-catalog-dialog";
 import { GrokAccessDialog } from "./grok-access-dialog";
 import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
 import { GrokSourceSetupControls } from "./grok-source-setup-controls";
@@ -75,6 +76,7 @@ function GeminiSetupSummary({ account, authorized }: { account: ProviderAccount;
             {setup.models.map((name) => <li key={name}>{name}</li>)}
           </ul>
           <p className="text-muted-foreground">{t("providerAccounts.gemini.next")}</p>
+          <GeminiCatalogControl account={account} setup={setup} />
         </>
       )}
     </div>
