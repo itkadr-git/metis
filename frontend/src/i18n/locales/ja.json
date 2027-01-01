@@ -1697,7 +1697,7 @@
   "settings.backgroundJobs.title": "バックグラウンドジョブ",
   "settings.backgroundJobs.description": "リクエストがなくても定期的に実行する処理です。各スイッチは、ここで変更するまで環境変数の値（または既定値）を継承します。ループ自体は動き続け、次の処理周期にすべてのレプリカで変更を適用します。再起動は不要です。",
   "settings.backgroundJobs.authGuardian.label": "Auth Guardian",
-  "settings.backgroundJobs.authGuardian.description": "12時間以上使われていないアカウントの認証情報をあらかじめ更新し、リフレッシュトークンの期限切れを防ぎます。",
+  "settings.backgroundJobs.authGuardian.description": "前回の更新から 12 時間以上経過した Codex 認証情報を更新します。カタログ確認済みの有効な Grok アカウントでは、期限切れのアクセスを更新し、モデルを再確認します。Grok の更新にはリーダー選出が必要です。",
   "settings.backgroundJobs.authGuardian.ariaLabel": "Auth Guardian",
   "settings.backgroundJobs.authGuardian.blockedByTopology": "構成により停止中です。この複数レプリカのリングではリーダー選出が無効なため、スイッチの状態にかかわらず Guardian は動作しません。CODEX_LB_LEADER_ELECTION_ENABLED=true を設定すると、リーダーでのみ実行できます。",
   "settings.backgroundJobs.automations.label": "自動実行スケジューラー",

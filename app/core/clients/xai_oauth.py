@@ -320,7 +320,7 @@ async def refresh_xai_tokens(
     When the response omits ``refresh_token`` the previous refresh token stays
     valid, so it is carried over instead of being dropped.
     """
-    if not refresh_token:
+    if not refresh_token or not refresh_token.strip():
         raise XaiOAuthError("invalid_request", "xAI refresh requires a refresh token")
     auth_base = (base_url or XAI_AUTH_BASE_URL).rstrip("/")
     url = f"{auth_base}{XAI_TOKEN_PATH}"
@@ -342,14 +342,16 @@ async def refresh_xai_tokens(
     except ValidationError:
         logger.warning("xAI token response invalid request_id=%s", get_request_id())
         raise XaiOAuthError("invalid_response", "xAI auth response invalid") from None
-    if payload.error is not None:
-        raise _xai_error_from_code(payload.error, status_code=status)
-    if payload.access_token is None:
-        if status >= 400:
-            raise _xai_error_from_code("", status_code=status)
-        logger.warning("xAI token response missing tokens request_id=%s", get_request_id())
+    if not 200 <= status < 300 or payload.error is not None:
+        raise _xai_error_from_code(payload.error or "", status_code=status)
+    if payload.refresh_token is not None and not payload.refresh_token.strip():
+        raise XaiOAuthError("invalid_response", "xAI auth response invalid")
+    if not payload.access_token or not payload.access_token.strip():
         raise XaiOAuthError("invalid_response", "xAI auth response missing tokens")
-    tokens = _parse_tokens(payload, now=now)
+    try:
+        tokens = _parse_tokens(payload, now=now)
+    except OverflowError:
+        raise XaiOAuthError("invalid_response", "xAI auth response invalid") from None
     if tokens.refresh_token is None:
         return XaiTokens(
             access_token=tokens.access_token,
@@ -444,10 +446,13 @@ async def _post_xai_form(
             data=encoded,
             headers=headers,
             timeout=timeout_seconds or XAI_OAUTH_TIMEOUT_SECONDS,
+            allow_redirects=False,
         )
         return _response_status(resp), await _read_response_json(resp)
     async with lease_http_session(session) as client_session:
-        async with _post_xai_request(client_session, url, data=encoded, headers=headers, timeout=timeout) as resp:
+        async with _post_xai_request(
+            client_session, url, data=encoded, headers=headers, timeout=timeout, allow_redirects=False
+        ) as resp:
             return resp.status, await _safe_json(resp)
 
 

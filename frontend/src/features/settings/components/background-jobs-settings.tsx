@@ -61,10 +61,17 @@ export function BackgroundJobsSettings({ settings, busy, onSave }: BackgroundJob
         {BACKGROUND_JOB_TOGGLES.map((toggle) => {
           const blockedByTopology = toggle.name === "auth_guardian_enabled" && settings.authGuardianBlockedByTopology;
           return (
-            <div key={toggle.name} className="flex items-center justify-between gap-3 rounded-lg border p-3">
-              <div className="space-y-1">
-                <p className="text-sm font-medium">{t(`settings.backgroundJobs.${toggle.i18nKey}.label`)}</p>
-                <p className="text-xs text-muted-foreground">
+            <div key={toggle.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg border p-3 [overflow-wrap:anywhere]">
+              <p className="text-sm font-medium">{t(`settings.backgroundJobs.${toggle.i18nKey}.label`)}</p>
+              <Switch
+                aria-label={t(`settings.backgroundJobs.${toggle.i18nKey}.ariaLabel`)}
+                aria-describedby={`${toggle.name}-description`}
+                checked={settings[toggle.field]}
+                disabled={busy}
+                onCheckedChange={(checked) => save({ [toggle.field]: checked })}
+              />
+              <div className="col-span-2 min-w-0 space-y-1 [&_button]:h-auto [&_button]:min-h-6 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:text-start [&_span]:max-w-full [&_span]:whitespace-normal">
+                <p id={`${toggle.name}-description`} className="text-xs text-muted-foreground">
                   {t(`settings.backgroundJobs.${toggle.i18nKey}.description`)}
                 </p>
                 {blockedByTopology ? (
@@ -80,12 +87,6 @@ export function BackgroundJobsSettings({ settings, busy, onSave }: BackgroundJob
                   onSave={onSave}
                 />
               </div>
-              <Switch
-                aria-label={t(`settings.backgroundJobs.${toggle.i18nKey}.ariaLabel`)}
-                checked={settings[toggle.field]}
-                disabled={busy}
-                onCheckedChange={(checked) => save({ [toggle.field]: checked })}
-              />
             </div>
           );
         })}

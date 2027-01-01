@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import literal, or_, select, text
+from sqlalchemy import Select, and_, literal, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION
-from app.db.models import ModelSource, ModelSourceModel, ProviderAccountBillingSnapshot, ProviderModelSourceBinding
+from app.db.models import (
+    ModelSource,
+    ModelSourceModel,
+    ProviderAccount,
+    ProviderAccountBillingSnapshot,
+    ProviderModelSourceBinding,
+)
 from app.db.models import ProviderAccountModelSync as Sync
 from app.modules.account_providers.catalog_repository import CatalogAttempt as CatalogAttempt
 from app.modules.account_providers.catalog_repository import ProviderCatalogRepository, model_observations
 from app.modules.account_providers.descriptors import ProviderKey
+from app.modules.account_providers.states import ProviderAccountState
 from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
 
 _PROVIDER = ProviderKey.GROK.value
@@ -23,6 +30,94 @@ class GrokCatalogRepository(ProviderCatalogRepository):
 
     async def finish(self, attempt: CatalogAttempt, status: str, models: Sequence[str] | None = None) -> bool:
         return await super().finish(attempt, status, models or None)
+
+    def _renewable(self, now: datetime) -> Select[str, str, str]:
+        return (
+            select(ProviderAccount.account_key, Sync.attempt_id, Sync.status)
+            .join(Sync)
+            .where(
+                ProviderAccount.provider_key == _PROVIDER,
+                ProviderAccount.state == ProviderAccountState.ACTIVE.value,
+                ProviderAccount.access_expires_at <= now,
+                ProviderAccount.identity_subject.is_not(None),
+                ProviderAccount.identity_subject != "",
+                ProviderAccount.refresh_token_encrypted.is_not(None),
+                Sync.last_success_at.is_not(None),
+                Sync.grant_refreshed_at == ProviderAccount.last_refresh,
+                or_(
+                    Sync.status.in_(("configured", "catalog_unavailable", "setup_failed")),
+                    and_(Sync.status == "renewal_retry", Sync.attempted_at <= now - timedelta(minutes=5)),
+                ),
+            )
+        )
+
+    async def renewal_candidates(self, now: datetime, *, limit: int) -> list[tuple[str, str, str]]:
+        stmt = (
+            self._renewable(now).order_by(ProviderAccount.access_expires_at, ProviderAccount.account_key).limit(limit)
+        )
+        return [(key, attempt, status) for key, attempt, status in await self._session.execute(stmt)]
+
+    async def claim_renewal(self, account: ProviderAccount, previous: str, claim: str, now: datetime) -> bool:
+        # A committed claim is consumed even if the worker loses the response to a rotating grant.
+        current = (
+            self._renewable(now)
+            .where(
+                ProviderAccount.account_key == account.account_key,
+                ProviderAccount.last_refresh == account.last_refresh,
+                ProviderAccount.identity_subject == account.identity_subject,
+                ProviderAccount.provider_project_id == account.provider_project_id,
+                ProviderAccount.access_expires_at == account.access_expires_at,
+                ProviderAccount.access_token_encrypted == account.access_token_encrypted,
+                ProviderAccount.refresh_token_encrypted == account.refresh_token_encrypted,
+                Sync.attempt_id == previous,
+            )
+            .correlate(None)
+        )
+        claimed = await self._session.scalar(
+            update(Sync)
+            .where(
+                Sync.provider_key == _PROVIDER,
+                Sync.account_key == account.account_key,
+                Sync.attempt_id == previous,
+                current.exists(),
+            )
+            .values(attempt_id=claim, attempted_at=now, status="renewal_claimed")
+            .returning(Sync.attempt_id)
+            .execution_options(synchronize_session=False)
+        )
+        await self._session.commit()
+        return claimed == claim
+
+    async def lock_renewal(self, account: ProviderAccount, claim: str) -> Sync | None:
+        if self._session.get_bind().dialect.name == "sqlite":
+            await self._session.execute(text("BEGIN IMMEDIATE"))
+        current = await self._session.scalar(
+            select(ProviderAccount.account_key)
+            .where(
+                ProviderAccount.provider_key == _PROVIDER,
+                ProviderAccount.account_key == account.account_key,
+                ProviderAccount.state == ProviderAccountState.ACTIVE.value,
+                ProviderAccount.identity_subject == account.identity_subject,
+                ProviderAccount.provider_project_id == account.provider_project_id,
+                ProviderAccount.access_expires_at == account.access_expires_at,
+                ProviderAccount.last_refresh == account.last_refresh,
+                ProviderAccount.access_token_encrypted == account.access_token_encrypted,
+                ProviderAccount.refresh_token_encrypted == account.refresh_token_encrypted,
+            )
+            .with_for_update()
+        )
+        if current is None:
+            return None
+        return await self._session.scalar(
+            select(Sync)
+            .where(
+                Sync.provider_key == _PROVIDER,
+                Sync.account_key == current,
+                Sync.attempt_id == claim,
+                Sync.status == "renewal_claimed",
+            )
+            .with_for_update()
+        )
 
     async def binding(self) -> ProviderModelSourceBinding | None:
         return await self._session.get(ProviderModelSourceBinding, _PROVIDER, populate_existing=True)

@@ -63,6 +63,7 @@ def test_background_loop_seam_is_explicit_and_complete() -> None:
         "build_sticky_session_cleanup_scheduler",
         "build_quota_planner_scheduler",
         "build_auth_guardian_scheduler",
+        "build_grok_renewal_scheduler",
         "build_automations_scheduler",
         "build_rate_limit_reset_credits_scheduler",
         "build_account_usage_rollup_scheduler",

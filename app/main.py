@@ -128,6 +128,7 @@ from app.modules.fleet import api as fleet_api
 from app.modules.health import api as health_api
 from app.modules.model_sources import api as model_sources_api
 from app.modules.model_sources.grok_onboarding import build_grok_startup_reconciler
+from app.modules.model_sources.grok_renewal import build_grok_renewal_scheduler
 from app.modules.oauth import api as oauth_api
 from app.modules.proxy import api as proxy_api
 from app.modules.proxy.cap_partitioning import refresh_cap_partition
@@ -873,6 +874,7 @@ async def lifespan(app: FastAPI):
     sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
     quota_planner_scheduler = build_quota_planner_scheduler()
     auth_guardian_scheduler = build_auth_guardian_scheduler()
+    grok_renewal_scheduler = build_grok_renewal_scheduler()
     automations_scheduler = build_automations_scheduler()
     rate_limit_reset_credits_scheduler = build_rate_limit_reset_credits_scheduler()
     account_usage_rollup_scheduler = build_account_usage_rollup_scheduler()
@@ -893,6 +895,7 @@ async def lifespan(app: FastAPI):
     await sticky_session_cleanup_scheduler.start()
     await quota_planner_scheduler.start()
     await auth_guardian_scheduler.start()
+    await grok_renewal_scheduler.start()
     await automations_scheduler.start()
     await rate_limit_reset_credits_scheduler.start()
     await account_usage_rollup_scheduler.start()
@@ -1140,6 +1143,7 @@ async def lifespan(app: FastAPI):
         get_leader_election().start_release_keeper()
         snapshot_lease_release_completed = await _release_leader_lease_within(10, read_snapshot_scheduler.stop())
         await quota_planner_scheduler.stop()
+        await grok_renewal_scheduler.stop()
         await auth_guardian_scheduler.stop()
         await automations_scheduler.stop()
         await sticky_session_cleanup_scheduler.stop()

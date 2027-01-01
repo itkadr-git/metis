@@ -31,6 +31,9 @@ describe("BackgroundJobsSettings", () => {
     );
 
     expect(screen.getByText("Background jobs")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Auth Guardian" })).toHaveAccessibleDescription(
+      /active Grok accounts.*renews expired access.*requires leader election/,
+    );
     expect(screen.getByRole("switch", { name: "Auth Guardian" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Automations scheduler" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "Reset-credit polling" })).not.toBeChecked();

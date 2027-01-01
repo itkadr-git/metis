@@ -104,7 +104,7 @@ def _billing_view(row: ProviderAccountBillingSnapshot | None) -> GrokBillingObse
     return GrokBillingObservation(**json.loads(row.snapshot_json), observed_at=row.observed_at)
 
 
-async def _catalog_source(session: AsyncSession, sources: list[ModelSource]) -> ModelSource | None:
+async def managed_grok_catalog_source(session: AsyncSession, sources: list[ModelSource]) -> ModelSource | None:
     enabled = [source for source in sources if source.kind == MODEL_SOURCE_KIND_GROK_SUBSCRIPTION and source.is_enabled]
     if not enabled:
         return None
@@ -113,7 +113,7 @@ async def _catalog_source(session: AsyncSession, sources: list[ModelSource]) -> 
 
 
 async def list_unsupported_grok_models(session: AsyncSession, *, now: datetime) -> list[str] | None:
-    source = await _catalog_source(session, await GrokCatalogRepository(session).sources())
+    source = await managed_grok_catalog_source(session, await GrokCatalogRepository(session).sources())
     if source is None:
         return None
     confirmed = await confirmed_provider_models(session, ProviderKey.GROK, now=now)
@@ -121,7 +121,7 @@ async def list_unsupported_grok_models(session: AsyncSession, *, now: datetime) 
 
 
 async def list_grok_catalog_models(session: AsyncSession, sources: list[ModelSource]) -> list[UpstreamModel]:
-    source = await _catalog_source(session, sources)
+    source = await managed_grok_catalog_source(session, sources)
     if source is None:
         return []
     confirmed = await confirmed_provider_models(session, ProviderKey.GROK)
@@ -398,13 +398,26 @@ async def ensure_grok_subscription_source(
         return None
     if _account_block(account):
         return (await grok_source_setups(session, [account]))[account_key]
+    return await sync_grok_inventory(session, accounts, account)
+
+
+async def sync_grok_inventory(
+    session: AsyncSession,
+    accounts: ProviderAccountRepository,
+    account: ProviderAccount,
+    *,
+    renewal: CatalogAttempt | None = None,
+) -> GrokSourceSetup:
     repository = GrokCatalogRepository(session)
-    attempt = CatalogAttempt.from_account(account)
+    attempt = renewal or CatalogAttempt.from_account(account)
     try:
-        if not await repository.begin(attempt):
-            await session.rollback()
+        if renewal is None:
+            if not await repository.begin(attempt):
+                await session.rollback()
+                return GrokSourceSetup(status="superseded")
+            await session.commit()
+        elif not await repository.grant_is_current(attempt):
             return GrokSourceSetup(status="superseded")
-        await session.commit()
         models = await _discover(session, accounts, account)
         if isinstance(models, str):
             current = await repository.finish(attempt, models)
@@ -413,13 +426,13 @@ async def ensure_grok_subscription_source(
             current = await repository.finish(attempt, "configured", [model.model for model in models])
             if current and billing is not None:
                 current = await _publish_billing(repository, attempt, billing)
-            if current:
+            if current and renewal is None:
                 await _provision(repository, models)
         await session.commit()
         if not current:
             return GrokSourceSetup(status="superseded")
         await session.refresh(account)
-        return (await grok_source_setups(session, [account]))[account_key]
+        return (await grok_source_setups(session, [account]))[attempt.account_key]
     except asyncio.CancelledError:
         await _recover_attempt(session, repository, attempt)
         raise

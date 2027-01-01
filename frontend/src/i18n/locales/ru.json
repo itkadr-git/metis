@@ -2768,7 +2768,7 @@
   "settings.backgroundJobs.title": "Фоновые задачи",
   "settings.backgroundJobs.description": "Периодические задачи выполняются по расписанию даже без входящих запросов. Пока вы не измените положение переключателя, действует значение из переменной окружения или значение по умолчанию. Каждая реплика подхватит изменение на следующем цикле без перезапуска.",
   "settings.backgroundJobs.authGuardian.label": "Auth Guardian",
-  "settings.backgroundJobs.authGuardian.description": "Заранее обновляет данные для входа у учётных записей, которые не использовались более 12 часов, чтобы срок действия их токенов обновления не истёк.",
+  "settings.backgroundJobs.authGuardian.description": "Обновляет доступ Codex, если с последнего обновления прошло более 12 часов. Для активных учётных записей Grok с подтверждённым каталогом продлевает истёкший доступ и заново проверяет модели. Для Grok требуется выбор лидера.",
   "settings.backgroundJobs.authGuardian.ariaLabel": "Auth Guardian",
   "settings.backgroundJobs.authGuardian.blockedByTopology": "В кольце из нескольких реплик не настроен выбор лидера, поэтому Auth Guardian не запускается при любом положении переключателя. Задайте CODEX_LB_LEADER_ELECTION_ENABLED=true, чтобы задача выполнялась на ведущей реплике.",
   "settings.backgroundJobs.automations.label": "Планировщик автоматизаций",

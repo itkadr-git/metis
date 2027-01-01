@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -16,7 +17,11 @@ from httpx import AsyncClient
 from websockets.asyncio.client import connect
 
 from app.core.clients import grok, xai_oauth
+from app.core.crypto import TokenEncryptor
 from app.core.utils.sse import format_sse_event
+from app.db.models import ProviderAccount
+from app.db.session import SessionLocal
+from app.modules.model_sources.grok_renewal import GrokRenewalScheduler
 from app.modules.proxy.source_admission import get_source_bulkhead
 from tests.integration.model_source_helpers import _enable_api_key_auth, stub_source_upstreams
 from tests.integration.test_api_key_source_policy import _policy, _read_key
@@ -50,6 +55,7 @@ _SESSION = "same-client-session"
 @dataclass
 class _Provider:
     grants: int = 0
+    renewals: int = 0
     offers: int = 0
     catalogs: int = 0
     catalog: list[dict[str, Any]] = field(default_factory=list)
@@ -57,7 +63,7 @@ class _Provider:
     replies: list[dict[str, Any]] = field(default_factory=list)
 
     def _token(self) -> str:
-        return _jwt({"sub": SUBJECT, "generation": self.grants})
+        return _jwt({"sub": SUBJECT, "generation": self.grants + self.renewals})
 
     async def handle(self, request: web.Request) -> web.Response:
         if request.path == xai_oauth.XAI_DEVICE_CODE_PATH and request.method == "POST":
@@ -73,6 +79,11 @@ class _Provider:
             )
         if request.path == xai_oauth.XAI_TOKEN_PATH and request.method == "POST":
             form = await request.post()
+            if form.get("grant_type") == "refresh_token":
+                if form.get("refresh_token") != f"fixture-renew-{self.grants}" or self.renewals:
+                    return web.json_response({"error": "invalid_grant"}, status=400)
+                self.renewals += 1
+                return web.json_response({"access_token": self._token(), "expires_in": 3600})
             if form.get("device_code") != f"fixture-offer-{self.offers}" or self.grants >= self.offers:
                 raise web.HTTPBadRequest()
             self.grants += 1
@@ -337,6 +348,36 @@ async def _denied(client: AsyncClient, headers: dict[str, str], status: int, cod
     assert detail.status_code == 404 and detail.json()["error"]["code"] == "model_not_found"
     result = await client.post(_V1, headers=headers, json={"model": _PUBLIC, "input": "hello"})
     assert result.status_code == status and result.json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_expired_device_grant_recovers_for_the_same_key(
+    gateway: AsyncClient, provider: _Provider, stream: bool
+) -> None:
+    await _enable_api_key_auth(gateway)
+    source, ref = await _sign_in(gateway, provider, 1)
+    key, headers = await _key(gateway, "assigned", weeklyTokenLimit=1000000, assignedSourceIds=[source])
+    _, blocked = await _key(gateway, "other")
+    assert await _discover(gateway, headers) == _PUBLIC
+    async with SessionLocal() as session, session.begin():
+        row = await session.get(ProviderAccount, ("grok", SUBJECT))
+        assert row is not None
+        row.access_expires_at = datetime(2000, 1, 1)
+    assert not _grok_ids((await gateway.get("/v1/models", headers=headers)).json()["data"])
+    assert not provider.renewals
+    scheduler = GrokRenewalScheduler()
+    await scheduler.run_once()
+    await scheduler.run_once()
+    assert (provider.offers, provider.grants, provider.renewals, provider.catalogs) == (1, 1, 1, 2)
+    assert not provider.requests and len(await _audit_rows()) == 1
+    assert await _discover(gateway, headers) == _PUBLIC
+    assert not _grok_ids((await gateway.get("/v1/models", headers=blocked)).json()["data"])
+    (saved,) = await _stored_grok_rows()
+    assert (
+        saved.refresh_token_encrypted and TokenEncryptor().decrypt(saved.refresh_token_encrypted) == "fixture-renew-1"
+    )
+    await _conversation(gateway, provider, headers, model=_PUBLIC, stream=stream, marker="LIME-27")
+    await _usage(gateway, key, headers, source=source, ref=ref, first=0)
 
 
 async def test_device_to_client_responses_and_usage(gateway: AsyncClient, provider: _Provider) -> None:

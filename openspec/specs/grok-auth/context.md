@@ -20,6 +20,12 @@ The proposal uses the original policy for conflict detection. Before submitting 
 
 The account list and the [request log](../model-source-routing/spec.md) share a local reference for Grok. Copy the full reference from an account and paste it into request-log search. Both conversation read and account write access are required. The reference stays with a stored row across grant refreshes. A new row, even with the same provider account key, gets a different reference. Old requests without a recorded reference cannot be assigned from the current inventory.
 
+## Expired access on a managed pool
+
+The [Guardian renewal pass](spec.md#requirement-auth-guardian-renews-expired-managed-grok-access) is separate from dashboard sign-in and the initial discovery task. The leader checks up to eight expired, previously confirmed grants per pass, at startup and roughly one minute after each pass. The dashboard's Auth Guardian switch controls admission. A disabled election leaves renewal manual. An explicit HTTP 429 or server failure allows one further attempt after at least five minutes. A claimed exchange with an uncertain result stays consumed across restarts; an operator can authorize the same identity again.
+
+For example, `grok/local` was previously mapped to an account's `alpha`. After expiry the key loses that model. A successful exchange stores the new grant and fences the old inventory together; confirmation of `alpha` restores `grok/local` on the same assigned key. A newly observed name without a mapping requires the normal catalog review. Failed discovery after rotation leaves the account saved with an independent catalog action. The service uses the original subject and fixed OAuth endpoint, and the account and attempt checks keep late results from modifying a replacement.
+
 ## Recovery and limitations
 
 The per-flow lock prevents a second poll from exchanging an already-used code. If a disconnect interrupts discovery, the saved identity remains usable for a separate sync. A paused account requires an explicit resume. `source_disabled` and `review_required` direct the operator to source configuration; `reauth_required` directs them to review authorization. A configured source still needs explicit key assignment.

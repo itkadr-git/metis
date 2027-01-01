@@ -371,6 +371,36 @@ async def test_refresh_rejects_invalid_grant_with_fixed_message(monkeypatch: pyt
     assert exc_info.value.message == "xAI refresh token was rejected"
 
 
+@pytest.mark.parametrize("status", [307, 503])
+async def test_refresh_rejects_non_success_even_with_tokens(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    data = {"access_token": "fixture", "expires_in": 3600}
+    session = _FakeSession(response=_FakeResponse(status=status, data=data))
+    _install_session(monkeypatch, session)
+    with pytest.raises(XaiOAuthError) as direct:
+        await refresh_xai_tokens(refresh_token="test", allow_direct_egress=True)
+    assert direct.value.status_code == status and session.calls[0]["allow_redirects"] is False
+    client = _FakeCodexClient(response=_codex_response(status, data))
+    with pytest.raises(XaiOAuthError) as routed:
+        await refresh_xai_tokens(refresh_token="test", route=ROUTE, codex_client=cast(Any, client))
+    assert routed.value.status_code == status and client.calls[0]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"access_token": " "},
+        {"access_token": "test", "refresh_token": " "},
+        {"access_token": "test", "expires_in": 10**30},
+    ],
+)
+async def test_refresh_refuses_unusable_credentials(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any]) -> None:
+    session = _FakeSession(response=_FakeResponse(status=200, data=data))
+    _install_session(monkeypatch, session)
+    with pytest.raises(XaiOAuthError) as exc_info:
+        await refresh_xai_tokens(refresh_token="test", allow_direct_egress=True)
+    assert exc_info.value.code == "invalid_response"
+
+
 async def test_refresh_requires_a_refresh_token(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _FakeSession(response=_FakeResponse(status=200, data={"access_token": "at"}))
     _install_session(monkeypatch, session)

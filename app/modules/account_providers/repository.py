@@ -388,8 +388,10 @@ class ProviderAccountRepository:
         access_token: str,
         refresh_token: str | None,
         access_expires_at: datetime,
+        id_token: str | None = None,
+        commit: bool = True,
     ) -> tuple[bytes, datetime] | None:
-        """Commit a refreshed grant only against the same ACTIVE generation."""
+        """Rotate only the same active generation, optionally inside a catalog handoff."""
 
         provider_value = self._resolve_provider_key(provider_key)
         if not access_token.strip() or (refresh_token is not None and not refresh_token.strip()):
@@ -413,15 +415,19 @@ class ProviderAccountRepository:
         )
         if refresh_token is not None:
             stmt = stmt.values(refresh_token_encrypted=self._encryptor.encrypt(refresh_token))
+        if id_token is not None:
+            stmt = stmt.values(id_token_encrypted=self._encryptor.encrypt(id_token))
         result = await self._session.execute(
             stmt.returning(ProviderAccount.account_key).execution_options(synchronize_session="fetch")
         )
         if result.scalar_one_or_none() is None:
-            await self._session.rollback()
+            if commit:
+                await self._session.rollback()
             return None
         if provider_value == ProviderKey.GEMINI.value:
             await invalidate_project_inventory(self._session, provider_value, account_key)
-        await self._session.commit()
+        if commit:
+            await self._session.commit()
         return encrypted_access, refreshed_at
 
     async def set_provider_project_id_if_unchanged(
