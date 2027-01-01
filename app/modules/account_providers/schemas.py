@@ -158,6 +158,8 @@ class GrokProbeResponse(DashboardModel):
 
 
 type GeminiSetupStatus = Literal[
+    "grant_rejected",
+    "project_denied",
     "configured",
     "not_configured",
     "account_inactive",

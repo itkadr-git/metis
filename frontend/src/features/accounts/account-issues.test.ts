@@ -31,6 +31,19 @@ describe("current account issues", () => {
     expect(providerReasons({ ...row, provider: "antigravity" }, true)).toEqual([]);
   });
 
+  it("separates Gemini project denial from a rejected grant without counting hidden details", () => {
+    const accounts = (["grant_rejected", "project_denied"] as const).map((status, i) => createProviderAccount({
+      provider: "gemini", accountKey: `gemini-api-${String(i).repeat(32)}`, state: "active",
+      geminiSetup: { label: "Example", billing: "free_tier", status, models: [] },
+    }));
+    const inventory = { accounts, geminiOperatorId: "operator" };
+    const selected = selectIssueRows("gemini", "source", [], inventory, today);
+    expect(selected.counts).toMatchObject({ attention: 2, reauth: 1, source: 1 });
+    expect(selected.providers).toEqual([accounts[1]]);
+    expect(selectIssueRows("gemini", "reauth", [], inventory, today).providers).toEqual([accounts[0]]);
+    expect(selectIssueRows("gemini", "attention", [], { accounts, geminiOperatorId: null }, today).providers).toEqual([]);
+  });
+
   it.each(["paused", "retired", "unknown"])('ignores inactive setup for %s accounts', (state) => {
     expect(providerReasons(createProviderAccount({ state, sourceSetup: {
       status: "reauth_required", models: [], sourceId: null, lastSuccessAt: null,

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, delete, insert, literal, or_, select, true, update
+from sqlalchemy import ColumnElement, Select, and_, delete, insert, literal, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,8 +51,8 @@ class ProviderCatalogRepository:
         self._provider = provider
         self._insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
 
-    def _active_grant(self, attempt: CatalogAttempt) -> Select[str]:
-        return select(ProviderAccount.account_key).where(
+    def _active_grant_filter(self, attempt: CatalogAttempt) -> ColumnElement[bool]:
+        return and_(
             ProviderAccount.provider_key == self._provider.value,
             ProviderAccount.account_key == attempt.account_key,
             ProviderAccount.state == ProviderAccountState.ACTIVE.value,
@@ -62,6 +62,9 @@ class ProviderCatalogRepository:
             grant_subject_matches(self._provider.value, attempt.identity_subject),
             or_(ProviderAccount.access_expires_at.is_(None), ProviderAccount.access_expires_at > utcnow()),
         )
+
+    def _active_grant(self, attempt: CatalogAttempt) -> Select[str]:
+        return select(ProviderAccount.account_key).where(self._active_grant_filter(attempt))
 
     async def grant_is_current(self, attempt: CatalogAttempt) -> bool:
         return await self._session.scalar(self._active_grant(attempt)) is not None
@@ -107,15 +110,23 @@ class ProviderCatalogRepository:
             )
             .execution_options(synchronize_session=False)
         )
-        stmt = pending.where(self._active_grant(attempt).exists()).values(status=status)
+        grant = self._active_grant_filter(attempt)
+        stmt = pending.where(select(ProviderAccount.account_key).where(grant).exists()).values(status=status)
         if models is not None:
             stmt = stmt.values(last_success_at=utcnow(), grant_refreshed_at=attempt.last_refresh)
-        elif status in ("reauth_required", "project_denied"):
+        elif status in ("reauth_required", "project_denied", "invalid_grant"):
             stmt = stmt.values(grant_refreshed_at=None)
         result = await self._session.execute(stmt.returning(Sync.attempt_id))
         if result.scalar_one_or_none() is None:
             await self._session.execute(pending.values(status="superseded"))
             return False
+        if self._provider == ProviderKey.GEMINI and status == "reauth_required":
+            await self._session.execute(
+                update(ProviderAccount)
+                .where(grant)
+                .values(state=ProviderAccountState.REAUTH_REQUIRED.value)
+                .execution_options(synchronize_session="fetch")
+            )
         if models is not None:
             await replace_capabilities(self._session, self._provider, attempt.account_key, models)
         return True

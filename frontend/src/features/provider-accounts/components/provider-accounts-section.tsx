@@ -79,7 +79,11 @@ function GeminiSetupSummary({ account, authorized, onRenew }: {
   return (
     <div className="mt-1 w-56 space-y-1 text-xs whitespace-normal [overflow-wrap:anywhere]">
       <p className="font-medium">{setup.label} · {t(setup.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}</p>
-      <p>{t(`providerAccounts.geminiSetup.${setup.status}`)}</p>
+      {setup.status === "project_denied" || setup.status === "grant_rejected" ? (
+        <p className="text-amber-800 dark:text-amber-300">
+          {t(setup.status === "project_denied" ? "providerAccounts.gemini.projectDenied" : "providerAccounts.gemini.grantRejected")}
+        </p>
+      ) : <p>{t(`providerAccounts.geminiSetup.${setup.status}`)}</p>}
       {target && (
         <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal"
           onClick={() => onRenew(target)}>{t("providerAccounts.gemini.reconnect")}</Button>

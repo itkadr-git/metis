@@ -108,12 +108,23 @@ def gemini_setup_state(
     observed: set[str],
     permitted: set[str],
 ) -> tuple[GeminiSetupStatus, list[str]]:
-    if account.state == ProviderAccountState.REAUTH_REQUIRED.value:
-        return "reauth_required", []
-    if account.state != ProviderAccountState.ACTIVE.value:
+    if account.state not in (ProviderAccountState.ACTIVE.value, ProviderAccountState.REAUTH_REQUIRED.value):
         return "account_inactive", []
-    if account.access_expires_at is None or account.access_expires_at <= utcnow():
+    refusal = (
+        sync.status
+        if sync is not None and sync.grant_refreshed_at is None and sync.attempted_at >= account.last_refresh
+        else None
+    )
+    if refusal == "reauth_required":
+        return "grant_rejected", []
+    if (
+        account.state == ProviderAccountState.REAUTH_REQUIRED.value
+        or account.access_expires_at is None
+        or account.access_expires_at <= utcnow()
+    ):
         return "reauth_required", []
+    if refusal == "project_denied":
+        return "project_denied", []
     if sync is None or sync.grant_refreshed_at != account.last_refresh or sync.last_success_at is None:
         return "not_synced", []
     confirmed = observed & permitted

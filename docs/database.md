@@ -109,6 +109,13 @@ For `gemini_catalog_access_unavailable`, verify the current account and mapping,
 
 ### Troubleshoot Gemini enrollment
 
+For [catalog refusals on a saved account](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-catalog-refusals-identify-the-recovery-action), open **Accounts → Gemini → Needs attention**:
+
+- **Google rejected authorization:** check the sign-in group. Use the existing row to renew access when the pilot administrator has permission to reconnect that owner.
+- **Google denied project access:** check the model setup group. Verify the owner's permissions on the selected project and enable the Gemini API there. After a successful authorized catalog refresh, check the project models and the client's private catalog again. If the temporary grant was cleared, review and confirm visibility again.
+
+Opening the account list reads the saved result. A temporary service failure alone preserves the previously confirmed inventory.
+
 Use the [recovery message](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-enrollment-failures-identify-the-recovery-action) to choose the next step. Refreshing the project list clears the previous selection and consent.
 
 - **Metis session:** sign in to the dashboard again and verify the designated administrator's permissions. **Google authorization:** verify the approved owner and consent scopes.

@@ -132,16 +132,21 @@ export type GrokCatalogPreview = z.infer<typeof GrokCatalogPreviewSchema>;
 
 export const ProviderAccountRefSchema = z.string().length(32).regex(/^[0-9a-f]+$/);
 
+function needsGeminiSignIn(status: string) {
+  return status === "reauth_required" || status === "grant_rejected";
+}
+
 const GeminiSetupSchema = z.strictObject({
   label: z.string().regex(/^[\p{L}\p{N}_ .()-]{1,64}$/u).refine((text) => text.trim() === text && text.length > 0),
   billing: z.enum(["free_tier", "paid_api"]),
   status: z.enum([
     "configured", "not_configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required",
+    "grant_rejected", "project_denied",
   ]),
   canReconnect: z.literal(true).optional(),
   models: z.array(z.string().regex(/^gemini\/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$/)
     .refine((name) => !name.includes(".."))).max(100),
-}).refine(({ status, models, canReconnect }) => (canReconnect === undefined || status === "reauth_required") &&
+}).refine(({ status, models, canReconnect }) => (canReconnect === undefined || needsGeminiSignIn(status)) &&
   (status === "configured") === (models.length > 0) && new Set(models).size === models.length);
 
 const refreshTimestamp = z.iso.datetime({ offset: true });
@@ -176,7 +181,7 @@ export function visibleGeminiSetup(account: ProviderAccount, authorized: boolean
 
 export function geminiRenewalTarget(account: ProviderAccount, setup: NonNullable<ProviderAccount["geminiSetup"]>) {
   const { accountKey, lastRefresh, state } = account;
-  if (location.protocol !== "https:" || setup.status !== "reauth_required" || setup.canReconnect !== true ||
+  if (location.protocol !== "https:" || !needsGeminiSignIn(setup.status) || setup.canReconnect !== true ||
       (state !== "active" && state !== "reauth_required") || !lastRefresh || !refreshTimestamp.safeParse(lastRefresh).success) return;
   return { accountKey, lastRefresh, label: setup.label, billing: setup.billing };
 }

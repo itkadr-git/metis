@@ -31,7 +31,9 @@ export function providerReasons(row: ProviderAccount, showGemini: boolean): Reas
   const setup = row.provider === "cursor" || row.provider === "grok"
     ? row.sourceSetup : visibleGeminiSetup(row, showGemini);
   switch (setup?.status) {
+    case "grant_rejected":
     case "reauth_required": return ["reauth"];
+    case "project_denied":
     case "source_disabled":
     case "not_configured":
     case "not_synced":

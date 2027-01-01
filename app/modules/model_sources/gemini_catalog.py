@@ -31,7 +31,7 @@ def _failure_status(error: ModelSourceForwardingError) -> str:
     detail = error.payload.get("error")
     code = detail.get("code") if isinstance(detail, dict) else None
     if code == "gemini_grant_rejected":
-        return "reauth_required"
+        return "reauth_required" if error.upstream_status_code in (200, 401) else "invalid_grant"
     if code == "gemini_project_denied":
         return "project_denied"
     if code in ("gemini_api_not_approved", "gemini_access_changed"):
@@ -88,6 +88,11 @@ async def sync_gemini_catalog(
             raise gemini_error(GEMINI_ACCESS_CHANGED)
 
     async def write(status: str, models: tuple[str, ...] | None = None) -> bool:
+        if status in ("reauth_required", "project_denied"):
+            try:
+                await approved_gemini_project(owner, resolve_approved_project, scheduler)
+            except ModelSourceForwardingError:
+                status = "superseded"
         try:
             async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
                 async with session_factory() as session, session.begin():

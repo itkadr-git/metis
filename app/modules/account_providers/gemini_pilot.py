@@ -272,7 +272,7 @@ class GeminiPilot:
                 allowed,
             )
             can_reconnect = (
-                status == "reauth_required"
+                status in ("reauth_required", "grant_rejected")
                 and self._renewal_enabled
                 and (renewal := GeminiRenewal.eligible(account)) is not None
                 and self._renewal_allowed(operator, renewal, choice)

@@ -215,7 +215,7 @@ async def test_no_contact_without_authority(case, session_factory, monkeypatch, 
         "page_error",
     ],
 )
-async def test_page_two_failure_is_atomic_and_safe(case, session_factory, monkeypatch, problem):
+async def test_page_two_failure_is_atomic_and_safe(case, session_factory, encryptor, monkeypatch, problem):
     count = 0
     before, _ = await _observation(session_factory)
     if problem == "limit":
@@ -266,6 +266,13 @@ async def test_page_two_failure_is_atomic_and_safe(case, session_factory, monkey
     sync, models = await _observation(session_factory)
     assert sync.status == status and sync.last_success_at == before.last_success_at and models == {_NATIVE}
     assert await _eligible(session_factory) == ({_NATIVE} if status == "catalog_unavailable" else set())
+    if problem == "401":
+        assert await case.pool.acquire(_PROVIDER, selection=ServingSelection(exclusive=True)) is None
+        await _seed(
+            session_factory, encryptor, GEMINI_PROVIDER, _ACCOUNT, access="renewed", provider_project_id=_PROJECT
+        )
+        assert await _eligible(session_factory) == set()
+        assert await case.pool.acquire(_PROVIDER, selection=ServingSelection(required_owner=case.scope.owner)) is None
 
 
 @pytest.mark.parametrize("problem", ["project", "grant", "approval", "before_publish", "newer", "commit"])

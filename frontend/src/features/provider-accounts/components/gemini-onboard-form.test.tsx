@@ -213,6 +213,7 @@ describe("Gemini pilot account list", () => {
   it.each([
     ["not_configured", "Источник не настроен"], ["account_inactive", "Учётная запись неактивна"],
     ["reauth_required", "Повторно подтвердите доступ"], ["not_synced", "Проверьте каталог моделей"],
+    ["grant_rejected", "Gemini отклонил авторизацию"], ["project_denied", "Проверьте права на проект и включение Gemini API"],
     ["source_disabled", "Источник или модель отключены"], ["review_required", "Проверьте привязки моделей"],
   ])("describes %s separately from account state", async (status, message) => {
     mount();
@@ -223,6 +224,30 @@ describe("Gemini pilot account list", () => {
     expect(row).toHaveTextContent(message);
     expect(row).toHaveTextContent("Первый · Бесплатная квота API");
     expect(row).not.toHaveTextContent(preview.model);
+  });
+
+  it("shows Google renewal only for the rejected grant and restores the model after a fresh check", async () => {
+    const { client, projects } = mount();
+    const row = { ...expired, state: "reauth_required", geminiSetup: { ...expired.geminiSetup, status: "grant_rejected" } };
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [row], geminiOnboarding: true })));
+    expect(await screen.findByRole("button", { name: reconnect })).toBeVisible();
+    expect(screen.getByText(/Gemini отклонил авторизацию/)).toBeVisible();
+    expect(screen.queryByText(preview.model)).toBeNull();
+    const refresh = async (account: unknown) => {
+      server.use(http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [account], geminiOnboarding: true })));
+      await act(async () => { await client.invalidateQueries({ queryKey: ["provider-accounts"] }); });
+    };
+    const denied = { ...enrolledAccount, geminiSetup: { ...setup, status: "project_denied", models: [] } };
+    await refresh(denied);
+    expect(await screen.findByText(/Проверьте права на проект/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: reconnect })).toBeNull();
+    await refresh({ ...denied, geminiSetup: { ...denied.geminiSetup, models: [preview.model], canReconnect: true } });
+    expect(screen.queryByRole("button", { name: reconnect })).toBeNull();
+    expect(screen.queryByText(preview.model)).toBeNull();
+    await refresh(enrolledAccount);
+    expect(await screen.findByText(preview.model)).toBeVisible();
+    expect(screen.queryByText(/Проверьте права на проект|Gemini отклонил авторизацию/)).toBeNull();
+    expect(projects).not.toHaveBeenCalled();
   });
 
   it("restricts the summary to a current administrator, the enrolled row and a valid response", async () => {
