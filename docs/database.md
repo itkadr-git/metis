@@ -41,6 +41,7 @@ Supply the [private permit](https://github.com/itkadr-git/metis/blob/feature/met
 - `project`: Google Cloud project ID. `label`: a distinct display name. `models`: 1–100 unique native model IDs, without `models/` or `gemini/` prefixes. Keep private identifiers out of display names and model IDs.
 - `billing`: `free_tier` or `paid_api` as verified by the operator. `expiresAt`: an integer Unix timestamp in seconds within the next 24 hours.
 - `egress`: `default_pool` for an explicitly configured proxy pool, or `direct` only when explicitly approved, global routing is disabled and no account binding is active. A missing required route blocks sign-in.
+- `allowReconnect` (optional boolean, default `false`): allow the designated administrator to renew a Gemini account for the approved subject and project when sign-in expires.
 
 Run `python -m app.gemini_pilot check --config /run/metis-pilot/approval.json` as the service user. This offline check reports the declared billing mode and model count. Check Google permissions and network reachability separately. To withdraw approval, remove the file from the mounted directory. A change, replacement or expiration invalidates the permit at the next check. Use a fresh pilot process to authorize a replacement. Revoking the permit stops pending enrollments; manage existing grants separately.
 
@@ -63,6 +64,12 @@ The pilot listens on `127.0.0.1:2456` inside its network namespace. Use a privat
 2. Select a Google Cloud project and model. Review the declared API billing mode. Google AI subscriptions and API charges are separate. Changing either selection resets consent.
 3. Confirm the catalog check, continue and open Google. Have the approved owner sign in there, then return to the original tab within ten minutes. Refresh the project list if the selection expires or permissions change.
 4. Check the saved account in the provider list. This step reads the model catalog and saves the verified account. Client key assignment and a live generation test are separate steps. If the connection drops during confirmation, check the list before starting over.
+
+### Renew an expired Gemini sign-in
+
+With `allowReconnect: true` in a current [renewal permit](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-pilot-renewal-targets-one-expired-enrollment), open **Accounts → Gemini**. Use the sign-in action on the existing row that requests another login. Choose its approved project and model, check the API billing mode, confirm renewal and sign in to Google as the same owner. Return to the original tab to check the outcome.
+
+Renewal updates the saved grant and model inventory together and keeps the account history. Check the row's setup and grant any needed temporary client visibility again. If the reply is lost, reload the account list before retrying. **Add** is for a new identity; it refuses an existing owner. A working or paused row is ineligible for this action.
 
 ### Prepare the selected Gemini source in the private pilot
 

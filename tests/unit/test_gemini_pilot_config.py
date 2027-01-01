@@ -98,6 +98,9 @@ def test_check_reports_only_status_billing_and_count(
     "field,value",
     [
         pytest.param("unexpected", True, id="unknown-field"),
+        pytest.param("allowReconnect", "true", id="renewal-string"),
+        pytest.param("allowReconnect", 1, id="renewal-number"),
+        pytest.param("allowReconnect", None, id="renewal-null"),
         pytest.param("clientId", [], id="wrong-client-id-type"),
         pytest.param("clientSecret", None, id="null-secret"),
         pytest.param("models", "gemini-2.5-flash", id="models-string"),

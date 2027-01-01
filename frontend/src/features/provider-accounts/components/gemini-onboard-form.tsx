@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import type { GeminiProject, GeminiSourceSelection } from "@/features/provider-accounts/gemini-browser-api";
+import type { GeminiRenewal, GeminiProject, GeminiSourceSelection } from "@/features/provider-accounts/gemini-browser-api";
 import { useGeminiBrowserLogin, type GeminiSourceState } from "@/features/provider-accounts/hooks/use-gemini-browser-login";
 
 const selectStyle = "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
 const buttonStyle = "h-auto min-h-9 whitespace-normal";
 
-function Consent({ projects, begin }: {
+function Consent({ projects, begin, renewal }: {
+  renewal: boolean;
   projects: GeminiProject[];
   begin: (choice: GeminiProject, model: string) => Promise<void>;
 }) {
@@ -56,7 +57,7 @@ function Consent({ projects, begin }: {
       <div className="flex items-start gap-2">
         <Checkbox id="gemini-consent" className="mt-0.5" disabled={!model} checked={confirmed}
           onCheckedChange={(checked) => setConfirmed(checked === true)} />
-        <Label htmlFor="gemini-consent" className="leading-5">{t("providerAccounts.gemini.consent")}</Label>
+        <Label htmlFor="gemini-consent" className="leading-5">{t(renewal ? "providerAccounts.gemini.reconnectConsent" : "providerAccounts.gemini.consent")}</Label>
       </div>
       <DialogFooter>
         <Button type="submit" className={buttonStyle} disabled={!canSubmit}>{t("providerAccounts.gemini.start")}</Button>
@@ -116,11 +117,11 @@ function SourceStep({ selection, source, onDone, onConfirm, onRefresh }: {
   );
 }
 
-export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
+export function GeminiOnboardForm({ onDone, renewal }: { onDone: () => void; renewal?: GeminiRenewal }) {
   const { t } = useTranslation();
-  const { state, begin, reset, refreshSource, confirmSource } = useGeminiBrowserLogin();
+  const { state, begin, reset, refreshSource, confirmSource } = useGeminiBrowserLogin(renewal);
   if (state.status === "loading") return <p role="status" className="text-sm">{t("providerAccounts.gemini.loading")}</p>;
-  if (state.status === "ready" && state.projects.length) return <Consent projects={state.projects} begin={begin} />;
+  if (state.status === "ready" && state.projects.length) return <Consent projects={state.projects} begin={begin} renewal={!!renewal} />;
   if (state.status === "ready" || state.status === "failed") {
     return (
       <>
@@ -129,7 +130,18 @@ export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
             {t(state.status === "failed" ? state.message : "providerAccounts.gemini.noProjects")}
           </AlertMessage>
         </div>
-        <Button className={buttonStyle} variant="outline" onClick={reset}>{t("providerAccounts.gemini.retry")}</Button>
+        <Button className={buttonStyle} variant="outline" onClick={renewal ? onDone : reset}>{t(renewal ? "common.actions.close" : "providerAccounts.gemini.retry")}</Button>
+      </>
+    );
+  }
+  if (state.status === "reconnected") {
+    return (
+      <>
+        <div role="status">
+          <AlertMessage variant="success">{t("providerAccounts.gemini.reconnected")}</AlertMessage>
+          <p className="mt-2 break-all">{renewal?.label} · {state.model}</p>
+        </div>
+        <Button onClick={onDone}>{t("common.actions.done")}</Button>
       </>
     );
   }
@@ -148,7 +160,7 @@ export function GeminiOnboardForm({ onDone }: { onDone: () => void }) {
           <a href={state.link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{t("providerAccounts.gemini.open")}</a>
         </Button>
       )}
-      <Button className={buttonStyle} variant="outline" onClick={reset}>{t("providerAccounts.gemini.cancel")}</Button>
+      <Button className={buttonStyle} variant="outline" onClick={renewal ? onDone : reset}>{t("providerAccounts.gemini.cancel")}</Button>
     </>
   );
 }

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
   cancelGemini, confirmGeminiSource, geminiError, geminiProjects, geminiSourceFailure, pollGemini,
-  previewGeminiSource, startGemini, type GeminiProject, type GeminiSourceSelection,
+  previewGeminiSource, startGemini, type GeminiProject, type GeminiRenewal, type GeminiSourceSelection,
 } from "@/features/provider-accounts/gemini-browser-api";
 import { invalidateProviderAccounts, invalidateProviderModelQueries } from "@/features/provider-accounts/hooks/use-provider-accounts";
 
@@ -14,6 +14,7 @@ export type GeminiSourceState =
 type State =
   | { status: "loading" | "starting" }
   | { status: "success"; selection: GeminiSourceSelection; source: GeminiSourceState }
+  | { status: "reconnected"; model: string }
   | { status: "ready"; projects: GeminiProject[] }
   | { status: "pending"; link: string; label: string; model: string }
   | { status: "failed"; message: string };
@@ -41,12 +42,12 @@ function stop(attempt: Attempt) {
   if (attempt.flowId) cancelGemini(attempt.flowId);
 }
 
-export function useGeminiBrowserLogin() {
+export function useGeminiBrowserLogin(renewal?: GeminiRenewal) {
   const client = useQueryClient();
   const current = useRef<Attempt | null>(null);
   const [state, setState] = useState<State>({ status: "loading" });
 
-  function load() {
+  const load = useCallback(() => {
     if (current.current) stop(current.current);
     const attempt: Attempt = { controller: new AbortController() };
     current.current = attempt;
@@ -55,13 +56,15 @@ export function useGeminiBrowserLogin() {
     queueMicrotask(async () => {
       if (signal.aborted) return;
       try {
-        const projects = await geminiProjects(signal);
+        const projects = await geminiProjects(signal, renewal);
         if (!signal.aborted) setState({ status: "ready", projects });
       } catch (error) {
-        if (!signal.aborted) setState({ status: "failed", message: geminiError(error, "projects") });
+        if (signal.aborted) return;
+        setState({ status: "failed", message: geminiError(error, "projects") });
+        if (renewal) void invalidateProviderAccounts(client);
       }
     });
-  }
+  }, [client, renewal]);
 
   useEffect(() => {
     load();
@@ -69,7 +72,7 @@ export function useGeminiBrowserLogin() {
       if (current.current) stop(current.current);
       current.current = null;
     };
-  }, []);
+  }, [load]);
 
   function reset() {
     setState({ status: "loading" });
@@ -156,18 +159,19 @@ export function useGeminiBrowserLogin() {
       stop(attempt!);
       current.current = null;
       setState({ status: "failed", message });
+      if (renewal) void invalidateProviderAccounts(client);
     }
     attempt.expiry = setTimeout(() => fail("providerAccounts.gemini.expired"), 600_000);
     try {
       // Even if the operator closes the form, collect the start reply so we can cancel its server-side flow.
-      const { flowId, authorizationUrl } = await startGemini(choice.ref, model);
+      const { flowId, authorizationUrl } = await startGemini(choice.ref, model, !!renewal);
       if (signal.aborted) return cancelGemini(flowId);
       attempt.flowId = flowId;
       setState({ status: "pending", link: authorizationUrl, label: choice.label, model });
       const check = async () => {
         if (signal.aborted) return;
         try {
-          const status = await pollGemini(flowId, model, signal);
+          const status = await pollGemini(flowId, model, signal, !!renewal);
           if (signal.aborted) return;
           if (status === "pending") {
             attempt.timer = setTimeout(check, 2000);
@@ -175,6 +179,13 @@ export function useGeminiBrowserLogin() {
           }
           clearTimeout(attempt.expiry);
           attempt.flowId = undefined;
+          if (status === "reconnected") {
+            current.current = null;
+            setState({ status, model });
+            invalidateProviderModelQueries(client);
+            void invalidateProviderAccounts(client);
+            return;
+          }
           attempt.offer = {
             flowId, busy: false, deadline: Date.now() + 300_000,
             selection: { label: choice.label, billing: choice.billing, model: `gemini/${model}` },
@@ -183,7 +194,8 @@ export function useGeminiBrowserLogin() {
           void preview(attempt);
           void invalidateProviderAccounts(client);
         } catch (error) {
-          fail(geminiError(error, "poll"));
+          const message = geminiError(error, "poll");
+          fail(renewal && message === "providerAccounts.gemini.failed" ? "providerAccounts.gemini.reconnectUnknown" : message);
         }
       };
       attempt.timer = setTimeout(check, 2000);

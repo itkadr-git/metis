@@ -128,9 +128,13 @@ const GeminiSetupSchema = z.strictObject({
   status: z.enum([
     "configured", "not_configured", "account_inactive", "reauth_required", "source_disabled", "not_synced", "review_required",
   ]),
+  canReconnect: z.literal(true).optional(),
   models: z.array(z.string().regex(/^gemini\/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$/)
     .refine((name) => !name.includes(".."))).max(100),
-}).refine(({ status, models }) => (status === "configured") === (models.length > 0) && new Set(models).size === models.length);
+}).refine(({ status, models, canReconnect }) => (canReconnect === undefined || status === "reauth_required") &&
+  (status === "configured") === (models.length > 0) && new Set(models).size === models.length);
+
+const refreshTimestamp = z.iso.datetime({ offset: true });
 
 export const ProviderAccountSchema = z.object({
   provider: z.string(),
@@ -140,7 +144,7 @@ export const ProviderAccountSchema = z.object({
   email: z.string().nullable().optional(),
   displayName: z.string().nullable().optional(),
   identitySubject: z.string().nullable().optional(),
-  lastRefresh: z.iso.datetime({ offset: true }).nullable().optional(),
+  lastRefresh: refreshTimestamp.nullable().optional(),
   createdAt: z.iso.datetime({ offset: true }).nullable().optional(),
   updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   sourceSetup: GrokSourceSetupSchema.nullish(),
@@ -152,6 +156,13 @@ export function visibleGeminiSetup(account: ProviderAccount, authorized: boolean
   if (!authorized || account.provider !== "gemini" || !/^gemini-api-[a-f0-9]{32}$/.test(account.accountKey)) return;
   if (account.geminiSetup?.status === "configured" && account.state !== "active") return;
   return account.geminiSetup;
+}
+
+export function geminiRenewalTarget(account: ProviderAccount, setup: NonNullable<ProviderAccount["geminiSetup"]>) {
+  const { accountKey, lastRefresh, state } = account;
+  if (location.protocol !== "https:" || setup.status !== "reauth_required" || setup.canReconnect !== true ||
+      (state !== "active" && state !== "reauth_required") || !lastRefresh || !refreshTimestamp.safeParse(lastRefresh).success) return;
+  return { accountKey, lastRefresh, label: setup.label, billing: setup.billing };
 }
 
 const CursorProviderAccountSchema = ProviderAccountSchema.extend({

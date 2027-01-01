@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.crypto import TokenEncryptor
 from app.core.upstream_proxy import ResolvedUpstreamRoute
-from app.core.utils.time import to_utc_naive
+from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import ProviderAccount
 from app.modules.account_providers.catalog_repository import record_imported_inventory
 from app.modules.account_providers.descriptors import ProviderKey
@@ -65,8 +66,38 @@ class GeminiEnrollment:
     models: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class GeminiRenewal:
+    owner: ServingOwner
+    state: str
+    expires_at: datetime | None
+
+    @classmethod
+    def eligible(cls, account: ProviderAccount) -> GeminiRenewal | None:
+        if account.provider_key != _PROVIDER.value or not is_gemini_enrollment_key(account.account_key):
+            return None
+        if account.state != ProviderAccountState.REAUTH_REQUIRED.value and (
+            account.state != ProviderAccountState.ACTIVE.value
+            or (account.access_expires_at is not None and account.access_expires_at > utcnow())
+        ):
+            return None
+        owner = ServingOwner.from_grant(
+            account.provider_key,
+            account.account_key,
+            account.last_refresh,
+            account.access_token_encrypted,
+            account.provider_project_id,
+            identity_subject=account.identity_subject,
+        )
+        return cls(owner, account.state, account.access_expires_at)
+
+
 def _check_target(
-    rows: Sequence[ProviderAccount], proof: GeminiOwnerProof, key: str, target: ServingOwner | None
+    rows: Sequence[ProviderAccount],
+    proof: GeminiOwnerProof,
+    key: str,
+    target: ServingOwner | None,
+    renewal: GeminiRenewal | None,
 ) -> None:
     hint = normalize_email(proof.email)
     current = None
@@ -75,6 +106,10 @@ def _check_target(
             current = row
         elif row.identity_subject == proof.subject or (hint is not None and normalize_email(row.email) == hint):
             raise GeminiEnrollmentError(_CONFLICT)
+    if renewal is not None and (
+        renewal.owner != target or current is None or GeminiRenewal.eligible(current) != renewal
+    ):
+        raise GeminiEnrollmentError("gemini_reconnect_unavailable")
     if target is None:
         if current is not None:
             raise GeminiEnrollmentError(_CONFLICT)
@@ -108,6 +143,7 @@ async def enroll_gemini(
     allow_direct_egress: bool = False,
     verify_operator: Callable[[AsyncSession], Awaitable[None]] | None = None,
     verify_page_access: Callable[[], Awaitable[None]] | None = None,
+    renewal: GeminiRenewal | None = None,
     clock: Clock = REAL_CLOCK,
     scheduler: Scheduler = REAL_SCHEDULER,
 ) -> GeminiEnrollment:
@@ -144,7 +180,7 @@ async def enroll_gemini(
     try:
         async with scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS), session_factory() as session:
             rows = await ProviderAccountRepository(session, encryptor).list(_PROVIDER)
-            _check_target(rows, proof, key, reconnect)
+            _check_target(rows, proof, key, reconnect, renewal)
         models = await fetch_gemini_models(
             access_token=proof.access_token,
             project=proof.project,
@@ -161,7 +197,7 @@ async def enroll_gemini(
             locked = await repository.lock_accounts_for_import(_PROVIDER)
             if verify_operator is not None:
                 await verify_operator(session)
-            _check_target(locked, proof, key, reconnect)
+            _check_target(locked, proof, key, reconnect, renewal)
             check_approval()
             account = await ProviderAccountOnboardingService(repository).onboard_account(
                 ProviderAccountImport(
@@ -197,7 +233,12 @@ async def enroll_gemini(
         raise
     except GeminiOwnerError as exc:
         reason = str(exc)
-        if reason in ("gemini_owner_route_required", "gemini_session_changed", "gemini_project_changed"):
+        if reason in (
+            "gemini_owner_route_required",
+            "gemini_session_changed",
+            "gemini_project_changed",
+            "gemini_reconnect_unavailable",
+        ):
             raise GeminiEnrollmentError(reason) from None
         raise GeminiEnrollmentError("gemini_enrollment_unavailable") from None
     except ModelSourceForwardingError as exc:

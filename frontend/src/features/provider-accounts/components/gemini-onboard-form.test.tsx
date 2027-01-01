@@ -82,6 +82,133 @@ async function choose(user: User) {
   return { dialog, project, model, check, submit };
 }
 
+const expired = {
+  ...enrolledAccount, lastRefresh: "2026-01-01T00:00:00.123456Z",
+  geminiSetup: { ...setup, status: "reauth_required", models: [], canReconnect: true },
+};
+const reconnect = "Войти в Google заново";
+
+function mountRenewal(choices: unknown = [first], result: () => Response = () => HttpResponse.json({ status: "reconnected", model: "flash" })) {
+  const { cancel } = mount();
+  const projects = vi.fn();
+  const start = vi.fn();
+  const poll = vi.fn();
+  const unexpected = vi.fn();
+  let saved = false;
+  server.use(
+    http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [saved ? enrolledAccount : expired], geminiOnboarding: true })),
+    http.post(`${base}/reconnect/projects`, async ({ request }) => {
+      projects(await request.json());
+      return HttpResponse.json({ projects: choices });
+    }),
+    http.post(`${base}/reconnect/start`, async ({ request }) => { start(await request.json()); return HttpResponse.json(flow); }),
+    http.post(`${base}/poll`, async ({ request }) => {
+      poll(await request.json());
+      saved = true;
+      return result();
+    }),
+    ...["start", "source/preview", "source/confirm"].map((path) => http.post(`${base}/${path}`, () => {
+      unexpected();
+      return HttpResponse.error();
+    })),
+  );
+  return { cancel, projects, start, poll, unexpected };
+}
+
+async function renew(user: User) {
+  await user.click(await screen.findByRole("button", { name: reconnect }));
+  const dialog = within(screen.getByRole("dialog"));
+  const project = await dialog.findByLabelText("Проект Google Cloud");
+  const model = dialog.getByLabelText("Модель");
+  const submit = dialog.getByRole("button", { name: "Продолжить с Google" });
+  expect(model).toBeDisabled();
+  await user.selectOptions(project, first.ref);
+  await user.selectOptions(model, "flash");
+  expect(submit).toBeDisabled();
+  await user.click(dialog.getByRole("checkbox", { name: /того же владельца/ }));
+  await user.click(submit);
+  expect(await dialog.findByRole("link")).toHaveAttribute("href", authorizationUrl);
+  return dialog;
+}
+
+describe("Gemini renewal", () => {
+  it("renews only the selected grant and keeps the result after inventory refresh", async () => {
+    const user = userSetup();
+    const { projects, start, poll, unexpected, cancel } = mountRenewal();
+    await screen.findByRole("button", { name: reconnect });
+    expect(projects).not.toHaveBeenCalled();
+    const dialog = await renew(user);
+    expect(projects).toHaveBeenCalledWith({ accountKey: expired.accountKey, lastRefresh: expired.lastRefresh });
+    expect(start).toHaveBeenCalledWith({ projectRef: first.ref, model: "flash", confirmed: true });
+    await waitFor(() => expect(screen.getByTestId("provider-account-row")).toHaveTextContent(preview.model), { timeout: 3500 });
+    expect(dialog.getByText("Вход в Google подтверждён.")).toBeVisible();
+    expect(poll).toHaveBeenCalledWith({ flowId });
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("offers renewal only for the two eligible states with a literal permit and valid refresh", async () => {
+    const { projects } = mount();
+    const rows = [expired, { ...expired, accountKey: `gemini-api-${"f".repeat(32)}`, state: "reauth_required" }, ...[
+      { state: "paused" }, { state: "retired" }, { state: "banned" }, { lastRefresh: null }, { accountKey: "manual" },
+      { provider: "antigravity" }, ...[false, "true", undefined].map((canReconnect) => ({ geminiSetup: { ...expired.geminiSetup, canReconnect } })),
+      { geminiSetup: { ...setup, canReconnect: true } },
+    ].map((change, i) => ({ ...expired, accountKey: `gemini-api-${i.toString(16).repeat(32)}`, ...change }))];
+    server.use(http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: rows, geminiOnboarding: true })));
+    expect(await screen.findAllByRole("button", { name: reconnect })).toHaveLength(2);
+    act(() => useAuthStore.setState({ canWrite: false }));
+    expect(screen.queryByRole("button", { name: reconnect })).toBeNull();
+    expect(projects).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { choices: [] }, { choices: [first, second] }, { choices: [second] }, { choices: [{ ...first, billing: second.billing }] },
+  ])("rejects unexpected renewal choices $choices", async ({ choices }) => {
+    const { start } = mountRenewal(choices);
+    await userSetup().click(await screen.findByRole("button", { name: reconnect }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: "lost", result: () => HttpResponse.error() },
+    { reason: "wrong model", result: () => HttpResponse.json({ status: "reconnected", model: "pro" }) },
+    { reason: "add result", result: () => HttpResponse.json({ status: "success", model: "flash" }) },
+  ])("refreshes without retry on $reason", async ({ result }) => {
+    const { projects, start, unexpected } = mountRenewal([first], result);
+    const dialog = await renew(userSetup());
+    expect(await dialog.findByRole("alert", {}, { timeout: 3500 })).toHaveTextContent("Результат входа неизвестен");
+    await waitFor(() => expect(screen.getByTestId("provider-account-row")).toHaveTextContent(preview.model));
+    expect(projects).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(unexpected).not.toHaveBeenCalled();
+  });
+
+  it("asks to refresh a stale enrollment without repeating sign-in", async () => {
+    const { projects, start } = mountRenewal();
+    server.use(http.post(`${base}/reconnect/projects`, () => {
+      projects();
+      return HttpResponse.json({ error: { code: "gemini_reconnect_unavailable", message: "private" } }, { status: 409 });
+    }));
+    await userSetup().click(await screen.findByRole("button", { name: reconnect }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Повторный вход недоступен. Обновите запись.");
+    expect(projects).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "operator", "permission"])("cancels the pending renewal on %s", async (reason) => {
+    const user = userSetup();
+    const { cancel, projects } = mountRenewal();
+    await renew(user);
+    if (reason === "close") await user.keyboard("{Escape}");
+    else act(() => useAuthStore.setState(reason === "operator" ? { user: { ...createSessionUser(), id: "other" } } : { canWrite: false }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith({ flowId }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(projects).toHaveBeenCalledOnce();
+  });
+});
+
 describe("Gemini pilot account list", () => {
   it.each([
     ["not_configured", "Источник не настроен"], ["account_inactive", "Учётная запись неактивна"],

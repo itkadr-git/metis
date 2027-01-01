@@ -7,6 +7,7 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from time import time
 from typing import Literal
@@ -22,6 +23,7 @@ from app.core.auth.dashboard_mode import DashboardAuthMode
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardConflictError, DashboardNotFoundError, DashboardPermissionError
 from app.core.upstream_proxy import ResolvedUpstreamRoute
+from app.core.utils.time import to_utc_naive
 from app.db.models import DashboardUser, DashboardUserStatus, ModelSource, ProviderAccount
 from app.db.session import SessionLocal
 from app.modules.account_providers.catalog_repository import model_observations
@@ -31,6 +33,7 @@ from app.modules.account_providers.gemini_enrollment import (
     GeminiCatalogApproval,
     GeminiEnrollment,
     GeminiEnrollmentError,
+    GeminiRenewal,
     enroll_gemini,
 )
 from app.modules.account_providers.gemini_pilot_access import GeminiPilotCatalog
@@ -112,6 +115,13 @@ class _SourceOffer:
         return GEMINI_PREFIX + self.model
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Selection:
+    deadline: float
+    projects: dict[str, GeminiProject]
+    renewal: GeminiRenewal | None
+
+
 @dataclass(slots=True, repr=False)
 class _Login:
     operator: Operator
@@ -120,6 +130,7 @@ class _Login:
     state: str
     expiry: asyncio.TimerHandle
     route: ResolvedUpstreamRoute | None
+    renewal: GeminiRenewal | None
     code: str | None = None
     denied: bool = False
     processing: bool = False
@@ -148,6 +159,7 @@ class GeminiPilot:
         allow_direct_egress: bool = False,
         route_resolver: Callable[[AsyncSession], Awaitable[ResolvedUpstreamRoute | None]] | None = None,
         expected_subject: str | None = None,
+        allow_reconnect: bool = False,
     ) -> None:
         if route is None and route_resolver is None and allow_direct_egress is not True:
             raise ValueError("A Gemini egress route is required")
@@ -155,12 +167,13 @@ class GeminiPilot:
             raise ValueError("Choose one Gemini egress policy")
         self._resolve = route_resolver
         self._subject = expected_subject
+        self._renewal_enabled = allow_reconnect is True and bool(expected_subject)
         self._flow = flow
         self._projects = projects_for
         self._approved = approved
         self._route = route
         self._direct = allow_direct_egress
-        self._choices: dict[str, tuple[float, dict[str, GeminiProject]]] = {}
+        self._choices: dict[str, _Selection] = {}
         self._logins: dict[str, _Login] = {}
         self._offers: dict[str, _SourceOffer] = {}
         self.catalog = GeminiPilotCatalog(self._client_choice)
@@ -258,7 +271,19 @@ class GeminiPilot:
                 models.get(key, set()),
                 allowed,
             )
-            result[key] = GeminiSourceSetup(label=choice.label, billing=choice.billing, status=status, models=public)
+            can_reconnect = (
+                status == "reauth_required"
+                and self._renewal_enabled
+                and (renewal := GeminiRenewal.eligible(account)) is not None
+                and self._renewal_allowed(operator, renewal, choice)
+            )
+            result[key] = GeminiSourceSetup(
+                label=choice.label,
+                billing=choice.billing,
+                status=status,
+                models=public,
+                can_reconnect=True if can_reconnect else None,
+            )
         return result
 
     async def _current_route(self, db: AsyncSession) -> ResolvedUpstreamRoute | None:
@@ -327,27 +352,79 @@ class GeminiPilot:
         except Exception:
             return ()
 
+    def _renewal_allowed(self, actor: Operator, renewal: GeminiRenewal, choice: GeminiProject) -> bool:
+        owner = renewal.owner
+        if (
+            not self._renewal_enabled
+            or not self._subject
+            or self._subject != owner.identity_subject
+            or choice.project != owner.provider_project_id
+        ):
+            return False
+        try:
+            return all(
+                self._approved(actor.user_id, GeminiCatalogApproval(self._subject, choice.project, model, owner))
+                is True
+                for model in choice.models
+            )
+        except Exception:
+            return False
+
+    async def reconnect_choices(
+        self, actor: Operator, account_key: str, last_refresh: datetime
+    ) -> dict[str, GeminiProject]:
+        if self._renewal_enabled:
+            async with SessionLocal() as db:
+                account = await db.get(ProviderAccount, (ProviderKey.GEMINI.value, account_key))
+                if account is not None and account.last_refresh == to_utc_naive(last_refresh):
+                    renewal = GeminiRenewal.eligible(account)
+                    if renewal is not None:
+                        for choice in self._policy(actor):
+                            if self._renewal_allowed(actor, renewal, choice):
+                                return self._select(actor, (choice,), renewal)
+        raise DashboardConflictError("Review the current Gemini account.", code="gemini_reconnect_unavailable")
+
+    async def _verify_renewal(
+        self, db: AsyncSession, actor: Operator, renewal: GeminiRenewal, choice: GeminiProject
+    ) -> None:
+        account = await db.get(
+            ProviderAccount, (ProviderKey.GEMINI.value, renewal.owner.account_key), populate_existing=True
+        )
+        if (
+            account is None
+            or GeminiRenewal.eligible(account) != renewal
+            or not self._renewal_allowed(actor, renewal, choice)
+        ):
+            raise GeminiOwnerError("gemini_reconnect_unavailable")
+
     def choices(self, operator: Operator) -> dict[str, GeminiProject]:
+        return self._select(operator, self._policy(operator), None)
+
+    def _select(
+        self, operator: Operator, projects: tuple[GeminiProject, ...], renewal: GeminiRenewal | None
+    ) -> dict[str, GeminiProject]:
         now = asyncio.get_running_loop().time()
-        self._choices = {key: pair for key, pair in self._choices.items() if pair[0] > now}
+        self._choices = {key: item for key, item in self._choices.items() if item.deadline > now}
         if len(self._choices) >= 64 and operator.binding not in self._choices:
             raise DashboardConflictError("Too many pending selections.", code="gemini_owner_busy")
-        options = {secrets.token_urlsafe(32): p for p in self._policy(operator)}
-        self._choices[operator.binding] = (now + 300, options)
+        options = {secrets.token_urlsafe(32): p for p in projects}
+        self._choices[operator.binding] = _Selection(now + 300, options, renewal)
         return options
 
-    async def start(self, operator: Operator, ref: str, model: str) -> tuple[str, str]:
+    async def start(self, operator: Operator, ref: str, model: str, *, reconnect: bool = False) -> tuple[str, str]:
         loop = asyncio.get_running_loop()
         options = self._choices.get(operator.binding)
-        if options is None or options[0] <= loop.time():
+        if options is None or options.deadline <= loop.time() or reconnect != (options.renewal is not None):
             raise _changed()
-        choice = options[1].get(ref)
+        choice = options.projects.get(ref)
         if choice is None or choice not in self._policy(operator) or model not in choice.models:
             raise _changed()
         async with SessionLocal() as db:
             route = await self._current_route(db)
+            if options.renewal is not None:
+                await self._verify_renewal(db, operator, options.renewal, choice)
             await operator.verify_for_sign_in(db)
-        if self._choices.get(operator.binding) is not options or options[0] <= loop.time():
+        if self._choices.get(operator.binding) is not options or options.deadline <= loop.time():
             raise _changed()
         if choice not in self._policy(operator):
             raise _changed()
@@ -365,7 +442,7 @@ class GeminiPilot:
         del self._choices[operator.binding]
         self._discard_offer(operator.binding)
         expiry = loop.call_later(600, self._discard, flow_id)
-        self._logins[flow_id] = _Login(operator, choice, model, state, expiry, route)
+        self._logins[flow_id] = _Login(operator, choice, model, state, expiry, route, options.renewal)
         return flow_id, link
 
     def _discard(self, flow_id: str) -> None:
@@ -503,6 +580,8 @@ class GeminiPilot:
                     await operator.verify_for_sign_in(db)
                     if await self._current_route(db) != item.route:
                         raise GeminiOwnerError("gemini_owner_route_required")
+                    if item.renewal is not None:
+                        await self._verify_renewal(db, operator, item.renewal, item.choice)
                 if (
                     self._logins.get(flow_id) is not item
                     or item.expiry.when() <= asyncio.get_running_loop().time()
@@ -519,7 +598,8 @@ class GeminiPilot:
                 verify_access=verify_access,
             )
             item.code = None
-            scope = GeminiCatalogApproval(proof.subject, proof.project, item.model, None)
+            target = item.renewal.owner if item.renewal is not None else None
+            scope = GeminiCatalogApproval(proof.subject, proof.project, item.model, target)
 
             def approval() -> GeminiCatalogApproval | None:
                 if (
@@ -540,7 +620,8 @@ class GeminiPilot:
             result = await enroll_gemini(
                 proof,
                 model=item.model,
-                reconnect=None,
+                reconnect=target,
+                renewal=item.renewal,
                 current_approval=approval,
                 session_factory=SessionLocal,
                 encryptor=TokenEncryptor(),
@@ -549,7 +630,7 @@ class GeminiPilot:
                 verify_operator=verify_writer,
                 verify_page_access=verify_access,
             )
-            if self._logins.get(flow_id) is item:
+            if result.created and self._logins.get(flow_id) is item:
                 self._discard_offer(operator.binding)
                 expiry = asyncio.get_running_loop().call_later(300, self._discard_offer, operator.binding)
                 self._offers[operator.binding] = _SourceOffer(

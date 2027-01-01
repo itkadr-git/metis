@@ -13,6 +13,7 @@ const project = z.strictObject({
   models: z.array(model).min(1).max(100).refine((items) => new Set(items).size === items.length),
 });
 export type GeminiProject = z.infer<typeof project>;
+export type GeminiRenewal = Pick<GeminiProject, "label" | "billing"> & { accountKey: string; lastRefresh: string };
 const projects = z.strictObject({ projects: z.array(project).max(32) });
 const start = z.strictObject({
   flowId: reference,
@@ -22,6 +23,7 @@ const start = z.strictObject({
 const poll = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("pending") }),
   z.strictObject({ status: z.literal("success"), model }),
+  z.strictObject({ status: z.literal("reconnected"), model }),
 ]);
 
 const sourcePreview = z.strictObject({
@@ -114,11 +116,18 @@ function isGoogleApproval(value: string) {
     ["state", "nonce", "code_challenge"].every((name) => reference.safeParse(params.get(name)).success);
 }
 
-export async function geminiProjects(signal: AbortSignal) {
-  const payload = await get(`${base}/projects`, z.unknown(), { ...options, signal });
+export async function geminiProjects(signal: AbortSignal, renewal?: GeminiRenewal) {
+  const payload = renewal
+    ? await post(`${base}/reconnect/projects`, z.unknown(), {
+      ...options, signal, body: { accountKey: renewal.accountKey, lastRefresh: renewal.lastRefresh },
+    })
+    : await get(`${base}/projects`, z.unknown(), { ...options, signal });
   const parsed = projects.safeParse(payload);
   if (!parsed.success) throw new Error("Invalid project list");
   const items = parsed.data.projects;
+  if (renewal && (items.length !== 1 || items[0].label !== renewal.label || items[0].billing !== renewal.billing)) {
+    throw new Error("Invalid renewal project");
+  }
   if (new Set(items.map((p) => p.ref)).size !== items.length ||
       new Set(items.map((p) => p.label.toLowerCase())).size !== items.length) throw new Error("Ambiguous projects");
   return items;
@@ -128,8 +137,8 @@ export function cancelGemini(flowId: string) {
   void post(`${base}/cancel`, z.unknown(), { ...options, body: { flowId } }).catch(() => undefined);
 }
 
-export async function startGemini(projectRef: string, selectedModel: string) {
-  const payload = await post(`${base}/start`, z.unknown(), {
+export async function startGemini(projectRef: string, selectedModel: string, renewal = false) {
+  const payload = await post(`${base}${renewal ? "/reconnect" : ""}/start`, z.unknown(), {
     ...options, body: { projectRef, model: selectedModel, confirmed: true },
   });
   const parsed = start.safeParse(payload);
@@ -139,11 +148,12 @@ export async function startGemini(projectRef: string, selectedModel: string) {
   throw new Error("Invalid Gemini handoff");
 }
 
-export async function pollGemini(flowId: string, selectedModel: string, signal: AbortSignal) {
+export async function pollGemini(flowId: string, selectedModel: string, signal: AbortSignal, renewal = false) {
   const result = poll.safeParse(await post(`${base}/poll`, z.unknown(), {
     ...options, signal, timeoutMs: 110_000, body: { flowId },
   }));
-  if (!result.success || (result.data.status === "success" && result.data.model !== selectedModel)) {
+  if (!result.success || (result.data.status !== "pending" &&
+      (result.data.status !== (renewal ? "reconnected" : "success") || result.data.model !== selectedModel))) {
     throw new Error("Invalid Gemini result");
   }
   return result.data.status;
@@ -155,6 +165,7 @@ export function geminiError(error: unknown, stage: "projects" | "start" | "poll"
     case "admin_access_required":
     case "permission_denied":
     case "read_only_access": return "providerAccounts.gemini.session";
+    case "gemini_reconnect_unavailable": return "providerAccounts.gemini.reconnectUnavailable";
     case "gemini_owner_route_required": return "providerAccounts.gemini.route";
     case "gemini_owner_denied": return "providerAccounts.gemini.denied";
     case "gemini_owner_busy": return "providerAccounts.gemini.busy";

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { KeyRound, Pause, Play, Plus, Smartphone, Trash2 } from "lucide-react";
 
@@ -8,6 +8,7 @@ import { CopyButton } from "@/components/copy-button";
 import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/table";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import type { GeminiRenewal } from "@/features/provider-accounts/gemini-browser-api";
 import { canManageGrokAccess } from "@/features/provider-accounts/grok-access";
 import { useProviderAccountMutations } from "@/features/provider-accounts/hooks/use-provider-accounts";
 import { type ProviderInventory, useProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
@@ -27,6 +29,7 @@ import {
   PROVIDER_ACCOUNT_PROVIDERS,
   GROK_PROVIDER_KEY,
   visibleGeminiSetup,
+  geminiRenewalTarget,
   type ProviderAccount,
   type ProviderAccountState,
 } from "@/features/provider-accounts/schemas";
@@ -34,6 +37,7 @@ import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatDateTimeInline } from "@/utils/formatters";
 
 import { CursorSourceSetupSummary } from "./cursor-source-setup-summary";
+import { GeminiOnboardForm } from "./gemini-onboard-form";
 import { GeminiCatalogControl } from "./gemini-catalog-dialog";
 import { GrokAccessDialog } from "./grok-access-dialog";
 import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
@@ -62,14 +66,23 @@ function providerLabel(provider: string, t: ReturnType<typeof useTranslation>["t
   return option ? t(option.labelKey) : provider;
 }
 
-function GeminiSetupSummary({ account, authorized }: { account: ProviderAccount; authorized: boolean }) {
+function GeminiSetupSummary({ account, authorized, onRenew }: {
+  account: ProviderAccount;
+  authorized: boolean;
+  onRenew: (target: GeminiRenewal) => void;
+}) {
   const { t } = useTranslation();
   const setup = visibleGeminiSetup(account, authorized);
   if (!setup) return null;
+  const target = geminiRenewalTarget(account, setup);
   return (
     <div className="mt-1 w-56 space-y-1 text-xs whitespace-normal [overflow-wrap:anywhere]">
       <p className="font-medium">{setup.label} · {t(setup.billing === "paid_api" ? "providerAccounts.gemini.paid" : "providerAccounts.gemini.free")}</p>
       <p>{t(`providerAccounts.geminiSetup.${setup.status}`)}</p>
+      {target && (
+        <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal"
+          onClick={() => onRenew(target)}>{t("providerAccounts.gemini.reconnect")}</Button>
+      )}
       {setup.status === "configured" && (
         <>
           <ul className="max-h-32 overflow-y-auto font-mono">
@@ -89,6 +102,7 @@ function ProviderAccountRow({
   canWrite,
   deleteBusy,
   stateBusy,
+  onRenew,
   onDelete,
   onSetState,
   onReviewGrokAccess,
@@ -98,6 +112,7 @@ function ProviderAccountRow({
   canWrite: boolean;
   deleteBusy: boolean;
   stateBusy: boolean;
+  onRenew: (target: GeminiRenewal) => void;
   onDelete: (target: DeleteTarget) => void;
   onSetState: (account: ProviderAccount, target: ProviderAccountState) => void;
   onReviewGrokAccess?: (accountKey: string) => void;
@@ -129,7 +144,7 @@ function ProviderAccountRow({
       <TableCell className="max-w-56 truncate font-mono text-xs">{account.accountKey}</TableCell>
       <TableCell>
         <Badge variant="outline">{stateLabel}</Badge>
-        <GeminiSetupSummary account={account} authorized={showGeminiSetup} />
+        <GeminiSetupSummary account={account} authorized={showGeminiSetup} onRenew={onRenew} />
         {isGrok && account.state === "reauth_required" ? (
           <p
             data-testid="provider-account-reauth-hint"
@@ -216,6 +231,10 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
     [inventory.accounts, all, provider]);
   const accounts = group.filter((row) => !needle || [row.email, row.displayName, row.accountKey,
     canWrite ? row.providerAccountRef : null].some((value) => value?.toLowerCase().includes(needle)));
+  const renewal = useDialogState<{ operatorId: string; target: GeminiRenewal }>();
+  const operatorId = canWrite ? geminiOperatorId : null;
+  const closeRenewal = renewal.hide;
+  useEffect(() => { closeRenewal(); }, [operatorId, closeRenewal]);
   const onboardDialog = useDialogState();
   const grokDeviceDialog = useDialogState();
   const deleteDialog = useDialogState<DeleteTarget>();
@@ -351,7 +370,8 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
                 <ProviderAccountRow
                   key={`${account.provider}:${account.accountKey}`}
                   account={account}
-                  showGeminiSetup={Boolean(geminiOperatorId)}
+                  showGeminiSetup={Boolean(operatorId)}
+                  onRenew={(target) => { if (operatorId) renewal.show({ operatorId, target }); }}
                   canWrite={canWrite}
                   onReviewGrokAccess={canReviewGrokAccess ? reviewGrokAccess : undefined}
                   deleteBusy={deleteMutation.isPending}
@@ -371,6 +391,18 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
             </TableBody>
           </Table>
         </div>
+      )}
+
+      {operatorId && renewal.data?.operatorId === operatorId && (
+        <Dialog open onOpenChange={renewal.onOpenChange}>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 text-sm [overflow-wrap:anywhere] sm:p-6">
+            <DialogHeader className="text-left">
+              <DialogTitle className="pr-8">{t("providerAccounts.gemini.reconnect")}</DialogTitle>
+              <DialogDescription>{t("providerAccounts.gemini.reconnectDescription")}</DialogDescription>
+            </DialogHeader>
+            <GeminiOnboardForm renewal={renewal.data.target} onDone={closeRenewal} />
+          </DialogContent>
+        </Dialog>
       )}
 
       <GrokDeviceAuthDialog

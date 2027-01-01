@@ -161,6 +161,7 @@ class GeminiSourceSetup(DashboardModel):
     billing: Literal["free_tier", "paid_api"]
     status: GeminiSetupStatus
     models: list[str] = Field(default_factory=list)
+    can_reconnect: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProviderAccountView(DashboardModel):

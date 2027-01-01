@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request, Response, Security
 from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import Field, field_validator
+from pydantic import AwareDatetime, Field, field_validator
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
 from app.core.auth.dashboard_access import DashboardPrincipal, Permission
@@ -22,7 +22,7 @@ from app.core.auth.dependencies import (
 from app.core.exceptions import DashboardBadRequestError, DashboardConflictError, ProxyAuthError, ProxyModelNotAllowed
 from app.modules.account_providers.gemini_auth import GeminiOwnerError
 from app.modules.account_providers.gemini_enrollment import GeminiEnrollmentError
-from app.modules.account_providers.gemini_pilot import GeminiPilot, Operator
+from app.modules.account_providers.gemini_pilot import GeminiPilot, GeminiProject, Operator
 from app.modules.account_providers.gemini_pilot_access import ACCESS_SECONDS, PREVIEW_SECONDS, CatalogTarget
 from app.modules.proxy.schemas import ModelListItem, ModelListResponse
 from app.modules.shared.schemas import DashboardModel
@@ -39,6 +39,18 @@ class _Consent(DashboardModel, extra="forbid", validate_by_name=False):
     def explicit_consent(cls, value: object) -> object:
         if value is not True:
             raise ValueError("Explicit consent required")
+        return value
+
+
+class _ReconnectTarget(DashboardModel, extra="forbid", validate_by_name=False):
+    account_key: str = Field(pattern=r"^gemini-api-[a-f0-9]{32}$", repr=False)
+    last_refresh: AwareDatetime
+
+    @field_validator("last_refresh", mode="before")
+    @classmethod
+    def observed_timestamp(cls, value: object) -> object:
+        if not isinstance(value, str) or not value.endswith("Z") or len(value) > 27:
+            raise ValueError("Use the timestamp from the selected account.")
         return value
 
 
@@ -119,22 +131,33 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
         response.headers.update(_PRIVATE)
         return await pilot.operator(request, principal)
 
-    @router.get("/projects")
-    async def projects(actor: Operator = Depends(operator)) -> _Choices:
+    def choices(options: dict[str, GeminiProject]) -> _Choices:
         return _Choices(
-            projects=[
-                _Choice(ref=ref, label=p.label, billing=p.billing, models=p.models)
-                for ref, p in pilot.choices(actor).items()
-            ]
+            projects=[_Choice(ref=k, label=p.label, billing=p.billing, models=p.models) for k, p in options.items()]
         )
 
-    @router.post("/start")
-    async def start(payload: _Selection, actor: Operator = Depends(operator)) -> _Start:
+    @router.get("/projects")
+    async def projects(actor: Operator = Depends(operator)) -> _Choices:
+        return choices(pilot.choices(actor))
+
+    @router.post("/reconnect/projects")
+    async def reconnect_projects(payload: _ReconnectTarget, actor: Operator = Depends(operator)) -> _Choices:
+        return choices(await pilot.reconnect_choices(actor, payload.account_key, payload.last_refresh))
+
+    async def begin(payload: _Selection, actor: Operator, *, reconnect: bool) -> _Start:
         try:
-            flow_id, url = await pilot.start(actor, payload.project_ref, payload.model)
+            flow_id, url = await pilot.start(actor, payload.project_ref, payload.model, reconnect=reconnect)
         except GeminiOwnerError as exc:
             raise DashboardConflictError("Gemini sign-in unavailable.", code=str(exc)) from None
         return _Start(flow_id=flow_id, authorization_url=url)
+
+    @router.post("/start")
+    async def start(payload: _Selection, actor: Operator = Depends(operator)) -> _Start:
+        return await begin(payload, actor, reconnect=False)
+
+    @router.post("/reconnect/start")
+    async def reconnect_start(payload: _Selection, actor: Operator = Depends(operator)) -> _Start:
+        return await begin(payload, actor, reconnect=True)
 
     @router.get("/callback", include_in_schema=False)
     async def callback(request: Request, actor: Operator = Depends(operator)) -> PlainTextResponse:
@@ -172,7 +195,7 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
             target=AuditTarget("provider_account", f"gemini:{enrollment.owner.account_key}"),
             details={"provider": "gemini", "created": enrollment.created},
         )
-        return {"status": "success", "model": model}
+        return {"status": "success" if enrollment.created else "reconnected", "model": model}
 
     @router.post("/source/preview")
     async def preview(payload: _Claim, actor: Operator = Depends(operator)) -> _Preview:

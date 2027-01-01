@@ -53,6 +53,7 @@ class _Approval(BaseModel):
     models: list[str] = Field(min_length=1, max_length=100, repr=False)
     expires: int = Field(alias="expiresAt")
     egress: Literal["direct", "default_pool"]
+    allow_reconnect: bool = Field(default=False, alias="allowReconnect")
 
 
 def _file_id(info: os.stat_result) -> tuple[int, ...]:
@@ -101,6 +102,7 @@ class _Permit:
     choice: GeminiProject
     flow: GeminiOwnerFlow
     egress: Literal["direct", "default_pool"]
+    allow_reconnect: bool = False
     revoked: bool = False
 
     def projects(self, operator: str) -> tuple[GeminiProject, ...]:
@@ -121,7 +123,14 @@ class _Permit:
             and self.subject == scope.subject
             and self.choice.project == scope.project
             and scope.model in self.choice.models
-            and scope.reconnect is None
+            and (
+                scope.reconnect is None
+                or (
+                    self.allow_reconnect
+                    and scope.reconnect.identity_subject == self.subject
+                    and scope.reconnect.provider_project_id == self.choice.project
+                )
+            )
         )
 
     async def route(self, db: AsyncSession) -> ResolvedUpstreamRoute | None:
@@ -165,7 +174,16 @@ def _load(path: Path) -> _Permit:
         if any(value.casefold() in text.casefold() for value in private for text in (project.label, *project.models)):
             raise ValueError(_INVALID)
         return _Permit(
-            path, identity, sha256(raw).digest(), cfg.operator, cfg.subject, cfg.expires, project, flow, cfg.egress
+            path,
+            identity,
+            sha256(raw).digest(),
+            cfg.operator,
+            cfg.subject,
+            cfg.expires,
+            project,
+            flow,
+            cfg.egress,
+            allow_reconnect=cfg.allow_reconnect,
         )
     except (OSError, ValueError, GeminiOwnerError):
         raise ValueError(_INVALID) from None
@@ -179,6 +197,7 @@ def _assemble(permit: _Permit) -> FastAPI:
         projects_for=permit.projects,
         approved=permit.approved,
         expected_subject=permit.subject,
+        allow_reconnect=permit.allow_reconnect,
         route=None,
         route_resolver=permit.route,
         allow_direct_egress=permit.egress == "direct",
