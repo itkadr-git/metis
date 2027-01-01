@@ -128,9 +128,17 @@ describe("Grok model source setup", () => {
     renderSection();
     const billing = within(await screen.findByTestId("grok-billing-observation"));
     expect(billing.getByText("Plan: SuperGrok Heavy")).toBeInTheDocument();
-    expect(billing.getByText("Weekly: 12.5%")).toBeInTheDocument();
-    expect(billing.getByText("Monthly: 20%")).toBeInTheDocument();
-    expect(billing.getByText("Partial refresh: weekly")).toBeInTheDocument();
+    const weekly = within(billing.getByTestId("grok-quota-weekly"));
+    expect(weekly.getByText("Used: 12.5%")).toBeVisible();
+    expect(weekly.getByText("Remaining: 87.5%")).toBeVisible();
+    expect(weekly.getByText("Last saved value")).toBeVisible();
+    expect(weekly.getByText("2026-01-07")).toBeVisible();
+    expect(weekly.getByText("Observation time unknown")).toBeVisible();
+    const monthly = within(billing.getByTestId("grok-quota-monthly"));
+    expect(monthly.getByText("Used: 20%")).toBeVisible();
+    expect(monthly.getByText("Remaining: 80%")).toBeVisible();
+    expect(monthly.queryByText("Last saved value")).toBeNull();
+    expect(monthly.getByText("2026-01-31")).toBeVisible();
   });
 
   it("reviews a saved account, preserves the key policy, and rereads assignments on reopen", async () => {

@@ -5,18 +5,13 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clients import grok
-from app.core.clients.grok_billing import (
-    GrokBillingSnapshot,
-    get_grok_billing_snapshot,
-    merge_grok_billing_snapshots,
-)
+from app.core.clients.grok_billing import GrokBillingSnapshot, get_grok_billing_snapshot
 from app.core.crypto import TokenEncryptor
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_GROK_SUBSCRIPTION, UpstreamModel
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
@@ -26,7 +21,6 @@ from app.core.utils.time import utcnow
 from app.db.models import (
     ModelSource,
     ProviderAccount,
-    ProviderAccountBillingSnapshot,
     ProviderAccountModelSync,
     ProviderModelSourceBinding,
 )
@@ -34,7 +28,6 @@ from app.db.session import get_background_session
 from app.modules.account_providers.descriptors import ProviderKey
 from app.modules.account_providers.repository import ProviderAccountRepository, confirmed_provider_models
 from app.modules.account_providers.schemas import (
-    GrokBillingObservation,
     GrokCatalogApplyRequest,
     GrokCatalogPreview,
     GrokSetupStatus,
@@ -49,6 +42,7 @@ from app.modules.model_sources.catalog import (
 )
 from app.modules.model_sources.grok_catalog_repository import CatalogAttempt, GrokCatalogRepository
 from app.modules.model_sources.grok_policy import GROK_MANAGED_SOURCE_ID
+from app.modules.model_sources.grok_quota import billing_view, merged_billing_json
 from app.modules.model_sources.grok_reconciliation import (
     compatible_grok_source,
     configuration_revision,
@@ -89,20 +83,6 @@ def _managed_source(
     if (binding is None and source.id != GROK_MANAGED_SOURCE_ID) or not compatible_grok_source(source):
         return source, "review_required"
     return source, None
-
-
-def _stored_billing(row: ProviderAccountBillingSnapshot | None) -> GrokBillingSnapshot | None:
-    if row is None:
-        return None
-    payload = json.loads(row.snapshot_json)
-    payload["failed_windows"] = tuple(payload.get("failed_windows", ()))
-    return GrokBillingSnapshot(**payload)
-
-
-def _billing_view(row: ProviderAccountBillingSnapshot | None) -> GrokBillingObservation | None:
-    if row is None:
-        return None
-    return GrokBillingObservation(**json.loads(row.snapshot_json), observed_at=row.observed_at)
 
 
 async def managed_grok_catalog_source(session: AsyncSession, sources: list[ModelSource]) -> ModelSource | None:
@@ -215,7 +195,7 @@ async def grok_source_setups(session: AsyncSession, accounts: Sequence[ProviderA
             source_id=source.id if source is not None else None,
             models=available,
             last_success_at=sync.last_success_at if sync else None,
-            billing=_billing_view(billing.get(key)),
+            billing=billing_view(billing.get(key), row.last_refresh, sync),
         )
     return results
 
@@ -269,13 +249,8 @@ async def _discover_billing(
 async def _publish_billing(
     repository: GrokCatalogRepository, attempt: CatalogAttempt, current: GrokBillingSnapshot
 ) -> bool:
-    previous = _stored_billing((await repository.billing_observations([attempt.account_key])).get(attempt.account_key))
-    merged = merge_grok_billing_snapshots(previous, current)
-    return await repository.save_billing(
-        attempt,
-        json.dumps(asdict(merged), ensure_ascii=False, separators=(",", ":")),
-        utcnow(),
-    )
+    previous = (await repository.billing_observations([attempt.account_key])).get(attempt.account_key)
+    return await repository.save_billing(attempt, merged_billing_json(previous, current), utcnow())
 
 
 async def preview_grok_subscription_source(

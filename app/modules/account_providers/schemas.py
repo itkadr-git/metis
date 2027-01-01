@@ -85,22 +85,29 @@ type GrokSetupStatus = Literal[
 ]
 
 
-class GrokBillingObservation(DashboardModel):
+class GrokQuotaObservation(DashboardModel):
     plan: str | None = None
+    previous_plan: str | None = Field(default=None, exclude_if=lambda value: value is None)
     usage_percent: float | None = None
     used_percent: float | None = None
-    monthly_limit_cents: float | None = None
-    used_cents: float | None = None
-    period_start: str | None = None
     period_end: str | None = None
-    billing_period_start: str | None = None
     billing_period_end: str | None = None
-    prepaid_balance: float | None = None
-    on_demand_cap: float | None = None
-    on_demand_used: float | None = None
     partial: bool = False
     failed_windows: list[str] = Field(default_factory=list)
     observed_at: datetime
+    weekly_observed_at: datetime | None = None
+    monthly_observed_at: datetime | None = None
+    historical: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class GrokBillingObservation(GrokQuotaObservation):
+    monthly_limit_cents: float | None = None
+    used_cents: float | None = None
+    period_start: str | None = None
+    billing_period_start: str | None = None
+    prepaid_balance: float | None = None
+    on_demand_cap: float | None = None
+    on_demand_used: float | None = None
 
 
 class CursorSourceSetup(DashboardModel):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import date, datetime, timedelta, timezone
@@ -28,6 +29,8 @@ from app.modules.dashboard.pool import build_pool_summary
 from app.modules.dashboard.repository import DashboardRepository
 from app.modules.dashboard.schemas import (
     AutologinUnavailable,
+    DashboardGrokQuota,
+    DashboardGrokQuotas,
     DashboardMetricsComparison,
     DashboardMetricsComparisonPrevious,
     DashboardOverviewResponse,
@@ -41,6 +44,7 @@ from app.modules.dashboard.schemas import (
     WeeklyCreditPaceResponse,
 )
 from app.modules.dashboard.weekly_pace import DEMAND_WINDOW, FLEET_BURN_WINDOW, build_weekly_credit_pace
+from app.modules.model_sources.grok_quota import billing_view
 from app.modules.usage.builders import (
     ActivityCostSummary,
     ActivityMetricsSummary,
@@ -191,6 +195,7 @@ class DashboardService:
             autologin=await _signin_coverage(accounts),
             grok=await self._repo.grok_recovery_counts(now=now),
             grok_unsupported_models=None if redact_identity else await self._repo.unsupported_grok_models(now=now),
+            grok_quotas=None if redact_identity else await self._grok_quota_summary(),
         )
         secondary_minutes = usage_core.resolve_window_minutes("secondary", secondary_rows)
         primary_window_minutes = usage_core.resolve_window_minutes("primary", primary_rows)
@@ -260,6 +265,19 @@ class DashboardService:
                 trends=trends,
                 weekly_credit_pace=weekly_credit_pace,
             )
+
+    async def _grok_quota_summary(self) -> DashboardGrokQuotas | None:
+        rows = await self._repo.recent_grok_quotas()
+        accounts: list[DashboardGrokQuota] = []
+        for row in rows:
+            observation = billing_view(row.snapshot, row.last_refresh, row.sync)
+            if observation is None:
+                continue
+            item = DashboardGrokQuota.model_validate(observation, from_attributes=True)
+            if row.reference and re.fullmatch(r"[0-9a-f]{32}", row.reference):
+                item = item.model_copy(update={"reference": row.reference[:8]})
+            accounts.append(item)
+        return DashboardGrokQuotas(total=rows[0].total, accounts=accounts) if accounts else None
 
     async def _range_activity(
         self, overview_timeframe: DashboardOverviewTimeframeConfig, now: datetime, earliest_activity_at: datetime | None

@@ -6,6 +6,12 @@ See [requirements](spec.md) and [Grok device authorization](../grok-auth/spec.md
 
 A source owns public names, prices and client-key assignments. Discovery is evidence about one credential generation. For example, when A reports `alpha` and B reports `beta`, a request for `grok/beta` can use B only. If B stops reporting `beta`, retaining its model row preserves operator settings but cannot qualify either account to serve it.
 
+## Quota evidence
+
+The [two quota windows](spec.md#requirement-operators-can-distinguish-weekly-and-monthly-grok-quota-observations) describe the last successful checks. For example, 75% weekly usage at 10:00 and 20% monthly usage at 09:00 leave 25% and 80% respectively. If the monthly check failed at 10:00, showing 10:00 on both would misstate how recently the plan and the monthly balance were confirmed.
+
+The snapshot row time dates the successful windows. Only a retained window needs an additional timestamp in the stored JSON. An older partial snapshot may lack it. A newer catalog success without a billing update, a different grant, or an unconfirmed catalog marks the observation as historical. The overview samples the three most recently updated rows once across all timeframes. The short reference matches the account inventory; no totals combine balances across subscriptions.
+
 ## Dashboard model coverage
 
 The [pool comparison](spec.md#requirement-operators-can-identify-grok-models-without-account-support) answers a different question from the preview for one account. For example, `grok/local` maps to `alpha` on accounts A and B. Pausing A leaves support on B. If B then loses `alpha` in a successful sync, the next overview lists `grok/local` even if neither account needs sign-in. Resuming A restores support while its grant and observation still match. A failed refresh alone does not erase the last success.

@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { canReviewGrokCatalog, isConfiguredGrokSource } from "@/features/provider-accounts/grok-access";
 import type { GrokSourceSetup } from "@/features/provider-accounts/schemas";
-import { formatDateTimeInline, formatPercentNullable } from "@/utils/formatters";
+import { formatDateTimeInline } from "@/utils/formatters";
 
 import { GrokCatalogReviewDialog } from "./grok-catalog-review-dialog";
+import { GrokQuotaDetails } from "./grok-quota-details";
 
 export function GrokSourceSetupControls({
   accountKey,
@@ -56,28 +57,7 @@ export function GrokSourceSetupControls({
             <p className="text-xs text-muted-foreground">{t("providerAccounts.grokSetup.assignKey")}</p>
           </>
         ) : null}
-        {setup.billing ? (
-          <div data-testid="grok-billing-observation" className="space-y-0.5 text-xs text-muted-foreground">
-            <p>{t("providerAccounts.grokSetup.billing.plan", {
-              plan: setup.billing.plan ?? t("providerAccounts.grokSetup.billing.unknown"),
-            })}</p>
-            {setup.billing.usagePercent !== null && setup.billing.usagePercent !== undefined ? (
-              <p>{t("providerAccounts.grokSetup.billing.weekly", {
-                value: formatPercentNullable(setup.billing.usagePercent, 1),
-              })}</p>
-            ) : null}
-            {setup.billing.usedPercent !== null && setup.billing.usedPercent !== undefined ? (
-              <p>{t("providerAccounts.grokSetup.billing.monthly", {
-                value: formatPercentNullable(setup.billing.usedPercent, 1),
-              })}</p>
-            ) : null}
-            {setup.billing.partial ? (
-              <p>{t("providerAccounts.grokSetup.billing.partial", {
-                windows: setup.billing.failedWindows.join(", "),
-              })}</p>
-            ) : null}
-          </div>
-        ) : null}
+        {setup.billing && <GrokQuotaDetails billing={setup.billing} />}
       </div>
       {canSync && permitted && status !== "syncing" && status !== "reauth_required" && (
         <div className="flex flex-wrap gap-1">

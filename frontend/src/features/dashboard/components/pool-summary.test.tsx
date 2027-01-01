@@ -84,6 +84,25 @@ describe("PoolSummary", () => {
     expect(screen.queryByRole("link", { name: /Grok/ })).toBeNull();
   });
 
+  it("shows the most recent Grok quota evidence only to the operator", () => {
+    const grokQuotas = { total: 4, accounts: [{
+      reference: "abcdef12", plan: "SuperGrok Heavy", previousPlan: "SuperGrok",
+      usagePercent: 0, usedPercent: 100, periodEnd: "2027-01-08", billingPeriodEnd: null,
+      observedAt: "2027-01-01T10:00:00Z", partial: false, failedWindows: [],
+    }] };
+    const view = renderWithProviders(<PoolSummary pool={{ ...pool, grokQuotas }} />);
+    expect(screen.getByText(/abcdef12/)).toBeVisible();
+    expect(screen.getByText("SuperGrok → SuperGrok Heavy")).toBeVisible();
+    expect(screen.getByText("Remaining: 100%")).toBeVisible();
+    expect(screen.getByText("Remaining: 0%")).toBeVisible();
+    expect(screen.getByRole("link", { name: "All Grok accounts" })).toHaveAttribute("href", "/accounts?provider=grok");
+    view.unmount();
+    useAuthStore.setState({ user: createSessionUser({ role: { id: "custom", slug: "custom", name: "Custom", kind: "custom" } }) });
+    renderWithProviders(<PoolSummary pool={{ ...pool, grokQuotas }} />);
+    expect(screen.queryByText(/abcdef12|SuperGrok/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "All Grok accounts" })).toBeNull();
+  });
+
   it("shows affected Grok models separately and opens the full provider list", () => {
     const grokUnsupportedModels = ["grok/alpha", "grok/local-name"];
     renderWithProviders(<PoolSummary pool={{ ...pool, grokUnsupportedModels }} />);

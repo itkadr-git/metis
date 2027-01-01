@@ -7,7 +7,7 @@ from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountStatus
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.autologin.relogin import AutoReloginCoverage
-from app.modules.dashboard.schemas import AutologinUnavailable, DashboardPoolSummary
+from app.modules.dashboard.schemas import AutologinUnavailable, DashboardGrokQuotas, DashboardPoolSummary
 from app.modules.model_sources.grok_recovery import GrokRecoveryCounts
 from app.modules.proxy.account_eligibility import account_access_token_expires_at, pool_routable
 
@@ -20,6 +20,7 @@ def build_pool_summary(
     encryptor: TokenEncryptor,
     autologin: AutoReloginCoverage | AutologinUnavailable,
     grok: GrokRecoveryCounts,
+    grok_quotas: DashboardGrokQuotas | None = None,
     grok_unsupported_models: list[str] | None = None,
 ) -> DashboardPoolSummary:
     by_id = {summary.account_id: summary for summary in summaries}
@@ -79,6 +80,7 @@ def build_pool_summary(
         grok_renewing_accounts=grok.renewing,
         grok_retry_accounts=grok.retry,
         grok_unsupported_models=grok_unsupported_models,
+        grok_quotas=grok_quotas,
         expired_subscription_accounts=expired,
         capacity_credits_primary=primary,
         capacity_credits_secondary=secondary,

@@ -21,22 +21,30 @@ export const PROVIDER_ACCOUNT_PROVIDERS = [
   { value: "github_copilot", labelKey: "providerAccounts.providers.githubCopilot" },
 ] as const;
 
-export const GrokBillingObservationSchema = z.object({
+export const GrokQuotaObservationSchema = z.object({
   plan: z.string().nullable(),
+  previousPlan: z.string().nullish(),
   usagePercent: z.number().nullable(),
   usedPercent: z.number().nullable(),
-  monthlyLimitCents: z.number().nullable(),
-  usedCents: z.number().nullable(),
-  periodStart: z.string().nullable(),
   periodEnd: z.string().nullable(),
-  billingPeriodStart: z.string().nullable(),
   billingPeriodEnd: z.string().nullable(),
-  prepaidBalance: z.number().nullable(),
-  onDemandCap: z.number().nullable(),
-  onDemandUsed: z.number().nullable(),
   partial: z.boolean(),
   failedWindows: z.array(z.string()),
   observedAt: z.iso.datetime({ offset: true }),
+  weeklyObservedAt: z.iso.datetime({ offset: true }).nullish(),
+  monthlyObservedAt: z.iso.datetime({ offset: true }).nullish(),
+  historical: z.boolean().optional(),
+});
+export type GrokQuotaObservation = z.infer<typeof GrokQuotaObservationSchema>;
+
+export const GrokBillingObservationSchema = GrokQuotaObservationSchema.extend({
+  monthlyLimitCents: z.number().nullable(),
+  usedCents: z.number().nullable(),
+  periodStart: z.string().nullable(),
+  billingPeriodStart: z.string().nullable(),
+  prepaidBalance: z.number().nullable(),
+  onDemandCap: z.number().nullable(),
+  onDemandUsed: z.number().nullable(),
 });
 
 export const GrokSourceSetupSchema = z.object({

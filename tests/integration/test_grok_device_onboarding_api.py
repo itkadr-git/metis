@@ -482,7 +482,7 @@ async def test_sync_merges_billing_windows_and_preserves_snapshot_after_failure(
     monkeypatch.setattr(grok_onboarding, "get_grok_billing_snapshot", unavailable)
     failed = await _sync(async_client, "manual-key")
     assert failed["status"] == "configured" and failed["models"] == [f"grok/{CATALOG_ID}"]
-    assert failed["billing"] == changed["billing"]
+    assert failed["billing"] == {**changed["billing"], "historical": True}
     assert "sensitive fixture" not in str(failed)
     async with SessionLocal() as session:
         rows = await session.execute(select(ProviderAccountBillingSnapshot.snapshot_json))

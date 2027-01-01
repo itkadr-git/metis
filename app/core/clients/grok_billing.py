@@ -29,7 +29,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any, Final
 
 import aiohttp
@@ -304,8 +306,8 @@ def _billing_snapshot_from_config(config: dict[str, Any]) -> GrokBillingSnapshot
     period = config.get("currentPeriod")
     period_start = period_end = None
     if isinstance(period, dict):
-        period_start = _period_stamp(period.get("start"))
-        period_end = _period_stamp(period.get("end"))
+        period_start = billing_period_stamp(period.get("start"))
+        period_end = billing_period_stamp(period.get("end"))
     snapshot = GrokBillingSnapshot(
         plan=_plan(monthly_limit),
         usage_percent=_finite_number(config.get("creditUsagePercent")),
@@ -314,8 +316,8 @@ def _billing_snapshot_from_config(config: dict[str, Any]) -> GrokBillingSnapshot
         used_cents=used,
         period_start=period_start,
         period_end=period_end,
-        billing_period_start=_period_stamp(config.get("billingPeriodStart")),
-        billing_period_end=_period_stamp(config.get("billingPeriodEnd")),
+        billing_period_start=billing_period_stamp(config.get("billingPeriodStart")),
+        billing_period_end=billing_period_stamp(config.get("billingPeriodEnd")),
         prepaid_balance=_money(config.get("prepaidBalance")),
         on_demand_cap=_money(config.get("onDemandCap")),
         on_demand_used=_money(config.get("onDemandUsed")),
@@ -402,14 +404,26 @@ def _finite_number(value: Any) -> float | None:
     return number
 
 
-def _period_stamp(value: Any) -> str | None:
-    """Accept only bounded printable period strings; anything else stays None."""
+def billing_period_stamp(value: object) -> str | None:
+    """Keep calendar days distinct from instants with an explicit UTC offset."""
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if not text or len(text) > _GROK_BILLING_MAX_STAMP_LENGTH or not text.isprintable():
+    if not text or len(text) > _GROK_BILLING_MAX_STAMP_LENGTH:
         return None
-    return text
+    try:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+            return date.fromisoformat(text).isoformat()
+        if re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?"
+            r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+            text,
+        ):
+            datetime.fromisoformat(text)
+            return text
+    except ValueError:
+        return None
+    return None
 
 
 def _response_status(resp: Any) -> int:

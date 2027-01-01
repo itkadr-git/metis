@@ -15,6 +15,7 @@ from app.db.models import (
     ApiKey,
     DashboardSettings,
     ProviderAccount,
+    ProviderAccountBillingSnapshot,
     ProviderAccountModelSync,
     RequestLog,
     UsageHistory,
@@ -69,6 +70,15 @@ def _store_trailing_demand(key: _TrailingDemandKey, deltas: dict[str, float], tt
 
 
 @dataclass(frozen=True, slots=True)
+class GrokQuotaRow:
+    snapshot: ProviderAccountBillingSnapshot
+    reference: str | None
+    last_refresh: datetime
+    sync: ProviderAccountModelSync | None
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
 class ApiKeyAttributionRow:
     api_key_id: str | None
     name: str
@@ -93,6 +103,25 @@ class DashboardRepository:
 
     async def unsupported_grok_models(self, *, now: datetime) -> list[str] | None:
         return await list_unsupported_grok_models(self._session, now=now)
+
+    async def recent_grok_quotas(self) -> list[GrokQuotaRow]:
+        billing = ProviderAccountBillingSnapshot
+        stmt = (
+            select(
+                billing,
+                ProviderAccount.request_log_ref,
+                ProviderAccount.last_refresh,
+                ProviderAccountModelSync,
+                func.count().over(),
+            )
+            .select_from(billing)
+            .join(ProviderAccount)
+            .outerjoin_from(ProviderAccount, ProviderAccountModelSync)
+            .where(billing.provider_key == "grok")
+            .order_by(billing.observed_at.desc(), billing.account_key)
+            .limit(3)
+        )
+        return [GrokQuotaRow(*row) for row in await self._session.execute(stmt)]
 
     async def grok_recovery_counts(self, *, now: datetime) -> GrokRecoveryCounts:
         stmt = (

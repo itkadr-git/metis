@@ -48,6 +48,22 @@ ROUTE = ResolvedUpstreamRoute(
 WEEKLY_URL = f"{GROK_CLI_CHAT_PROXY_BASE_URL}{GROK_BILLING_WEEKLY_PATH}"
 MONTHLY_URL = f"{GROK_CLI_CHAT_PROXY_BASE_URL}{GROK_BILLING_MONTHLY_PATH}"
 
+
+@pytest.mark.parametrize(
+    "value",
+    ["2028-02-29", "2027-01-02T03:04Z", "2027-01-02T03:04:05.001-05:30", "2027-01-02T03:04:05+08:00"],
+)
+def test_period_accepts_calendar_dates_or_explicit_offsets(value: str):
+    assert billing_module.billing_period_stamp(f" {value} ") == value
+
+
+@pytest.mark.parametrize(
+    "value", [None, 42, "private", "2027-02-29", "2027-01-02T03:04", "2027-01-02T24:00Z", "2027-01-02T03:04+00:60"]
+)
+def test_period_rejects_impossible_or_ambiguous_values(value: object):
+    assert billing_module.billing_period_stamp(value) is None
+
+
 WEEKLY_BODY = {
     "config": {
         "currentPeriod": {"type": "weekly", "start": "2026-01-05", "end": "2026-01-12"},

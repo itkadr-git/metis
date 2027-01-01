@@ -100,6 +100,7 @@ class SnapshotReader:
                 pool = summary.get("pool") if isinstance(summary, dict) else None
                 if isinstance(pool, dict):
                     pool.pop("grokUnsupportedModels", None)
+                    pool.pop("grokQuotas", None)
             if redact_identity:
                 for item in cast(list[dict[str, JsonValue]], result["accounts"]):
                     email = item.get("email")

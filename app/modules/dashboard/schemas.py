@@ -5,6 +5,7 @@ from typing import List, Literal
 
 from pydantic import Field
 
+from app.modules.account_providers.schemas import GrokQuotaObservation
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.read_snapshots.schemas import ReadSnapshotMetadata
 from app.modules.shared.schemas import DashboardModel
@@ -51,6 +52,15 @@ class DashboardMetricsComparison(DashboardModel):
 AutologinUnavailable = Literal["connector", "read_error"]
 
 
+class DashboardGrokQuota(GrokQuotaObservation):
+    reference: str | None = None
+
+
+class DashboardGrokQuotas(DashboardModel):
+    total: int = Field(ge=1)
+    accounts: list[DashboardGrokQuota] = Field(max_length=3)
+
+
 class DashboardPoolSummary(DashboardModel):
     total_accounts: int = Field(ge=0)
     active_accounts: int = Field(ge=0)
@@ -81,6 +91,7 @@ class DashboardPoolSummary(DashboardModel):
     grok_renewing_accounts: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     grok_retry_accounts: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     grok_unsupported_models: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    grok_quotas: DashboardGrokQuotas | None = Field(default=None, exclude_if=lambda value: value is None)
     expired_subscription_accounts: int = Field(ge=0)
     capacity_credits_primary: float = Field(ge=0)
     capacity_credits_secondary: float = Field(ge=0)

@@ -7,6 +7,7 @@ import { POOL_GROUPS, poolAvailability } from "@/features/accounts/pool-availabi
 import { STOP_REASONS } from "@/features/autologin/stop-reasons";
 import type { DashboardPoolSummary } from "@/features/dashboard/schemas";
 import { grantedScope, useAuthStore, useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
+import { GrokQuotaDetails } from "@/features/provider-accounts/components/grok-quota-details";
 import { canReviewGrokCatalog } from "@/features/provider-accounts/grok-access";
 import { useCanReadProviderInventory } from "@/features/provider-accounts/hooks/use-provider-inventory";
 import { cn } from "@/lib/utils";
@@ -72,6 +73,7 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
   const canReviewGrok = canReadProviders && grantedScope(permissions, "accounts:read") === "all"
     && canReviewGrokCatalog({ canWrite, permissions });
   const missingModels = canReviewGrok ? pool.grokUnsupportedModels : undefined;
+  const quotas = canReviewGrok ? pool.grokQuotas : undefined;
   const canAutologin = useCanOpenAutologin();
   const links: MetricLinks = {};
   if (canRead && canWrite) {
@@ -207,6 +209,28 @@ export function PoolSummary({ pool }: PoolSummaryProps) {
           )}
         </section>
       ))}
+      {quotas?.accounts.length ? (
+        <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 md:col-span-3" data-testid="grok-quota-summary">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className="text-sm font-semibold">{t("dashboard.pool.grokQuotas")}</h2>
+              <p className="text-xs text-muted-foreground">
+                {t("dashboard.pool.grokSample", { shown: quotas.accounts.length, total: quotas.total })}
+              </p>
+            </div>
+            <Link to="/accounts?provider=grok" className="text-xs font-medium text-primary underline underline-offset-4">
+              {t("dashboard.pool.grokInventory")}
+            </Link>
+          </div>
+          <ul className={cn("grid gap-4", quotas.accounts.length === 2 && "md:grid-cols-2", quotas.accounts.length === 3 && "lg:grid-cols-3")}>
+            {quotas.accounts.map((entry, index) => (
+              <li key={`${entry.reference}-${index}`} className="min-w-0">
+                <GrokQuotaDetails billing={entry} reference={entry.reference} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {grokProgress.some(([, count]) => count !== undefined) && (
         <section className="min-w-0 space-y-2 rounded-xl border bg-card px-4 py-3 md:col-span-3">
           <h2 className="text-sm font-semibold">{t("dashboard.pool.grokRecovery")}</h2>

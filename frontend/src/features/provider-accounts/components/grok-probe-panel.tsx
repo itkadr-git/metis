@@ -7,6 +7,8 @@ import { runGrokProbe } from "@/features/provider-accounts/api";
 import type { GrokProbeResponse } from "@/features/provider-accounts/schemas";
 import { formatDateTimeInline } from "@/utils/formatters";
 
+import { GrokQuotaDetails } from "./grok-quota-details";
+
 export function GrokProbePanel({
   accountKey,
   apiKeyId,
@@ -65,7 +67,7 @@ export function GrokProbePanel({
           <p className="break-all font-mono">
             {t("providerAccounts.grokProbe.id", { id: result.upstreamResponseId ?? result.probeId })}
           </p>
-          {result.billing?.plan && <p>{t("providerAccounts.grokSetup.billing.plan", { plan: result.billing.plan })}</p>}
+          {result.billing && <GrokQuotaDetails billing={result.billing} />}
           {result.errorCode && <p className="break-all">{t("providerAccounts.grokProbe.errorCode", { code: result.errorCode })}</p>}
         </div>
       )}

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { AccountAdditionalQuotaSchema, AccountSummarySchema } from "@/features/accounts/schemas";
 import type { AccountSummary } from "@/features/accounts/schemas";
-import { ProviderAccountRefSchema } from "@/features/provider-accounts/schemas";
+import { GrokQuotaObservationSchema, ProviderAccountRefSchema } from "@/features/provider-accounts/schemas";
 
 export { AccountAdditionalQuotaSchema, AccountSummarySchema };
 export type { AccountSummary };
@@ -195,6 +195,12 @@ const DashboardPoolSummarySchema = z.object({
   grokRenewingAccounts: OptionalPoolCountSchema,
   grokRetryAccounts: OptionalPoolCountSchema,
   grokUnsupportedModels: z.array(z.string().min(1)).optional(),
+  grokQuotas: z.object({
+    total: z.number().int().positive(),
+    accounts: z.array(GrokQuotaObservationSchema.extend({
+      reference: z.string().regex(/^[0-9a-f]{8}$/).nullable(),
+    })).max(3),
+  }).optional(),
   expiredSubscriptionAccounts: z.number().int().nonnegative(),
   capacityCreditsPrimary: z.number().nonnegative(),
   capacityCreditsSecondary: z.number().nonnegative(),
