@@ -202,6 +202,17 @@ class ProviderAccountView(DashboardModel):
     provider_account_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class GeminiWebProfileView(DashboardModel):
+    number: int
+    email: str
+    imported_at: datetime
+    status: Literal["unverified"] = "unverified"
+
+
+class GeminiWebProfilesResponse(DashboardModel):
+    profiles: list[GeminiWebProfileView]
+
+
 class ProviderAccountsResponse(DashboardModel):
     accounts: list[ProviderAccountView] = Field(default_factory=list)
     gemini_onboarding: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)

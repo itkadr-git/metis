@@ -26,7 +26,23 @@ Use `--accounts -` to read the dashboard response from standard input. Each UTF-
 - `unmatched`: no corresponding email was found. Check `accounts_without_email` before creating a new record: some existing accounts may lack a usable address.
 - `review_<state>`: one address matched on each side. Verify the owner and respect the stored state, including pauses and retirement. The comparison ignores case and surrounding spaces but preserves dots and plus suffixes.
 
-The [inventory review](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md) does not import or activate accounts. Confirm the Google identity with the owner, obtain separate approval for the API project and billing, and verify the model catalog before use.
+The [inventory review](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md) compares metadata only. For a one-time web profile transfer, use the next section. API project and billing checks apply separately to the Gemini API pilot.
+
+## Transfer Gemini Web profiles
+
+Run the [profile importer](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md#requirement-gemini-web-profile-transfer-is-an-explicit-atomic-operation) on the Metis host with its intended database and current schema. Supply the published `public/registry.json` (or `-` for stdin) and the canonical organization UUID verified independently. The input must contain 1–1,000 unique numbered profiles with plain email labels, up to 1 MiB. Keep browser directories, credentials and private registries out of the input.
+
+```bash
+codex-lb gemini-web-import --registry public/registry.json --company-id "$COMPANY_ID" --json
+```
+
+Review `newProfiles`, `existing` and `totalAfter`. To write the batch, repeat the command with `--apply` followed by the returned `digest`. This fingerprints the normalized assignments and organization. A repeat skips existing matches. On a conflict, verify the indicated profile numbers and addresses before reviewing the corrected input. Missing numbers stay in Metis. A change records aggregate counts in `gemini_web_profiles_imported`.
+
+Check `GET /api/provider-accounts/gemini-web-profiles` while signed in as a preset administrator with full account and conversation read permissions. The [local inventory](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md#requirement-imported-gemini-web-profiles-are-independently-readable) reads the Metis database alone. `unverified` means the number and address have been stored and web session availability still needs verification. No API project is required for this transfer.
+
+Include the web inventory in whole-database recovery planning. The account JSON export omits this separate table. A populated inventory blocks schema downgrade; rehearse rollback before applying the first batch.
+
+## Manual Gemini API records
 
 If `POST /api/provider-accounts/onboard` returns HTTP 409 with `gemini_identity_conflict`, check the Gemini account list for the existing email or a [reserved account key](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-api-reconnect-requires-a-specific-existing-generation). The server reserves `gemini-api-` followed by 32 lowercase hex digits. Resolve ownership with the operator before retrying a manual import.
 

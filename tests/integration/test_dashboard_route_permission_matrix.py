@@ -68,6 +68,7 @@ EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     ("GET", "/api/dashboard/overview"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/dashboard/projections"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/models"): PermissionRequirement(Permission.DASHBOARD_READ),
+    ("GET", "/api/provider-accounts/gemini-web-profiles"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/usage/summary"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/usage/history"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/usage/window"): PermissionRequirement(Permission.ACCOUNTS_READ),

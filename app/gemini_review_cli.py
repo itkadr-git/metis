@@ -95,14 +95,14 @@ def _hint(label: str | None) -> str | None:
     return value if value and is_valid_email(value) else None
 
 
-def _profiles(path: Path) -> dict[int, str | None]:
+def read_google_profiles(path: Path) -> tuple[str, dict[int, str | None]]:
     registry = _Registry.model_validate(_document(path))
     profiles: dict[int, str | None] = {}
     for row in registry.accounts:
         if row.n in profiles or row.n != row.account or row.url != f"{row.bridge}/acc/{row.n}":
             raise ValueError
         profiles[row.n] = _hint(row.label)
-    return profiles
+    return registry.company_id, profiles
 
 
 def _accounts(path: Path) -> list[ProviderAccountView]:
@@ -148,7 +148,7 @@ def run_review(registry: Path, accounts: Path, *, as_json: bool) -> None:
     if registry == accounts == Path("-"):
         raise SystemExit("Укажите - только для одного из параметров --registry и --accounts.")
     try:
-        profiles = _profiles(registry)
+        _, profiles = read_google_profiles(registry)
     except (OSError, ValueError):
         raise SystemExit("--registry: проверьте файл и формат опубликованного реестра Google AI.") from None
     try:

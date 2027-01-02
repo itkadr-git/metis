@@ -2966,6 +2966,19 @@ class ProviderAccount(Base):
     )
 
 
+class GeminiWebProfile(Base):
+    __tablename__ = "gemini_web_profiles"
+    __table_args__ = (
+        CheckConstraint("number BETWEEN 1 AND 2147483647", name="ck_gemini_web_profile_number"),
+        UniqueConstraint("email", name="uq_gemini_web_profile_email"),
+    )
+
+    number: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    company_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    imported_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 class CopilotSessionRecord(Base):
     __tablename__ = "copilot_sessions"
     __table_args__ = (

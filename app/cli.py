@@ -41,6 +41,17 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     review.add_argument("--accounts", type=Path, required=True, help="Список учёток Gemini из панели (JSON).")
     review.add_argument("--json", action="store_true", help="Вывести результат в формате JSON.")
 
+    web_import = subparsers.add_parser(
+        "gemini-web-import",
+        help="Проверить и перенести номера и адреса профилей Gemini Web в Metis.",
+        formatter_class=_CliHelpFormatter,
+        allow_abbrev=False,
+    )
+    web_import.add_argument("--registry", type=Path, required=True, help="Реестр Google AI или - для stdin.")
+    web_import.add_argument("--company-id", required=True, help="Ожидаемый UUID организации.")
+    web_import.add_argument("--apply", metavar="DIGEST", help="Записать набор по отпечатку из предпросмотра.")
+    web_import.add_argument("--json", action="store_true", help="Вывести результат в формате JSON.")
+
     codex_sessions = subparsers.add_parser(
         "codex-sessions",
         help="Manage local Codex session metadata.",
@@ -181,6 +192,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         from app.gemini_review_cli import run_review
 
         run_review(args.registry, args.accounts, as_json=args.json)
+        return
+
+    if args.command == "gemini-web-import":
+        from app.gemini_web_import_cli import run_import
+
+        run_import(args.registry, args.company_id, apply=args.apply, as_json=args.json)
         return
 
     if args.command == "codex-sessions":

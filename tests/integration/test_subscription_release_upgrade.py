@@ -34,6 +34,7 @@ from tests.integration.test_provider_accounts_migration import (
     COPILOT_USAGE_REVISION,
     CURRENT_HEAD,
     EXPECTED_COLUMNS,
+    GEMINI_WEB_REVISION,
     MODEL_CAPABILITIES_REVISION,
     OPTIONAL_REFRESH_REVISION,
     OWNER_REVISION,
@@ -55,8 +56,10 @@ RELEASE_REVISIONS = (
     COPILOT_OAUTH_REVISION,
     COPILOT_SESSIONS_REVISION,
     COPILOT_USAGE_REVISION,
+    GEMINI_WEB_REVISION,
 )
 RELEASE_TABLES = {
+    "gemini_web_profiles",
     "provider_account_billing_snapshots",
     "copilot_sessions",
     "provider_account_model_sync",

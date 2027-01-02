@@ -4,4 +4,10 @@
 
 For example, profile 17 can have the same normalized email as a paused Gemini account. Review reports 17 under `review_paused` and preserves the operator's pause. Two profiles sharing that email both require manual investigation. A record missing an email can hide a possible counterpart, so a missing match alone cannot justify creating another account.
 
-Labels and dashboard metadata are hints. The owner must confirm the Google identity separately. The [release boundary](../subscription-release-scope/spec.md) and [Gemini API project requirements](../model-source-routing/spec.md#requirement-gemini-api-calls-require-explicit-project-authority) govern subsequent use. The operator instructions are in the [database guide](../../../docs/database.md#review-google-ai-profiles).
+Labels and dashboard metadata are hints. The owner must confirm the Google identity separately. The [Gemini API project requirements](../model-source-routing/spec.md#requirement-gemini-api-calls-require-explicit-project-authority) apply to API dispatch. They are separate from web profile transfer.
+
+## Local Gemini Web inventory
+
+[One-time transfer](spec.md#requirement-gemini-web-profile-transfer-is-an-explicit-atomic-operation) accepts the public metadata snapshot. The preview fingerprint covers the organization and sorted number/address assignments. A later run can append profiles or repeat the same assignments. If profile 17 reappears with a different address, the entire batch fails: manually reconcile the source before previewing it again. A smaller input never retires missing profiles.
+
+[Local reads](spec.md#requirement-imported-gemini-web-profiles-are-independently-readable) use only the Metis database. The importer drops the old service addresses. No browser data is involved. The table is separate from routable grants and the [release boundary](../subscription-release-scope/spec.md) still governs sign-in and serving. See the [operator instructions](../../../docs/database.md#transfer-gemini-web-profiles).

@@ -33,9 +33,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
-from app.core.auth.dashboard_access import DashboardPrincipal, Permission
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission, PresetRoleSlug
 from app.core.auth.dependencies import (
     require_dashboard_admin_access,
+    require_dashboard_permission,
     require_dashboard_write_access,
     set_dashboard_error_format,
     validate_dashboard_session,
@@ -66,6 +67,7 @@ from app.modules.account_providers.errors import (
     ProviderStateTransitionError,
     UnknownProviderError,
 )
+from app.modules.account_providers.gemini_web_profiles import list_web_profiles
 from app.modules.account_providers.onboarding import (
     DuplicateProviderAccountIdentityError,
     IncompleteProviderAccountCredentialsError,
@@ -86,6 +88,8 @@ from app.modules.account_providers.schemas import (
     CursorLoginStartResponse,
     CursorLoginSuccess,
     CursorUsageView,
+    GeminiWebProfilesResponse,
+    GeminiWebProfileView,
     GrokProbeRequest,
     GrokProbeResponse,
     ProviderAccountDeleteResponse,
@@ -223,6 +227,23 @@ async def list_provider_accounts(
         if account.source_setup is not None and principal.has(Permission.ACCOUNTS_WRITE):
             account.provider_account_ref = row.request_log_ref
     return ProviderAccountsResponse(accounts=accounts, gemini_onboarding=True if gemini_setups is not None else None)
+
+
+@router.get("/gemini-web-profiles", response_model=GeminiWebProfilesResponse)
+async def list_gemini_web_profiles(
+    response: Response,
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)),
+    session: AsyncSession = Depends(get_session),
+) -> GeminiWebProfilesResponse:
+    if not principal.user_id or principal.role_slug != PresetRoleSlug.ADMIN.value:
+        raise DashboardPermissionError("Sign in as a dashboard administrator.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return GeminiWebProfilesResponse(
+        profiles=[
+            GeminiWebProfileView(number=row.number, email=row.email, imported_at=row.imported_at)
+            for row in await list_web_profiles(session)
+        ]
+    )
 
 
 @router.get("/activations", response_model=ProviderActivationsResponse)
