@@ -1,4 +1,4 @@
-"""One Gemini generateContent outcome for streamed and buffered Responses."""
+"""Responses encoding shared by Gemini API and web text exchanges."""
 
 from __future__ import annotations
 
@@ -176,47 +176,40 @@ def _blocked(data: Mapping[str, JsonValue]) -> bool:
     return bool(data.get("blockReason")) or any(is_json_mapping(r) and r.get("blocked") for r in ratings)
 
 
-class GeminiResponsesProjector:
+class _GeminiResponseWriter:
     def __init__(
         self,
-        history: GeminiToolHistory,
-        turn: GeminiToolTurn,
+        public_model: str,
         usage_holder: SourceUsageHolder,
         *,
         clock: Clock = REAL_CLOCK,
-        inspect_raster: InspectGeminiRaster | None = None,
+        parallel: bool = False,
+        tool_choice: JsonValue = "none",
     ) -> None:
-        self._image = GeminiImageResult(inspect_raster) if turn.image_operation else None
-        self._history = history
-        self._turn = turn
+        self._public_model = public_model
+        self._parallel = parallel
+        self._tool_choice = tool_choice
         self._holder = usage_holder
         self._parser = SourceStreamUsageParser(usage_holder, response_shape="responses")
         self._response_id = f"resp_{uuid4().hex}"
         self._created_at = int(clock.time())
         self._message_id = f"msg_{uuid4().hex}"
-        self._native_id: str | None = None
-        self._parts: list[JsonValue] = []
-        self._bytes = 0
         self._sequence = 0
         self._text: list[str] = []
-        self._has_calls = False
-        self._reason: str | None = None
         self._usage: _Event | None = None
-        self._image_cost: Decimal | None = None
         self._terminal: _Event | None = None
-        self.tool_step: GeminiToolStep | None = None
 
     def _response(self, status: str, output: list[_Event], failure: SourceTerminalFailure | None = None) -> _Event:
         return {
             "id": self._response_id,
             "object": "response",
             "created_at": self._created_at,
-            "model": self._turn.scope.public_model,
+            "model": self._public_model,
             "status": status,
             "output": [*output],
-            "parallel_tool_calls": self._turn.parallel,
+            "parallel_tool_calls": self._parallel,
             "tools": [],
-            "tool_choice": self._turn.functions.choice,
+            "tool_choice": self._tool_choice,
             "usage": None if status == "in_progress" else self._usage,
             "error": _error(failure) if failure else None,
             "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
@@ -249,10 +242,95 @@ class GeminiResponsesProjector:
             return []
         self._terminal = self._response("failed", [], failure)
         self._holder.terminal_failure = failure
-        self._image = None
-        self._parts.clear()
         self._text.clear()
         return self._emit([{"type": "response.failed", "response": self._terminal}])
+
+    def _append_text(self, text: str, events: list[_Event]) -> None:
+        if not self._text:
+            events.extend(_open_text(self._message_id, 0))
+        self._text.append(text)
+        events.append(
+            {
+                "type": "response.output_text.delta",
+                "item_id": self._message_id,
+                "output_index": 0,
+                "content_index": 0,
+                "delta": text,
+            }
+        )
+
+    def completion(self) -> SourceResponsesCompletion:
+        failure = self._holder.terminal_failure
+        if failure is not None or self._terminal is None:
+            failure = failure or _TRUNCATED
+            raise ModelSourceForwardingError(
+                status_code=failure.status_code, payload={"error": _error(failure)}, upstream_status_code=200
+            )
+        return SourceResponsesCompletion(
+            payload=deepcopy(self._terminal),
+            usage=self._holder.usage,
+            timings=self._holder.timings,
+            upstream_status_code=200,
+        )
+
+
+class GeminiTextProjector(_GeminiResponseWriter):
+    """Keep the success terminal separate until the last delivery guard has passed."""
+
+    async def _deliver(self, events: list[_Event], write: Callable[[bytes], Awaitable[None]]) -> None:
+        frames = self._encode(events)
+        for frame, event in zip(frames, events, strict=True):
+            await write(frame)
+            self._observe([event])
+
+    async def append(self, delta: str, write: Callable[[bytes], Awaitable[None]]) -> None:
+        events: list[_Event] = []
+        self._append_text(delta, events)
+        await self._deliver(events, write)
+
+    async def complete(self, write: Callable[[bytes], Awaitable[None]]) -> SourceResponsesCompletion:
+        item = gemini_message("".join(self._text), self._message_id)
+        terminal = self._response("completed", [item])
+        events = _item_events(item, 0, text_open=True)
+        events.append({"type": "response.completed", "response": terminal})
+        await self._deliver(events, write)
+        self._terminal = terminal
+        self._text.clear()
+        return self.completion()
+
+
+class GeminiResponsesProjector(_GeminiResponseWriter):
+    def __init__(
+        self,
+        history: GeminiToolHistory,
+        turn: GeminiToolTurn,
+        usage_holder: SourceUsageHolder,
+        *,
+        clock: Clock = REAL_CLOCK,
+        inspect_raster: InspectGeminiRaster | None = None,
+    ) -> None:
+        super().__init__(
+            turn.scope.public_model,
+            usage_holder,
+            clock=clock,
+            parallel=turn.parallel,
+            tool_choice=turn.functions.choice,
+        )
+        self._image = GeminiImageResult(inspect_raster) if turn.image_operation else None
+        self._history = history
+        self._turn = turn
+        self._native_id: str | None = None
+        self._parts: list[JsonValue] = []
+        self._bytes = 0
+        self._has_calls = False
+        self._reason: str | None = None
+        self._image_cost: Decimal | None = None
+        self.tool_step: GeminiToolStep | None = None
+
+    def fail(self, failure: SourceTerminalFailure) -> list[bytes]:
+        self._image = None
+        self._parts.clear()
+        return super().fail(failure)
 
     def feed(self, data: Mapping[str, JsonValue]) -> list[bytes]:
         if self._terminal is not None:
@@ -339,18 +417,7 @@ class GeminiResponsesProjector:
                 if not isinstance(thought, bool):
                     raise GeminiProjectionError()
                 if text and not thought and not self._has_calls:
-                    if not self._text:
-                        events.extend(_open_text(self._message_id, 0))
-                    self._text.append(text)
-                    events.append(
-                        {
-                            "type": "response.output_text.delta",
-                            "item_id": self._message_id,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "delta": text,
-                        }
-                    )
+                    self._append_text(text, events)
             else:
                 raise GeminiProjectionError()
             self._parts.append(part)
@@ -448,17 +515,3 @@ class GeminiResponsesProjector:
             except ClientPayloadError:
                 return self.fail(_INVALID)
         return self._publish(batch)
-
-    def completion(self) -> SourceResponsesCompletion:
-        failure = self._holder.terminal_failure
-        if failure is not None or self._terminal is None:
-            failure = failure or _TRUNCATED
-            raise ModelSourceForwardingError(
-                status_code=failure.status_code, payload={"error": _error(failure)}, upstream_status_code=200
-            )
-        return SourceResponsesCompletion(
-            payload=deepcopy(self._terminal),
-            usage=self._holder.usage,
-            timings=self._holder.timings,
-            upstream_status_code=200,
-        )

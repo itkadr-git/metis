@@ -288,3 +288,11 @@ In the key editor, select the Cursor source explicitly. Keep any existing source
 The [routing contract](spec.md) distinguishes configuration from discovery. For example, the key editor can offer a configured `cursor/fast` alias for `alpha` even when its only owner is paused. The client sees that alias once an eligible grant reports `alpha`. A reconnect replaces only that owner's observation. The pool verifies the model and grant again after resolving the route. No operator mapping or client policy is removed when a model disappears from the inventory.
 
 A fresh installation gets the managed source with the first verified inventory. A deleted source leaves a binding with no target; reconnecting does not recreate it. Existing manual configurations remain under operator control. Resolve ambiguous configurations and review disabled aliases in the source editor.
+
+## Gemini Web text
+
+The [text exchange](spec.md#requirement-gemini-web-text-advances-only-confirmed-conversations) sits between a source of decoded snapshots and the shared Responses writer. It runs locally with an injected source. The [profile inventory](../provider-inventory-review/spec.md) records identities separately from authorization and live transport.
+
+For example, `При`, `При`, `Привет` produces the additions `При`, `вет`. A revision of already sent characters cannot be expressed as an addition. A failure ends that reply, leaving the previous confirmed position available for a retry. The full answer comes from the same visible text as the stream. Usage stays unknown when the source supplies no counters.
+
+Each conversation holds a digest of the ordered user and assistant text and a private, immutable set of continuation identifiers. The source receives only the new question and the preceding position. A successful return from the terminal writer acknowledges handoff; buffered delivery commits at collection. A failed write discards the pending position. Independent conversations, new profile generations and client sessions have distinct owners.
