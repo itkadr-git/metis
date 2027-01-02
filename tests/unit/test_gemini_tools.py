@@ -266,16 +266,21 @@ def test_scope_tracks_current_source_and_key_policy() -> None:
         assigned_source_ids=["src", "other"],
     )
 
-    def scope(current: ApiKeyData) -> GeminiToolScope:
+    def scope(current: ApiKeyData, generation: bytes = b"original") -> GeminiToolScope:
         return GeminiToolScope.for_key(
             current,
             owner=_OWNER,
+            key_generation=generation,
             source_id="src",
             public_model="gemini/test",
             upstream_model="test",
             session_id="thread",
         )
 
+    assert scope(key) == scope(replace(key, name="renamed"))
+    assert scope(key) != scope(key, b"rotated")
+    with pytest.raises(ClientPayloadError):
+        scope(key, b"")
     assert scope(key) == scope(replace(key, assigned_source_ids=["other", "src"]))
     assert scope(key) != scope(replace(key, assigned_source_ids=["src"]))
     for change in (

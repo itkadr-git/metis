@@ -90,6 +90,7 @@ class GeminiApiAccess:
     key: ApiKeyData
     source: ModelSource
     approved_api_project: str | None
+    key_generation: bytes
     catalog_at: datetime | None = None
 
 
@@ -174,6 +175,7 @@ class _Guard:
                 current = GeminiToolScope.for_key(
                     access.key,
                     owner=scope.owner,
+                    key_generation=access.key_generation,
                     source_id=scope.source_id,
                     public_model=scope.public_model,
                     upstream_model=scope.upstream_model,

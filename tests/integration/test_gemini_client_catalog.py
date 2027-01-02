@@ -7,6 +7,7 @@ import pytest
 from aiohttp import web
 from sqlalchemy import delete, select, update
 
+from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.model_registry import get_model_registry
 from app.db.models import (
     ApiKeyLimit,
@@ -16,6 +17,8 @@ from app.db.models import (
     ModelSourceModel,
     RequestLog,
 )
+from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.api_keys.service import ApiKeysService
 from app.modules.model_sources import gemini_transport as transport
 from app.modules.model_sources.catalog import list_gemini_catalog_models
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
@@ -32,8 +35,9 @@ from tests.integration.test_gemini_project_source import project as project
 from tests.integration.test_gemini_settlement import _limit
 from tests.integration.test_gemini_transport import _ACCOUNT, _METADATA, _NAME, _NATIVE, _PROJECT, _USAGE, _code
 from tests.integration.test_gemini_transport import case as case
-from tests.integration.test_gemini_vision_check import _answer
+from tests.integration.test_gemini_vision_check import _answer, _image
 from tests.integration.test_gemini_vision_check import _check as _read_check
+from tests.integration.test_gemini_vision_check import _send as _read
 from tests.integration.test_gemini_vision_check import label as label
 from tests.simulation.virtual_time import VirtualClock
 from tests.unit.test_account_provider_serving import encryptor as encryptor
@@ -181,6 +185,48 @@ async def test_client_discovery_keeps_project_and_key_separate(case, projects, s
         await session.commit()
     assert await list_gemini_catalog_models(first, _KEY) == []
     assert (await list_gemini_catalog_models(second, _KEY))[0].slug == _NAME
+
+
+async def test_rotation_requires_fresh_read_generation_and_edit_checks(
+    case, project, session_factory, monkeypatch, label
+):
+    model = GeminiModel(_NAME, vision=True, image_generation=True, image_edit=True)
+    await _key(session_factory, await project.configure((GeminiMapping(model, _NATIVE),)))
+    calls = []
+
+    async def provider(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return web.json_response(_METADATA)
+        body = await request.json()
+        if "responseModalities" not in body["generationConfig"]:
+            return _answer(label, False)
+        edit = len(body["contents"][0]["parts"]) == 2
+        return web.json_response(_event(_inline(_sample("blue" if edit else "red"))) | _USAGE)
+
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
+        assert await _read_check(case, project) == "verified"
+        for operation in ("generation", "edit"):
+            assert await _check(case, project, operation) == "verified"
+        (before,) = await project.discover(_KEY)
+        assert before.image_input == before.image_generation == before.image_edit == "verified"
+        async with session_factory() as session:
+            await ApiKeysService(ApiKeysRepository(session)).regenerate_key(_KEY)
+        (after,) = await project.discover(_KEY)
+        assert after.image_input == after.image_generation == after.image_edit == "check_required"
+        with pytest.raises(ClientPayloadError) as pending:
+            await _read(case, project, _image())
+        assert pending.value.code == "gemini_vision_check_required"
+        for original in (None, "data:image/png;base64," + _sample()):
+            with pytest.raises(ClientPayloadError) as blocked:
+                async with _send(case, project, original=original):
+                    pytest.fail("reused a previous credential's image check")
+            assert blocked.value.code == "gemini_image_check_required"
+        assert calls == ["GET", "POST"] * 3
+        assert await _read_check(case, project) == "verified"
+        (fresh,) = await project.discover(_KEY)
+        assert fresh.vision and fresh.image_generation == fresh.image_edit == "check_required"
 
 
 @pytest.mark.parametrize("streaming", [False, True])

@@ -110,6 +110,7 @@ async def case(session_factory, encryptor, request: pytest.FixtureRequest) -> As
     scope = GeminiToolScope.for_key(
         key,
         owner=owner,
+        key_generation=b"client-generation",
         source_id=gemini_source_id(_PROJECT),
         public_model=_NAME,
         upstream_model=_NATIVE,
@@ -135,7 +136,7 @@ async def case(session_factory, encryptor, request: pytest.FixtureRequest) -> As
         ProviderServingPool(session_factory, encryptor),
         scope,
         GeminiToolHistory(),
-        GeminiApiAccess(key, source, _PROJECT),
+        GeminiApiAccess(key, source, _PROJECT, key_generation=b"client-generation"),
     )
     yield result
     await result.assert_free()
@@ -295,6 +296,7 @@ async def test_local_refusal_before_lookup(case, monkeypatch, problem, code):
     [
         ("project_changed", "gemini_access_changed"),
         ("key_revoked", "gemini_access_changed"),
+        ("key_rotated", "gemini_access_changed"),
         ("disabled", "gemini_access_changed"),
         ("approval", "gemini_api_not_approved"),
         ("mismatch", "gemini_model_mismatch"),
@@ -328,6 +330,11 @@ async def test_lookup_and_authorization_fail_closed(case, session_factory, encry
                 )
         elif problem == "key_revoked":
             case.access = replace(case.access, key=replace(case.access.key, is_active=False))
+        elif problem == "key_rotated":
+            case.access = replace(
+                case.access,
+                key_generation=b"rotated",
+            )
         elif problem == "disabled":
             case.access.source.models[0].supports_streaming = False
         elif problem == "approval":

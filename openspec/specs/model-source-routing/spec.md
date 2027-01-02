@@ -850,6 +850,26 @@ Internal Gemini discovery and dispatch SHALL use the intersection of explicit pr
 - **WHEN** the selected mapping or permission is revoked during a streamed response
 - **THEN** the result fails without exposing a signed tool step
 
+### Requirement: Gemini turns belong to one client key generation
+
+Internal Gemini dispatch SHALL bind a selected turn to the current client credential generation as well as its key ID and access policy. Replacing the credential MUST invalidate the old selection at the next authorization check, even with identical assignments. Signed continuations, local conversation observations and image verification MUST be isolated by generation. The generation MUST stay private.
+
+#### Scenario: Key rotation during model lookup
+
+- **WHEN** the key is regenerated while Gemini model metadata is being retrieved
+- **THEN** the adapter refuses the old turn before transmitting the conversation, releases the unused reservation and returns capacity
+
+#### Scenario: Key rotation during settlement
+
+- **WHEN** the key is regenerated after settlement commits and before publication
+- **THEN** the client receives one failure without a successful terminal or signed call and the original debit stands exactly once
+
+#### Scenario: A replacement key uses the same session
+
+- **WHEN** the replacement credential retains the same key ID, assignments, project, model and session
+- **THEN** the old signed step cannot be replayed and image reading, generation and editing each require fresh evidence
+- **AND** a permitted fresh turn starts a distinct local conversation while retaining provider-reported cache usage
+
 ### Requirement: Internal Gemini project dispatch owns settlement and signed continuations
 
 Internal Gemini dispatch SHALL claim capacity and enforce key limits before upstream I/O. It SHALL settle at most once. Signed calls require clean STOP, confirmed applicable settlement and renewed access on the original lease. Unconfirmed settlement, cancellation before publication, expired history or access loss MUST prevent success and tool issuance. All exits SHALL free capacity and attempt one log per admitted dispatch. Public Gemini routing MUST stay closed.

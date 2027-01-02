@@ -99,14 +99,16 @@ class GeminiToolScope:
         key: ApiKeyData,
         *,
         owner: ServingOwner,
+        key_generation: bytes,
         source_id: str,
         public_model: str,
         upstream_model: str,
         session_id: str,
     ) -> GeminiToolScope:
-        if not cls.permits(key, owner, source_id, public_model):
+        if not key_generation or not cls.permits(key, owner, source_id, public_model):
             raise _invalid("model")
         assignments = (
+            key_generation.hex(),
             sorted(set(key.assigned_source_ids)),
             sorted(set(key.assigned_account_ids)) if key.account_assignment_scope_enabled else None,
             sorted(set(key.allowed_models or [])),

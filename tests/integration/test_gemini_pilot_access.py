@@ -4,6 +4,8 @@ import asyncio
 import json
 from datetime import datetime
 
+import httpx2
+import openai
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, update
@@ -14,6 +16,7 @@ from app.db.models import (
     ApiKey,
     ApiKeyLimit,
     ApiKeyModelSourceAssignment,
+    ApiKeyUsageReservation,
     AuditLog,
     DashboardUser,
     ModelSource,
@@ -125,6 +128,29 @@ async def test_temporary_discovery_is_scoped_revocable_and_preserves_ordinary_ke
             (record,) = (await db.scalars(select(AuditLog).where(AuditLog.action == action))).all()
             for private in (_SUBJECT, _PROJECT, key["key"], confirm["ref"], body["accountKey"]):
                 assert private not in str(record.details)
+
+
+async def test_sdk_catalog_grant_never_authorizes_generation(ready):
+    client, _, key, body = ready
+    await _grant(client, body)
+    transport = httpx2.ASGITransport(app=client._transport.app)
+    async with httpx2.AsyncClient(transport=transport, trust_env=False) as http:
+        sdk = openai.AsyncOpenAI(
+            base_url=_ORIGIN + "/api/gemini-pilot/v1", api_key=key["key"], http_client=http, max_retries=0
+        )
+        assert [model.id for model in (await sdk.models.list()).data] == [_PUBLIC]
+        for stream in (False, True):
+            with pytest.raises(openai.APIStatusError) as refused:
+                await sdk.responses.create(model=_PUBLIC, input="test", stream=stream)
+            assert refused.value.status_code in (404, 405)
+        rotated = await client.post(f"/api/api-keys/{key['id']}/regenerate")
+        assert rotated.status_code == 200
+        with pytest.raises(openai.AuthenticationError):
+            await sdk.models.list()
+        assert (await sdk.with_options(api_key=rotated.json()["key"]).models.list()).data == []
+    async with SessionLocal() as db:
+        assert await db.scalar(select(ApiKeyUsageReservation)) is None
+        assert await db.scalar(select(ApiKeyModelSourceAssignment)) is None
 
 
 async def test_ordinary_app_excludes_pilot_catalog(async_client):

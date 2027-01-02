@@ -223,6 +223,7 @@ class _Snapshot:
         return GeminiToolScope.for_key(
             self.access.key,
             owner=owner,
+            key_generation=self.access.key_generation,
             source_id=self.access.source.id,
             public_model=model,
             upstream_model=self.eligible[model].upstream,
@@ -320,7 +321,7 @@ class GeminiProjectSource:
         try:
             async with self.scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
                 async with self.session_factory() as session:
-                    key = await ApiKeysService(ApiKeysRepository(session)).get_key_by_id(key_id)
+                    key, generation = await ApiKeysService(ApiKeysRepository(session)).review_access(key_id)
                     if not key.source_assignment_scope_enabled or source_id not in key.assigned_source_ids:
                         return None
                     source = await session.get(ModelSource, source_id)
@@ -348,7 +349,7 @@ class GeminiProjectSource:
                     session.expunge_all()
                 if eligible:
                     await approved_gemini_project(self.owner, self.resolve_approved_project, self.scheduler)
-                return _Snapshot(GeminiApiAccess(key, source, project, catalog_at), eligible)
+                return _Snapshot(GeminiApiAccess(key, source, project, generation, catalog_at), eligible)
         except ApiKeyInvalidError:
             return None
         except (SQLAlchemyError, TimeoutError, ValueError, RecursionError):
@@ -424,11 +425,11 @@ class GeminiProjectSource:
         snapshot = await self._snapshot(scope.api_key_id)
         if snapshot is None or scope.public_model not in snapshot.eligible:
             return None
-        if snapshot.eligible[scope.public_model].upstream != scope.upstream_model:
+        current = snapshot.scope(self.owner, scope.public_model, scope.session_id)
+        if current != scope:
             return None
         if vision_check is not None:
-            current = snapshot.scope(self.owner, scope.public_model, scope.session_id)
-            if current != scope or snapshot.access.catalog_at is None:
+            if snapshot.access.catalog_at is None:
                 return None
             try:
                 key = self.vision_key(current, snapshot.access, vision_check.key.operation)

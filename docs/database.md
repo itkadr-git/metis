@@ -107,6 +107,10 @@ The equivalent administrative POST requests use the `/api/provider-accounts/gemi
 
 For `gemini_catalog_access_unavailable`, verify the current account and mapping, key restrictions, existing grants and permit. A source-restricted key must already allow the project source. A monetary limit requires configured text prices. The pilot has room for 64 pending and active decisions combined. Keep the same worker and session for preview and confirmation.
 
+### After rotating a Gemini client key
+
+Review and grant temporary catalog visibility again for the replacement key. For an independently approved internal Gemini integration, start a fresh conversation and repeat the image checks you need (reading, generation or editing). [Key rotation](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/model-source-routing/spec.md#requirement-gemini-turns-belong-to-one-client-key-generation) invalidates earlier signed tool steps. If an in-flight turn reports `gemini_access_changed`, check its usage record before retrying: a completed debit still counts.
+
 ### Check the catalog of a saved Gemini account
 
 In the private HTTPS pilot, open **Accounts → Gemini** and choose **[Check catalog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-pilot-administrators-can-refresh-a-saved-model-catalog)** on the active account. This requests model metadata using the current Google authorization and the approved project. The count covers models permitted for this account. The row lists only models with an enabled, compatible mapping. Check the client's temporary visibility separately.

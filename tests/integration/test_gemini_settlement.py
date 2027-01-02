@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi import Request
 from sqlalchemy import delete, select, update
 from starlette.requests import ClientDisconnect
 
+from app.core.openai.exceptions import ClientPayloadError
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
 from app.db.models import (
     ApiKeyLimit,
@@ -140,12 +142,86 @@ async def _serve(start, monkeypatch, *events):
 
 
 @pytest.mark.parametrize("stream", [False, True])
+async def test_rotation_during_metadata_lookup_withholds_contents(
+    case, project, limited, session_factory, monkeypatch, stream
+):
+    calls = []
+
+    async def provider(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            async with session_factory() as session:
+                await ApiKeysService(ApiKeysRepository(session)).regenerate_key(_KEY)
+            return web.json_response(_METADATA)
+        return web.Response(status=400)
+
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
+        with pytest.raises(ModelSourceForwardingError) as caught:
+            async with _open(case, project, _request(stream, v1=True)):
+                pytest.fail("stale selection")
+    assert calls == ["GET"]
+    assert caught.value.status_code == 403 and _code(caught.value) == "gemini_access_changed"
+    log, reservation, total = await _outcome(session_factory)
+    assert (log.status, log.error_code) == ("error", "gemini_access_changed")
+    assert (reservation.status, total) == ("released", 0)
+    await case.assert_free()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_rotation_separates_signed_calls_and_local_cache(
+    case, project, limited, session_factory, monkeypatch, stream, caplog
+):
+    caplog.set_level(logging.INFO, logger="app.modules.proxy.gemini_prefix")
+    calls = []
+
+    async def provider(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return web.json_response(_METADATA)
+        event = _event(_part()) | _USAGE
+        if stream:
+            return web.Response(text=format_sse_event(event), content_type="text/event-stream")
+        return web.json_response(event)
+
+    request = _request(stream, v1=True)
+    original, _ = await project.select(_KEY, _NAME, "local-session")
+    async with stub_source_upstreams() as start:
+        monkeypatch.setattr(transport, "_MODELS", f"{await start(provider)}/models")
+        async with _open(case, project, request) as exchange:
+            assert [frame async for frame in exchange.frames]
+            (call,) = exchange.projector.completion().payload["output"]
+        async with session_factory() as session:
+            await ApiKeysService(ApiKeysRepository(session)).regenerate_key(_KEY)
+        followup = request.model_copy(update={"input": [{"role": "user", "content": "hello"}, call, _result(call)]})
+        with pytest.raises(ClientPayloadError) as stale:
+            async with _open(case, project, followup):
+                pytest.fail("replayed signed call after rotation")
+        assert stale.value.code == "invalid_tool_call_history" and calls == ["GET", "POST"]
+        assert await project.resolve(original) is None
+        async with _open(case, project, request) as exchange:
+            assert [frame async for frame in exchange.frames]
+            (fresh,) = exchange.projector.completion().payload["output"]
+            assert fresh["call_id"] != call["call_id"]
+    assert calls == ["GET", "POST"] * 2
+    assert caplog.text.count("gemini_prefix history=first schema=first") == 2
+    async with session_factory() as session:
+        rows = list(await session.scalars(select(RequestLog).order_by(RequestLog.id)))
+        assert len(rows) == 2 and rows[0].conversation_id == original.conversation_ref()
+        assert rows[1].conversation_id and rows[1].conversation_id != rows[0].conversation_id
+        assert all(row.cached_input_tokens == 9 and row.cache_reported for row in rows)
+        assert list(await session.scalars(select(ApiKeyUsageReservation.status))) == ["finalized"] * 2
+        assert await session.scalar(select(ApiKeyLimit.current_value)) == 50
+
+
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
     "change,expected",
     [
         ("release", "usage_settlement_failed"),
         ("exception", "usage_settlement_failed"),
         ("revoke", "gemini_access_changed"),
+        ("rotate", "gemini_access_changed"),
         ("lease", "gemini_access_changed"),
         ("expire", "model_source_response_invalid"),
     ],
@@ -167,6 +243,9 @@ async def test_settlement_fence(case, project, limited, session_factory, monkeyp
             async with session_factory() as session:
                 await session.execute(delete(ApiKeyModelSourceAssignment))
                 await session.commit()
+        if change == "rotate":
+            async with session_factory() as session:
+                await ApiKeysService(ApiKeysRepository(session)).regenerate_key(_KEY)
         if change == "expire":
             clock.advance(2)
         if change == "lease":
