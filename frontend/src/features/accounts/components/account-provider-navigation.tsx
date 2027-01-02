@@ -11,13 +11,17 @@ type NavigationProps = {
   inventory: ProviderInventory;
   codexCount: number | undefined;
   scope: AccountScope;
+  webAccess: boolean;
   onChange: (scope: AccountScope) => void;
   search: string;
   onSearch: (value: string) => void;
 };
 
-export function AccountProviderNavigation({ inventory, codexCount, scope, onChange, search, onSearch }: NavigationProps) {
+export function AccountProviderNavigation({
+  inventory, codexCount, scope, webAccess, onChange, search, onSearch,
+}: NavigationProps) {
   const { t } = useTranslation();
+  const webSearch = webAccess && scope === "gemini";
   const { accounts, canRead, canWrite, offersOnboarding } = inventory;
   const total = codexCount !== undefined && accounts ? codexCount + accounts.length : undefined;
   const choices = [
@@ -46,11 +50,11 @@ export function AccountProviderNavigation({ inventory, codexCount, scope, onChan
               className="h-auto min-h-9 max-w-full gap-2 rounded-full px-3 whitespace-normal"
               onClick={() => { if (scope !== value) onChange(value); }}
             >
-              {label}
-              <span className={cn("rounded-full px-2 text-xs tabular-nums", scope === value ? "bg-white/20" : "bg-muted")}>
-                {count ?? "—"}
+              {label}{webAccess && value === "gemini" && " Web"}
+              <span className={cn("inline-flex items-center gap-1 rounded-full px-2 text-xs tabular-nums", scope === value ? "bg-white/20" : "bg-muted")}>
+                {webAccess && value === "gemini" && "API "}{count ?? "—"}
+                {locked && <span title={lockLabel}><LockKeyhole className="size-3" /><span className="sr-only">{lockLabel}</span></span>}
               </span>
-              {locked && <span title={lockLabel}><LockKeyhole className="size-3" /><span className="sr-only">{lockLabel}</span></span>}
             </Button>
           ))}
         </div>
@@ -59,8 +63,9 @@ export function AccountProviderNavigation({ inventory, codexCount, scope, onChan
         <div className="relative w-full min-w-0 sm:max-w-sm">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            aria-label={t("accounts.inventory.search")}
-            placeholder={t("accounts.list.searchPlaceholder")}
+            aria-label={t(webSearch ? "geminiWeb.search" : "accounts.inventory.search")}
+            placeholder={t(webSearch ? "geminiWeb.placeholder" : "accounts.list.searchPlaceholder")}
+            autoComplete="off"
             value={search}
             onChange={(event) => onSearch(event.target.value)}
             className="pl-9 pr-10"
@@ -73,7 +78,7 @@ export function AccountProviderNavigation({ inventory, codexCount, scope, onChan
           )}
         </div>
         <p className="text-sm text-muted-foreground" aria-live="polite">
-          {t("accounts.inventory.saved")}: <span className="font-medium text-foreground tabular-nums">
+          {t(webSearch ? "geminiWeb.apiCount" : "accounts.inventory.saved")}: <span className="font-medium text-foreground tabular-nums">
             {choices.find((item) => item.value === scope)?.count ?? "—"}
           </span>
         </p>

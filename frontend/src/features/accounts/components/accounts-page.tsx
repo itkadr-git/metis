@@ -40,7 +40,8 @@ import { ROUTING_STRATEGY_LABEL_KEYS } from "@/features/settings/routing-labels"
 import { normalizeStatus } from "@/utils/account-status";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
-import { useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
+import { geminiWebReader, useAuthStore, useCanOpenAutologin, usePermission } from "@/features/auth/hooks/use-auth";
+import { GeminiWebInventory } from "@/features/provider-accounts/components/gemini-web-inventory";
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { ProviderAccountRows } from "@/features/provider-accounts/components/provider-accounts-section";
 
@@ -68,6 +69,11 @@ function readAccountSortMode(): AccountSortMode {
 }
 
 export function AccountsPage() {
+  const webReader = useAuthStore(geminiWebReader);
+  return <AccountInventory key={webReader} webReader={webReader} />;
+}
+
+function AccountInventory({ webReader }: { webReader: string | null }) {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState("");
@@ -111,6 +117,7 @@ export function AccountsPage() {
   const showCodex = group ? !!poolRows?.length
     : (scope === "all" || scope === "codex") && (!issue || matching.codexRows?.length !== 0);
   const providerFirst = !!issue || !!search.trim() || !!inventory.error;
+  const webOperator = !issue && !openingConsole ? webReader : null;
   const listKey = `${scope}:${issue ?? "all"}:${group ?? ""}`;
   const providerRows = scope !== "codex" && (!issue || matching.providers?.length !== 0) && (
     <ProviderAccountRows
@@ -118,6 +125,7 @@ export function AccountsPage() {
       inventory={{ ...inventory, accounts: matching.providers }}
       provider={scope}
       issueFiltered={!!issue}
+      distinguishWeb={!!webOperator}
       search={search}
     />
   );
@@ -131,6 +139,7 @@ export function AccountsPage() {
         inventory={inventory}
         codexCount={accountsQuery.error ? undefined : accountsQuery.data?.length}
         scope={scope}
+        webAccess={!!webOperator}
         onChange={(next) => {
           const params = new URLSearchParams(searchParams);
           if (next === "all") params.delete("provider");
@@ -181,6 +190,9 @@ export function AccountsPage() {
             {t("common.actions.retry")}
           </Button>
         </AlertMessage>
+      )}
+      {scope === "gemini" && webOperator && (
+        <GeminiWebInventory operatorId={webOperator} search={search} />
       )}
       {providerFirst && providerRows}
       {showCodex && !accountsQuery.error && (

@@ -1016,6 +1016,7 @@ export const handlers = [
     return HttpResponse.json({ accounts: state.accounts });
   }),
   http.get("/api/provider-accounts", () => HttpResponse.json({ accounts: [] })),
+  http.get("/api/provider-accounts/gemini-web-profiles", () => HttpResponse.json({ profiles: [] })),
 
   http.post("/api/accounts/import", async () => {
     const sequence = state.accounts.length + 1;

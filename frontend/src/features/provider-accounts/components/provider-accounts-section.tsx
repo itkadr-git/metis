@@ -223,6 +223,7 @@ type SectionProps = {
   provider?: string;
   issueFiltered?: boolean;
   search?: string;
+  distinguishWeb?: boolean;
 };
 
 export function ProviderAccountsSection({ provider }: { provider?: string }) {
@@ -230,11 +231,13 @@ export function ProviderAccountsSection({ provider }: { provider?: string }) {
   return <ProviderAccountRows key={provider} inventory={inventory} provider={provider} />;
 }
 
-export function ProviderAccountRows({ inventory, provider = "all", search = "", issueFiltered = false }: SectionProps) {
+export function ProviderAccountRows({
+  inventory, provider = "all", search = "", issueFiltered = false, distinguishWeb = false,
+}: SectionProps) {
   const { t } = useTranslation();
   const { canRead, canWrite, geminiOperatorId, offersOnboarding } = inventory;
   const all = provider === "all";
-  const label = providerLabel(provider, t);
+  const label = distinguishWeb && provider === "gemini" ? "Gemini API" : providerLabel(provider, t);
   const canAdd = all || offersOnboarding(provider);
   const needle = search.trim().toLowerCase();
   const group = useMemo(() => (inventory.accounts ?? []).filter((row) => all || row.provider === provider),
@@ -355,6 +358,10 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-2/3" />
         </div>
+      ) : distinguishWeb && provider === "gemini" && !accounts.length ? (
+        <p className="text-sm text-muted-foreground">
+          {searching ? t("accounts.list.noMatches") : t("accounts.inventory.empty", { provider: label })}
+        </p>
       ) : searching && !accounts.length ? (
         <EmptyState icon={KeyRound} title={t("accounts.list.noMatches")} />
       ) : !accounts.length ? (

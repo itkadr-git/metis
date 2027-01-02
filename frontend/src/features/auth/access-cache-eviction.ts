@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { hasPermission, useAuthStore } from "@/features/auth/hooks/use-auth";
+import { geminiWebReader, hasPermission, useAuthStore } from "@/features/auth/hooks/use-auth";
 import { queryClient as defaultQueryClient } from "@/lib/query-client";
 
 /**
@@ -40,6 +40,9 @@ export function installAccessCacheEviction(client: QueryClient = defaultQueryCli
   return useAuthStore.subscribe((state, previous) => {
     if (previous.canWrite && !state.canWrite) {
       evictWriteOnlyQueries(client);
+    }
+    if (geminiWebReader(previous) !== geminiWebReader(state)) {
+      client.removeQueries({ queryKey: ["gemini-web-profiles"] });
     }
     const lostUsersManage =
       hasPermission(previous.permissions, "users:manage") && !hasPermission(state.permissions, "users:manage");

@@ -128,6 +128,14 @@ export function usePermission(permission: Permission): boolean {
   return useAuthStore((state) => hasPermission(state.permissions, permission));
 }
 
+export function geminiWebReader(state: AuthState): string | null {
+  const { user, permissions } = state;
+  return state.initialized && state.authenticated && state.role === "admin" && user?.role.kind === "preset"
+    && user.role.slug === "admin" && !state.mustChangePassword && !state.totpEnrollmentRequired
+    && grantedScope(permissions, "accounts:read") === "all" && grantedScope(permissions, "conversations:read") === "all"
+    ? user.id : null;
+}
+
 export function useIsPresetAdmin() {
   return useAuthStore((state) => state.authenticated && state.initialized && state.role === "admin"
     && (!state.user || (state.user.role.kind === "preset" && state.user.role.slug === "admin")));

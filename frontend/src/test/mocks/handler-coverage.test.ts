@@ -36,6 +36,9 @@ const EXPECTED_ENDPOINTS = [
 	"GET /api/conversations/:conversationId",
 	// accounts
 	"GET /api/accounts",
+	"GET /api/accounts/:accountId/routing-observation",
+	"GET /api/provider-accounts",
+	"GET /api/provider-accounts/gemini-web-profiles",
 	"POST /api/accounts/import",
 	"PATCH /api/accounts/:accountId",
 	"POST /api/accounts/:accountId/pause",
