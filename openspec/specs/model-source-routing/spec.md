@@ -1487,6 +1487,17 @@ The worker SHALL obtain the verified identity and expiry from its configured ses
 - **THEN** that generation MUST remain unusable even if the old evidence reappears, and the next cleanup sweep SHALL retire it
 - **AND** the worker MUST withhold further successful output and require a new handoff for a renewed grant
 
+#### Scenario: A failed turn loses its sign-in grant
+
+- **WHEN** an operation authorization returns or raises, and again when a text or image turn releases its profile on any exit
+- **THEN** the worker SHALL check the local grant before the next delivery or reuse and permanently invalidate that generation if confirmation is lost
+- **AND** release SHALL preserve the turn's outcome, including cancellation, and allow cleanup to close the client once
+
+#### Scenario: Only the operation is denied
+
+- **WHEN** a turn is refused while the same sign-in grant remains valid
+- **THEN** the profile SHALL remain usable for a later authorized turn without a new sign-in
+
 ### Requirement: The application owns the optional Gemini Web registry
 
 When configured with a trusted Gemini Web policy, the application SHALL create one registry per worker lifespan, check admission against process drain and periodically release expired or revoked sessions without overlapping sweeps. Without a policy it MUST NOT start this work. Supplying the policy MUST NOT expose new routes or initiate sign-in.

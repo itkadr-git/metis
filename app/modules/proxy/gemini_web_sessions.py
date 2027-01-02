@@ -262,17 +262,21 @@ class GeminiWebSessions:
                 raise gemini_error(_DENIED)
             yield binding
         finally:
-            binding.idle.set()
+            try:
+                self._active(binding)
+            finally:
+                binding.idle.set()
 
     async def _allowed(
         self, binding: _Binding, scope: GeminiWebScope, client: GeminiWebClient, operation: _Operation
     ) -> bool:
-        return (
-            client is binding.client
-            and self._active(binding)
-            and await self._authorize(scope, client, operation) is True
-            and self._active(binding)
-        )
+        if client is not binding.client or not self._active(binding):
+            return False
+        try:
+            allowed = await self._authorize(scope, client, operation)
+        finally:
+            active = self._active(binding)
+        return active and allowed is True
 
     async def respond(
         self,

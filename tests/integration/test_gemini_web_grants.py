@@ -205,6 +205,90 @@ async def test_replacement_during_a_turn_rejects_success_and_cannot_resurrect_ol
     await sessions.aclose()
 
 
+@pytest.mark.parametrize("outcome", ["denied", "error"])
+async def test_withdrawal_precedes_failure_notification(owner, outcome, monkeypatch, caplog):
+    client = Client()
+    scope = await owner.attach(client)
+    grant = owner.grants[client]
+
+    async def authorize(scope, client, operation):
+        owner.grants.pop(client)
+        if outcome == "error":
+            raise RuntimeError("private-decision")
+        return False
+
+    async def send(frame):
+        await client.write(frame)
+        if client.events[-1]["type"] == "response.failed":
+            owner.grants[client] = grant
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner.sessions, "_authorize", authorize)
+        with pytest.raises(ModelSourceForwardingError) as original:
+            await owner.sessions.respond(scope, _request("one"), send=send)
+    assert original.value.status_code == (502 if outcome == "error" else 403)
+    assert owner.grants[client] is grant and client.events[-1]["type"] == "response.failed"
+    assert "private-decision" not in str(original.value) + caplog.text
+    with pytest.raises(ModelSourceForwardingError) as stale:
+        await owner.sessions.image(scope, image(False, False))
+    assert stale.value.status_code == 403 and not client.chats
+    await owner.sessions.sweep_expired()
+    assert client.shutdowns == 1
+    await owner.sessions.aclose()
+
+
+@pytest.mark.parametrize("phase", ["text", "generation", "confirm", "cancel", "read"])
+async def test_grant_loss_at_release_prevents_reuse_without_disturbing_other_profiles(owner, phase, monkeypatch):
+    client, other = Client(), Client()
+    scope = await owner.attach(client)
+    neighbor = await owner.attach(other, 18)
+    grant = owner.grants[client]
+
+    async def deny(*args):
+        owner.grants.pop(client)
+        if phase == "cancel":
+            raise asyncio.CancelledError
+        return False
+
+    if phase == "read":
+        client.wait_read = asyncio.Event()
+        turn = asyncio.create_task(owner.sessions.respond(scope, _request("one", stream=False)))
+        try:
+            async with asyncio.timeout(3):
+                await client.wait_read.wait()
+            owner.grants.pop(client)
+        finally:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+        assert turn.cancelled() and client.closed == 1
+        client.wait_read = None
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(owner.sessions, "_confirm" if phase == "confirm" else "_authorize", deny)
+            if phase == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await owner.sessions.respond(scope, _request("one", stream=False))
+            else:
+                with pytest.raises(ModelSourceForwardingError) as original:
+                    if phase == "text":
+                        await owner.sessions.respond(scope, _request("one", stream=False))
+                    else:
+                        await owner.sessions.image(scope, image(False, True), send=client.send)
+                assert original.value.status_code == 403
+    assert client not in owner.grants and not client.sent
+    owner.grants[client] = grant
+    before = len(client.chats)
+    with pytest.raises(ModelSourceForwardingError) as stale:
+        await owner.sessions.respond(scope, _request("two", stream=False))
+    assert stale.value.status_code == 403 and len(client.chats) == before
+    await owner.sessions.sweep_expired()
+    assert client.shutdowns == 1 and not other.shutdowns
+    answer = await owner.sessions.respond(neighbor, _request("one", stream=False))
+    assert answer.payload["output"][0]["content"][0]["text"] == "first"
+    await owner.sessions.aclose()
+    assert client.shutdowns == other.shutdowns == 1
+
+
 async def test_issuer_failure_is_private_and_retired_evidence_cannot_be_submitted_again(owner, monkeypatch, caplog):
     c = Client()
     scope = await owner.attach(c)
