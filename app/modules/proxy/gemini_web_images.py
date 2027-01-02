@@ -7,7 +7,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
-from urllib.parse import urlsplit
 
 from anyio import to_thread
 
@@ -38,6 +37,7 @@ from app.modules.model_sources.gemini_web_text import GeminiWebScope, WebPositio
 from app.modules.proxy.gemini_input import verified_gemini_images
 from app.modules.proxy.gemini_output import GeminiImageRequest
 from app.modules.proxy.gemini_raster import inspect_gemini_raster
+from app.modules.proxy.gemini_web_media import read_gemini_web_media, require_media_session, validate_gemini_media_url
 from app.modules.proxy.images_service import images_response_from_responses, translate_responses_stream_to_images_stream
 from app.modules.proxy.inline_images import image_worker_limiter
 
@@ -113,25 +113,7 @@ def _reference(output: WebDriverOutput, client: WebImageClient, transport: objec
         or not image.image_id.strip()
     ):
         raise ValueError("Mismatched generated image")
-    url = image.url
-    if (
-        type(url) is not str
-        or len(url) > 8192
-        or not url.isascii()
-        or not url.isprintable()
-        or "\\" in url
-        or " " in url
-    ):
-        raise ValueError("Invalid image location")
-    parsed = urlsplit(url)
-    if (
-        parsed.scheme != "https"
-        or parsed.netloc != "lh3.googleusercontent.com"
-        or len(parsed.path) < 2
-        or parsed.fragment
-    ):
-        raise ValueError("Unexpected image location")
-    return WebImageRef(position, image.image_id, url)
+    return WebImageRef(position, image.image_id, validate_gemini_media_url(image.url))
 
 
 @asynccontextmanager
@@ -251,7 +233,7 @@ async def deliver_gemini_web_image(
     request: GeminiImageRequest,
     *,
     authorize: _Authorize,
-    read_media: _ReadMedia,
+    read_media: _ReadMedia | None = None,
     confirm_unmetered: _Confirm,
     send: Callable[[str], Awaitable[None]] | None = None,
     clock: Clock = REAL_CLOCK,
@@ -287,9 +269,15 @@ async def deliver_gemini_web_image(
                     raise ValueError("Invalid image original")
                 original = await to_thread.run_sync(b64decode, encoded, limiter=image_worker_limiter())
                 await check()
+            if read_media is None:
+                require_media_session(transport)
             ref = await _generate(client, transport, scope.upstream_model, request.prompt, original, scheduler)
-            await check()
-            raw = await _download(read_media(scope, ref), scheduler)
+            if read_media is None:
+                media = read_gemini_web_media(transport, ref.url, check, _MAX_MEDIA_BYTES)
+            else:
+                await check()
+                media = read_media(scope, ref)
+            raw = await _download(media, scheduler)
             if not raw or raw == original:
                 raise ValueError("Missing image change")
             response = await _format(raw, request)
