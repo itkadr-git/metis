@@ -71,7 +71,7 @@ class Session:
 
     @asynccontextmanager
     async def stream(self, method, url, **kwargs):
-        assert self.owner.closed == 1 and self.closed == len(self.requests)
+        assert self.owner.closed == len(self.owner.chats) > 0 and self.closed == len(self.requests)
         assert method == "GET" and kwargs["allow_redirects"] is False and kwargs["max_redirects"] == 0
         assert kwargs["verify"] is kwargs["proxy_verify"] is kwargs["discard_cookies"] is True
         assert kwargs["accept_encoding"] is None and kwargs["headers"]["Accept-Encoding"] == "identity"
