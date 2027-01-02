@@ -107,6 +107,14 @@ The equivalent administrative POST requests use the `/api/provider-accounts/gemi
 
 For `gemini_catalog_access_unavailable`, verify the current account and mapping, key restrictions, existing grants and permit. A source-restricted key must already allow the project source. A monetary limit requires configured text prices. The pilot has room for 64 pending and active decisions combined. Keep the same worker and session for preview and confirmation.
 
+### Check the catalog of a saved Gemini account
+
+In the private HTTPS pilot, open **Accounts → Gemini** and choose **[Check catalog](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-pilot-administrators-can-refresh-a-saved-model-catalog)** on the active account. This requests model metadata using the current Google authorization and the approved project. The count covers models permitted for this account. The row lists only models with an enabled, compatible mapping. Check the client's temporary visibility separately.
+
+After restoring project permissions, run the check once and review the refreshed row. If the reply was lost, reload the account list before deciding whether to check again. For an expired or rejected authorization, follow the sign-in action instead.
+
+The pilot action sends `POST /api/provider-accounts/gemini/auth/catalog/refresh` with the selected row's `accountKey`, `geminiSetup.refreshRef` as `ref` and `confirmed: true`. Use a fresh list from the same signed-in session and worker. The result reports `status: checked` and `permittedModels`, including zero. Keep the reference in memory only.
+
 ### Troubleshoot Gemini enrollment
 
 For [catalog refusals on a saved account](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/account-providers/spec.md#requirement-gemini-catalog-refusals-identify-the-recovery-action), open **Accounts → Gemini → Needs attention**:

@@ -53,6 +53,15 @@ export async function confirmGeminiSource(ref: string, expectedModel: string, si
   if (!result.success || result.data.model !== expectedModel) throw new Error("Invalid Gemini setup");
 }
 
+const refreshResult = z.strictObject({ status: z.literal("checked"), permittedModels: z.number().int().min(0).max(100) });
+
+export async function refreshGeminiInventory(accountKey: string, ref: string) {
+  const result = await post(`${base}/catalog/refresh`, z.unknown(), {
+    ...options, timeoutMs: 110_000, body: { accountKey, ref, confirmed: true },
+  });
+  return refreshResult.parse(result).permittedModels;
+}
+
 const catalogPreview = sourcePreview.extend({ expiresInSeconds: z.literal(300) });
 const catalogGrant = z.strictObject({ status: z.literal("granted"), model: z.string(), expiresInSeconds: z.literal(900) });
 const catalogRevocation = z.strictObject({ status: z.literal("revoked") });
@@ -159,8 +168,10 @@ export async function pollGemini(flowId: string, selectedModel: string, signal: 
   return result.data.status;
 }
 
-export function geminiError(error: unknown, stage: "projects" | "start" | "poll") {
+export function geminiError(error: unknown, stage: "projects" | "start" | "poll" | "refresh") {
   switch (error instanceof ApiError ? error.code : null) {
+    case "gemini_catalog_busy": return "providerAccounts.geminiRefresh.busy";
+    case "gemini_refresh_changed": return "providerAccounts.gemini.sourceChanged";
     case "gemini_session_changed":
     case "admin_access_required":
     case "permission_denied":
@@ -196,6 +207,7 @@ export function geminiError(error: unknown, stage: "projects" | "start" | "poll"
     case "gemini_owner_exchange_failed":
     case "gemini_owner_grant_invalid": return "providerAccounts.gemini.exchange";
     default:
+      if (stage === "refresh") return "providerAccounts.geminiRefresh.unknown";
       if (stage === "projects") return "providerAccounts.gemini.unavailable";
       if (stage === "start") return "providerAccounts.gemini.startFailed";
       return "providerAccounts.gemini.failed";

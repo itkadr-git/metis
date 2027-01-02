@@ -54,6 +54,16 @@ class _ReconnectTarget(DashboardModel, extra="forbid", validate_by_name=False):
         return value
 
 
+class _Refresh(_Consent):
+    account_key: str = Field(pattern=r"^gemini-api-[a-f0-9]{32}$", repr=False)
+    ref: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+
+
+class _Checked(DashboardModel):
+    status: Literal["checked"] = "checked"
+    permitted_models: int = Field(ge=0, le=100)
+
+
 class _Selection(_Consent):
     project_ref: str = Field(pattern=_REF, repr=False)
     model: str = Field(min_length=1, max_length=128)
@@ -139,6 +149,26 @@ def pilot_router(pilot: GeminiPilot) -> APIRouter:
     @router.get("/projects")
     async def projects(actor: Operator = Depends(operator)) -> _Choices:
         return choices(pilot.choices(actor))
+
+    @router.post("/catalog/refresh")
+    async def refresh_catalog(
+        payload: _Refresh,
+        request: Request,
+        actor: Operator = Depends(operator),
+        principal: DashboardPrincipal = Depends(require_dashboard_admin_access),
+    ) -> _Checked:
+        try:
+            count = await pilot.refresh.check(actor, payload.account_key, payload.ref)
+        except GeminiEnrollmentError as exc:
+            raise DashboardConflictError("Review the current Gemini catalog.", code=str(exc)) from None
+        AuditService.log_async(
+            "gemini_catalog_refreshed",
+            actor_ip=request.client.host if request.client else None,
+            actor=AuditActor.from_principal(principal),
+            target=AuditTarget("provider_account", f"gemini:{payload.account_key}"),
+            details={"provider": "gemini", "permittedModels": count},
+        )
+        return _Checked(permitted_models=count)
 
     @router.post("/reconnect/projects")
     async def reconnect_projects(payload: _ReconnectTarget, actor: Operator = Depends(operator)) -> _Choices:

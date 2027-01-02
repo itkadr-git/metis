@@ -40,6 +40,7 @@ import { formatDateTimeInline } from "@/utils/formatters";
 import { CursorSourceSetupSummary } from "./cursor-source-setup-summary";
 import { GeminiOnboardForm } from "./gemini-onboard-form";
 import { GeminiCatalogControl } from "./gemini-catalog-dialog";
+import { GeminiRefreshControl } from "./gemini-refresh-control";
 import { GrokAccessDialog } from "./grok-access-dialog";
 import { GrokDeviceAuthDialog } from "./grok-device-auth-dialog";
 import { GrokSourceSetupControls } from "./grok-source-setup-controls";
@@ -96,6 +97,10 @@ function GeminiSetupSummary({ account, authorized, onRenew }: {
           <p className="text-muted-foreground">{t("providerAccounts.gemini.next")}</p>
           <GeminiCatalogControl account={account} setup={setup} />
         </>
+      )}
+      {setup.refreshRef && account.state === "active" && location.protocol === "https:" && (
+        <GeminiRefreshControl key={account.lastRefresh} accountKey={account.accountKey}
+          refreshRef={setup.refreshRef} projectDenied={setup.status === "project_denied"} />
       )}
     </div>
   );
@@ -379,7 +384,7 @@ export function ProviderAccountRows({ inventory, provider = "all", search = "", 
             <TableBody>
               {accounts.map((account) => (
                 <ProviderAccountRow
-                  key={`${account.provider}:${account.accountKey}`}
+                  key={`${account.provider}:${account.accountKey}:${account.provider === "gemini" ? operatorId : ""}`}
                   account={account}
                   showGeminiSetup={Boolean(operatorId)}
                   onRenew={(target) => { if (operatorId) renewal.show({ operatorId, target }); }}

@@ -61,6 +61,7 @@ async def sync_gemini_catalog(
     resolve_approved_project: ProjectApproval,
     route: ResolvedUpstreamRoute | None,
     allow_direct_egress: bool = False,
+    verify_publication: Callable[[AsyncSession], Awaitable[None]] | None = None,
     scheduler: Scheduler = REAL_SCHEDULER,
 ) -> tuple[str, ...]:
     project = await approved_gemini_project(owner, resolve_approved_project, scheduler)
@@ -99,9 +100,27 @@ async def sync_gemini_catalog(
                     repo = ProviderCatalogRepository(session, ProviderKey.GEMINI)
                     if status == "syncing":
                         return await repo.begin(attempt)
-                    return await repo.finish(attempt, status, models)
+                    applied = await repo.finish(attempt, status, models)
+                    if (
+                        applied
+                        and verify_publication
+                        and (models is not None or status in ("reauth_required", "project_denied"))
+                    ):
+                        await verify_publication(session)
+                    return applied
+        except ModelSourceForwardingError:
+            raise
         except Exception:
             raise gemini_error(GEMINI_LOOKUP_UNAVAILABLE) from None
+
+    async def finish_failure(status: str) -> None:
+        try:
+            await write(status)
+        except ModelSourceForwardingError:
+            if status in ("reauth_required", "project_denied") and verify_publication is not None:
+                # The refusal transaction rolled back; close only this still-pending attempt.
+                await write("superseded")
+            raise
 
     try:
         if not await write("syncing"):
@@ -121,7 +140,7 @@ async def sync_gemini_catalog(
     except (asyncio.CancelledError, ModelSourceForwardingError) as exc:
         status = "cancelled" if isinstance(exc, asyncio.CancelledError) else _failure_status(exc)
         try:
-            cancellation = await _await_cleanup_deferring_cancellation(write(status), scheduler=scheduler)
+            cancellation = await _await_cleanup_deferring_cancellation(finish_failure(status), scheduler=scheduler)
         except ModelSourceForwardingError:
             if isinstance(exc, asyncio.CancelledError):
                 raise exc from None

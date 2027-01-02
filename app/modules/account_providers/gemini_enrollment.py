@@ -49,6 +49,14 @@ class GeminiEnrollmentError(Exception):
     """Fixed reason for the trusted caller, independent of provider and storage details."""
 
 
+def catalog_failure(exc: ModelSourceForwardingError) -> GeminiEnrollmentError:
+    error = exc.payload.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, str) and code in _CATALOG_ERRORS:
+        return GeminiEnrollmentError(code)
+    return GeminiEnrollmentError("gemini_catalog_unavailable")
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class GeminiCatalogApproval:
     subject: str
@@ -242,10 +250,6 @@ async def enroll_gemini(
             raise GeminiEnrollmentError(reason) from None
         raise GeminiEnrollmentError("gemini_enrollment_unavailable") from None
     except ModelSourceForwardingError as exc:
-        error = exc.payload.get("error")
-        code = error.get("code") if isinstance(error, dict) else None
-        if isinstance(code, str) and code in _CATALOG_ERRORS:
-            raise GeminiEnrollmentError(code) from None
-        raise GeminiEnrollmentError("gemini_catalog_unavailable") from None
+        raise catalog_failure(exc) from None
     except Exception:
         raise GeminiEnrollmentError("gemini_enrollment_unavailable") from None

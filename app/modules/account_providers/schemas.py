@@ -176,6 +176,7 @@ class GeminiSourceSetup(DashboardModel):
     status: GeminiSetupStatus
     models: list[str] = Field(default_factory=list)
     can_reconnect: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    refresh_ref: str | None = Field(default=None, repr=False, exclude_if=lambda value: value is None)
 
 
 class ProviderAccountView(DashboardModel):

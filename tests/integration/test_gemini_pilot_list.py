@@ -35,7 +35,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 def _expected(status="configured"):
+    from unittest.mock import ANY
+
     return {
+        **({} if status in ("reauth_required", "account_inactive") else {"refreshRef": ANY}),
         "status": status,
         "label": "Проверка каталога",
         "billing": "free_tier",

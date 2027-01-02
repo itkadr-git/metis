@@ -144,9 +144,11 @@ const GeminiSetupSchema = z.strictObject({
     "grant_rejected", "project_denied",
   ]),
   canReconnect: z.literal(true).optional(),
+  refreshRef: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   models: z.array(z.string().regex(/^gemini\/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$/)
     .refine((name) => !name.includes(".."))).max(100),
-}).refine(({ status, models, canReconnect }) => (canReconnect === undefined || needsGeminiSignIn(status)) &&
+}).refine(({ status, models, canReconnect, refreshRef }) => (canReconnect === undefined || needsGeminiSignIn(status)) &&
+  (!refreshRef || (!needsGeminiSignIn(status) && status !== "account_inactive")) &&
   (status === "configured") === (models.length > 0) && new Set(models).size === models.length);
 
 const refreshTimestamp = z.iso.datetime({ offset: true });

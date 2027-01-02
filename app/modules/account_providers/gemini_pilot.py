@@ -37,6 +37,7 @@ from app.modules.account_providers.gemini_enrollment import (
     enroll_gemini,
 )
 from app.modules.account_providers.gemini_pilot_access import GeminiPilotCatalog
+from app.modules.account_providers.gemini_pilot_refresh import GeminiPilotRefresh
 from app.modules.account_providers.onboarding import is_gemini_enrollment_key
 from app.modules.account_providers.schemas import GeminiSourceSetup
 from app.modules.account_providers.serving import ServingOwner
@@ -177,6 +178,7 @@ class GeminiPilot:
         self._logins: dict[str, _Login] = {}
         self._offers: dict[str, _SourceOffer] = {}
         self.catalog = GeminiPilotCatalog(self._client_choice)
+        self.refresh = GeminiPilotRefresh(self._policy, self._permitted_models, self._current_route, self._direct)
 
     def _client_choice(self, actor: Operator, owner: ServingOwner, model: str) -> GeminiProject | None:
         for choice in self._policy(actor):
@@ -283,6 +285,7 @@ class GeminiPilot:
                 status=status,
                 models=public,
                 can_reconnect=True if can_reconnect else None,
+                refresh_ref=self.refresh.reference(operator, account, choice, allowed, syncs.get(key)),
             )
         return result
 
@@ -459,6 +462,7 @@ class GeminiPilot:
             self._discard_offer(binding)
         self._choices.clear()
         self.catalog.close()
+        self.refresh.close()
 
     def _discard_offer(self, binding: str) -> None:
         offer = self._offers.pop(binding, None)
