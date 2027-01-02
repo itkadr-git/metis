@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Protocol
 
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.openai.exceptions import ClientPayloadError
@@ -86,7 +87,11 @@ class WebSnapshot:
     final: bool = False
 
 
-type _Source = Callable[[WebPrompt], AsyncGenerator[WebSnapshot, None]]
+class WebReplyStream(AsyncIterator[WebSnapshot], Protocol):
+    def aclose(self) -> Awaitable[None]: ...
+
+
+type _Source = Callable[[WebPrompt], WebReplyStream]
 type _Authorize = Callable[[GeminiWebScope], Awaitable[bool]]
 type _Send = Callable[[bytes], Awaitable[None]]
 
@@ -237,7 +242,7 @@ class GeminiWebConversation:
         if allowed is not True:
             raise _Rejected(_DENIED)
 
-    async def _close(self, source: AsyncGenerator[WebSnapshot, None]) -> bool:
+    async def _close(self, source: WebReplyStream) -> bool:
         try:
             async with self._scheduler.timeout(SOURCE_CONNECT_DEADLINE_SECONDS):
                 await source.aclose()
