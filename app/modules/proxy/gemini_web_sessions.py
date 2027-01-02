@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from uuid import uuid4
+from weakref import WeakSet
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +18,8 @@ from app.core.openai.images import V1ImageResponse
 from app.core.openai.requests import ResponsesRequest
 from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.db.models import GeminiWebProfile
+from app.modules.account_providers.gemini_web_profiles import WebProfileBatch
+from app.modules.dashboard_users.repository import is_valid_email, normalize_email
 from app.modules.model_sources.forwarding import (
     SOURCE_CONNECT_DEADLINE_SECONDS,
     SourceResponsesCompletion,
@@ -45,22 +48,63 @@ type _Operation = Literal["text"] | GeminiImageOperation
 type _Authorize = Callable[[GeminiWebScope, GeminiWebClient, _Operation], Awaitable[bool]]
 
 
-@dataclass(slots=True, repr=False, eq=False)
-class _Binding:
-    number: int
-    company: str
-    email: str
+@dataclass(frozen=True, slots=True, eq=False, repr=False, weakref_slot=True)
+class GeminiWebGrant:
+    """One verified sign-in. Its issuer retains this instance until revocation or renewal."""
+
     client: ManagedWebClient
     transport: object
+    company_id: str
+    profile_number: int
+    subject: str
+    email: str | None
+    email_verified: bool
     expires_at: float
+
+    def checked_address(self, company: str, number: int) -> str:
+        if (
+            type(self.company_id) is not str
+            or type(self.profile_number) is not int
+            or self.profile_number != number
+            or type(self.subject) is not str
+            or not 0 < len(self.subject) <= 255
+            or not self.subject.isascii()
+            or not self.subject.isprintable()
+            or " " in self.subject
+            or self.email_verified is not True
+            or type(self.email) is not str
+            or not self.email.isascii()
+            or not self.email.isprintable()
+        ):
+            raise gemini_error(_DENIED)
+        email = normalize_email(self.email)
+        if email is None or not is_valid_email(email):
+            raise gemini_error(_DENIED)
+        try:
+            WebProfileBatch.from_registry(company, self.company_id, {number: email})
+        except ValueError:
+            raise gemini_error(_DENIED) from None
+        return email
+
+
+@dataclass(slots=True, repr=False, eq=False)
+class _Binding:
+    grant: GeminiWebGrant
+    email: str
     deadline: float
+    revoked: bool = False
     generation: bytes = field(default_factory=lambda: uuid4().bytes)
     conversations: OrderedDict[GeminiWebScope, GeminiWebConversation] = field(default_factory=OrderedDict)
     idle: asyncio.Event = field(default_factory=asyncio.Event)
     closing: asyncio.Task[bool] | None = None
 
-    def expired(self, clock: Clock) -> bool:
-        return clock.monotonic() >= self.deadline or clock.time() >= self.expires_at
+    @property
+    def client(self) -> ManagedWebClient:
+        return self.grant.client
+
+    @property
+    def number(self) -> int:
+        return self.grant.profile_number
 
 
 class GeminiWebSessions:
@@ -68,17 +112,22 @@ class GeminiWebSessions:
         self,
         session_factory: Callable[[], AsyncSession],
         *,
+        resolve_grant: Callable[[ManagedWebClient], GeminiWebGrant | None],
         authorize: _Authorize,
         confirm_unmetered: Callable[[GeminiWebScope, GeminiImageOperation], Awaitable[bool]],
         clock: Clock = REAL_CLOCK,
         scheduler: Scheduler = REAL_SCHEDULER,
     ) -> None:
         self._session_factory = session_factory
+        self._resolve_grant = resolve_grant
         self._authorize = authorize
         self._confirm = confirm_unmetered
         self._clock = clock
         self._scheduler = scheduler
         self._profiles: dict[int, _Binding] = {}
+        self._owners: dict[int, tuple[str, str]] = {}
+        self._subjects: dict[str, int] = {}
+        self._used: WeakSet[GeminiWebGrant] = WeakSet()
         self._closed = False
         self._close_slots = asyncio.Semaphore(8)
 
@@ -88,59 +137,73 @@ class GeminiWebSessions:
                 async with self._session_factory() as db:
                     profile = await db.get(GeminiWebProfile, binding.number)
                     matches = profile is not None and (profile.company_id, profile.email) == (
-                        binding.company,
+                        binding.grant.company_id,
                         binding.email,
                     )
         except Exception:
             raise gemini_error(_UNAVAILABLE) from None
         if not matches:
+            binding.revoked = True
             raise gemini_error(_DENIED)
 
     def _active(self, binding: _Binding) -> bool:
-        if self._closed or binding.closing is not None or binding.expired(self._clock):
+        if self._closed or binding.closing is not None or binding.revoked:
             return False
+        grant = binding.grant
         try:
-            return binding.client.client is binding.transport and binding.client.account_status.name == "AVAILABLE"
+            binding.revoked = (
+                self._clock.monotonic() >= binding.deadline
+                or self._clock.time() >= grant.expires_at
+                or self._resolve_grant(binding.client) is not grant
+                or binding.client.client is not grant.transport
+                or binding.client.account_status.name != "AVAILABLE"
+            )
         except Exception:
-            return False
+            binding.revoked = True
+        return not binding.revoked
 
-    async def attach(
-        self,
-        client: ManagedWebClient,
-        *,
-        profile_number: int,
-        company_id: str,
-        verified_email: str,
-        expires_at: float,
-    ) -> bytes:
-        """Take ownership only on success. The session issuer supplies the verified identity and Unix expiry."""
+    async def attach(self, client: ManagedWebClient, *, profile_number: int, company_id: str) -> bytes:
+        """Take ownership only after the issuer and local profile agree on this sign-in."""
+        if self._closed or type(profile_number) is not int or not 1 <= profile_number <= 2147483647:
+            raise gemini_error(_DENIED)
         try:
+            grant = self._resolve_grant(client)
             transport = client.client
             can_close = callable(client.close)
         except Exception:
             raise gemini_error(_UNAVAILABLE) from None
+        now = self._clock.time()
         if (
-            self._closed
+            type(grant) is not GeminiWebGrant
+            or grant.client is not client
             or transport is None
+            or grant.transport is not transport
             or not can_close
-            or type(profile_number) is not int
-            or not 1 <= profile_number <= 2147483647
             or type(company_id) is not str
-            or type(verified_email) is not str
-            or type(expires_at) not in (int, float)
-            or not self._clock.time() < expires_at <= _MAX_UNIX_EXPIRY
+            or type(grant.expires_at) not in (int, float)
+            or not now < grant.expires_at <= _MAX_UNIX_EXPIRY
         ):
             raise gemini_error(_DENIED)
-        deadline = self._clock.monotonic() + (expires_at - self._clock.time())
-        binding = _Binding(profile_number, company_id, verified_email, client, transport, expires_at, deadline)
+        email = grant.checked_address(company_id, profile_number)
+        binding = _Binding(grant, email, self._clock.monotonic() + (grant.expires_at - now))
         await self._verify_inventory(binding)
-        if not self._active(binding):
+        owner = (company_id, grant.subject)
+        if (
+            not self._active(binding)
+            or self._owners.get(profile_number, owner) != owner
+            or self._subjects.get(grant.subject, profile_number) != profile_number
+        ):
             raise gemini_error(_DENIED)
         if profile_number in self._profiles or any(
-            row.client is client or row.transport is transport or row.email == verified_email
+            row.client is client or row.grant.transport is transport or row.email == email
             for row in self._profiles.values()
         ):
             raise gemini_error(_BUSY)
+        if grant in self._used:
+            raise gemini_error(_DENIED)
+        self._used.add(grant)
+        self._owners[profile_number] = owner
+        self._subjects[grant.subject] = profile_number
         binding.idle.set()
         self._profiles[profile_number] = binding
         return binding.generation
@@ -250,7 +313,7 @@ class GeminiWebSessions:
             await self._drain([binding])
 
     async def sweep_expired(self) -> None:
-        await self._drain([row for row in self._profiles.values() if row.expired(self._clock)])
+        await self._drain([row for row in self._profiles.values() if not self._active(row)])
 
     async def aclose(self) -> None:
         self._closed = True

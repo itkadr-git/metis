@@ -58,8 +58,10 @@ class Owner:
         self.confirmed = []
         self.allow = True
         self.expire_at_confirmation = False
+        self.grants = {}
         self.sessions = managed.GeminiWebSessions(
             SessionLocal,
+            resolve_grant=self.grants.get,
             authorize=self.authorize,
             confirm_unmetered=self.confirm,
             clock=self.clock,
@@ -76,14 +78,21 @@ class Owner:
             self.clock.epoch_value += 300
         return True
 
-    async def attach(self, client, n=17, *, email=None, company=_COMPANY, expires=None):
-        generation = await self.sessions.attach(
-            client,
+    def issue(self, client, n=17, *, email=None, company=_COMPANY, expires=None, subject=None):
+        self.grants[client] = managed.GeminiWebGrant(
+            client=client,
+            transport=client.client,
             profile_number=n,
             company_id=company,
-            verified_email=email or _address(n),
+            subject=subject if subject is not None else f"private-subject-{n}",
+            email=_address(n) if email is None else email,
+            email_verified=True,
             expires_at=self.clock.time() + 300 if expires is None else expires,
         )
+
+    async def attach(self, client, n=17, *, email=None, company=_COMPANY, expires=None):
+        self.issue(client, n, email=email, company=company, expires=expires)
+        generation = await self.sessions.attach(client, profile_number=n, company_id=company)
         return replace(_SCOPE, profile_number=n, generation=generation)
 
 

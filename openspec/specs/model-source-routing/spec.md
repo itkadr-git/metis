@@ -1465,3 +1465,24 @@ A worker's Gemini Web session registry SHALL accept a dedicated prepared client 
 - **WHEN** a generation is retired, an expired session is swept or the registry shuts down
 - **THEN** new work on the affected binding MUST stop immediately and the owned client SHALL close once after any active turn releases its streams
 - **AND** competing cleanup calls SHALL share the close result, including a bounded close failure, and a delayed retirement of an old generation MUST NOT close its replacement
+
+### Requirement: Managed Gemini Web sessions require a current client-bound identity grant
+
+The worker SHALL obtain the verified identity and expiry from its configured session authority independently of the caller selecting a profile. It MUST bind the exact client and transport to one organization, profile, stable subject, normalized verified address and finite expiry. A profile selection MUST NOT supply or extend its own evidence.
+
+#### Scenario: An authorized client is handed off
+
+- **WHEN** a current grant identifies the selected imported profile, the exact prepared client and its transport
+- **THEN** the worker SHALL accept the client for the issuer's lifetime and still require authorization for individual operations
+- **AND** for that registry's lifetime the same subject MUST NOT move to another profile or be silently replaced on reconnect
+
+#### Scenario: A grant cannot establish ownership
+
+- **WHEN** evidence is absent, unverified, invalid, expired or names a different client, transport, organization, number or address
+- **THEN** the handoff MUST fail before the registry takes ownership, starts a chat or discloses identity data
+
+#### Scenario: Evidence is replaced or withdrawn
+
+- **WHEN** an admission, delivery or cleanup check observes a missing or replaced grant
+- **THEN** that generation MUST remain unusable even if the old evidence reappears, and the next cleanup sweep SHALL retire it
+- **AND** the worker MUST withhold further successful output and require a new handoff for a renewed grant
