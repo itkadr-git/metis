@@ -138,6 +138,7 @@ from app.modules.proxy.durable_bridge_repository import (
     missing_durable_bridge_tables,
 )
 from app.modules.proxy.durable_bridge_runtime import http_bridge_owner_process_epoch
+from app.modules.proxy.gemini_web_lifespan import GeminiWebLifespan, GeminiWebPolicy
 from app.modules.proxy.rate_limit_cache import get_rate_limit_headers_cache
 from app.modules.proxy.ring_lifecycle import BridgeRingPeriodicLifecycle, stop_bridge_periodic_work
 from app.modules.proxy.ring_membership import (
@@ -1046,7 +1047,7 @@ async def lifespan(app: FastAPI):
         # queue drain; shutdown cancels and awaits it (with the SMS loop and
         # every attempt worker) through close_local_autologin_supervisor().
         autologin_supervisor.start_relogin_scheduler(build_auto_relogin_tick())
-    startup_module._startup_complete = True
+    gemini_web: GeminiWebLifespan | None = None
 
     async def _shutdown_lifespan() -> None:
         shutdown_state.commit_shutdown(timeout_seconds=settings.shutdown_drain_timeout_seconds)
@@ -1058,6 +1059,7 @@ async def lifespan(app: FastAPI):
         shutdown_state.close_control_plane_task_admission()
         if not drained:
             logger.warning("Drain timeout reached, proceeding with shutdown")
+        web_drained = gemini_web is None or await gemini_web.stop()
         if (pilot := getattr(app.state, "gemini_pilot", None)) is not None:
             pilot.close()
         await app.state.cursor_approvals.close()
@@ -1076,7 +1078,7 @@ async def lifespan(app: FastAPI):
         # An in-flight request can still own a database session after the
         # process-wide drain deadline. It is therefore part of the clean proof
         # even though the later detached drains have their own gates.
-        database_tasks_drained = drained and recovery_settlements_drained
+        database_tasks_drained = drained and web_drained and recovery_settlements_drained
         bridge_sessions_drained = await _close_proxy_http_bridge_sessions_for_shutdown(
             proxy_service,
             mark_draining=recovery_settlements_drained,
@@ -1224,8 +1226,15 @@ async def lifespan(app: FastAPI):
             raise bridge_shutdown_cancellation
 
     try:
+        if (web_policy := getattr(app.state, "gemini_web_policy", None)) is not None:
+            gemini_web = GeminiWebLifespan(web_policy, SessionLocal)
+            app.state.gemini_web_sessions = gemini_web.sessions
+        startup_module._startup_complete = True
         yield
     finally:
+        if gemini_web is not None:
+            gemini_web.stop_admission()
+            app.state.gemini_web_sessions = None
         # Close the startup race before the independently owned shutdown task
         # reaches its first await. A cancellation-suppressing registration can
         # no longer create periodic workers after shutdown has begun.
@@ -1235,7 +1244,7 @@ async def lifespan(app: FastAPI):
             raise shutdown_cancellation
 
 
-def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
+def create_app(*, gemini_pilot: GeminiPilot | None = None, gemini_web: GeminiWebPolicy | None = None) -> FastAPI:
     settings = get_settings()
     configure_memory_monitor(reject_threshold_mb=settings.memory_reject_threshold_mb)
     app = FastAPI(
@@ -1297,6 +1306,8 @@ def create_app(*, gemini_pilot: GeminiPilot | None = None) -> FastAPI:
     app.include_router(proxy_api.usage_router)
     app.include_router(audit_api.router)
     app.include_router(accounts_api.router)
+    app.state.gemini_web_policy = gemini_web
+    app.state.gemini_web_sessions = None
     app.state.gemini_pilot = gemini_pilot
     if gemini_pilot is not None:
         from app.modules.account_providers.gemini_pilot_api import pilot_catalog_router, pilot_router

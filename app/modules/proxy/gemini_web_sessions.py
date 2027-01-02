@@ -45,7 +45,7 @@ class ManagedWebClient(WebImageClient, Protocol):
 
 
 type _Operation = Literal["text"] | GeminiImageOperation
-type _Authorize = Callable[[GeminiWebScope, GeminiWebClient, _Operation], Awaitable[bool]]
+type GeminiWebAuthorize = Callable[[GeminiWebScope, GeminiWebClient, _Operation], Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False, weakref_slot=True)
@@ -113,8 +113,9 @@ class GeminiWebSessions:
         session_factory: Callable[[], AsyncSession],
         *,
         resolve_grant: Callable[[ManagedWebClient], GeminiWebGrant | None],
-        authorize: _Authorize,
+        authorize: GeminiWebAuthorize,
         confirm_unmetered: Callable[[GeminiWebScope, GeminiImageOperation], Awaitable[bool]],
+        admission_open: Callable[[], bool] | None = None,
         clock: Clock = REAL_CLOCK,
         scheduler: Scheduler = REAL_SCHEDULER,
     ) -> None:
@@ -122,6 +123,10 @@ class GeminiWebSessions:
         self._resolve_grant = resolve_grant
         self._authorize = authorize
         self._confirm = confirm_unmetered
+        self._admission_open = admission_open
+        self._handoffs = 0
+        self._handoffs_idle = asyncio.Event()
+        self._handoffs_idle.set()
         self._clock = clock
         self._scheduler = scheduler
         self._profiles: dict[int, _Binding] = {}
@@ -162,9 +167,12 @@ class GeminiWebSessions:
             binding.revoked = True
         return not binding.revoked
 
+    def _accepting(self) -> bool:
+        return not self._closed and (self._admission_open is None or self._admission_open() is True)
+
     async def attach(self, client: ManagedWebClient, *, profile_number: int, company_id: str) -> bytes:
         """Take ownership only after the issuer and local profile agree on this sign-in."""
-        if self._closed or type(profile_number) is not int or not 1 <= profile_number <= 2147483647:
+        if not self._accepting() or type(profile_number) is not int or not 1 <= profile_number <= 2147483647:
             raise gemini_error(_DENIED)
         try:
             grant = self._resolve_grant(client)
@@ -186,10 +194,18 @@ class GeminiWebSessions:
             raise gemini_error(_DENIED)
         email = grant.checked_address(company_id, profile_number)
         binding = _Binding(grant, email, self._clock.monotonic() + (grant.expires_at - now))
-        await self._verify_inventory(binding)
+        self._handoffs += 1
+        self._handoffs_idle.clear()
+        try:
+            await self._verify_inventory(binding)
+        finally:
+            self._handoffs -= 1
+            if not self._handoffs:
+                self._handoffs_idle.set()
         owner = (company_id, grant.subject)
         if (
-            not self._active(binding)
+            not self._accepting()
+            or not self._active(binding)
             or self._owners.get(profile_number, owner) != owner
             or self._subjects.get(grant.subject, profile_number) != profile_number
         ):
@@ -211,14 +227,19 @@ class GeminiWebSessions:
     @asynccontextmanager
     async def _claim(self, scope: GeminiWebScope) -> AsyncGenerator[_Binding, None]:
         binding = self._profiles.get(scope.profile_number)
-        if binding is None or binding.generation != scope.generation or not self._active(binding):
+        if (
+            not self._accepting()
+            or binding is None
+            or binding.generation != scope.generation
+            or not self._active(binding)
+        ):
             raise gemini_error(_DENIED)
         if not binding.idle.is_set():
             raise gemini_error(_BUSY)
         binding.idle.clear()
         try:
             await self._verify_inventory(binding)
-            if not self._active(binding):
+            if not self._accepting() or not self._active(binding):
                 raise gemini_error(_DENIED)
             yield binding
         finally:
@@ -317,4 +338,7 @@ class GeminiWebSessions:
 
     async def aclose(self) -> None:
         self._closed = True
-        await self._drain(list(self._profiles.values()))
+        try:
+            await self._drain(list(self._profiles.values()))
+        finally:
+            await self._handoffs_idle.wait()
