@@ -1,4 +1,4 @@
-"""Adapt a prepared, caller-owned Gemini Web client to a text conversation."""
+"""Shared driver checks, stream ownership and text adaptation for a prepared Gemini Web client."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class _Status(Protocol):
     def name(self) -> str: ...
 
 
-class _Output(Protocol):
+class WebDriverOutput(Protocol):
     @property
     def chosen(self) -> int: ...
 
@@ -71,7 +71,7 @@ class _Output(Protocol):
     def task_progress(self) -> object | None: ...
 
 
-class _Chat(Protocol):
+class WebDriverChat(Protocol):
     @property
     def geminiclient(self) -> GeminiWebClient: ...
 
@@ -88,9 +88,9 @@ class _Chat(Protocol):
     def rcid(self) -> str: ...
 
     @property
-    def last_output(self) -> _Output | None: ...
+    def last_output(self) -> WebDriverOutput | None: ...
 
-    def send_message_stream(self, prompt: str) -> AsyncGenerator[_Output, None]: ...
+    def send_message_stream(self, prompt: str) -> AsyncGenerator[WebDriverOutput, None]: ...
 
 
 class GeminiWebClient(Protocol):
@@ -104,10 +104,12 @@ class GeminiWebClient(Protocol):
 
     def resolve_model(self, name: str) -> _Model: ...
 
-    def start_chat(self, *, model: str, cid: str, rid: str, rcid: str) -> _Chat: ...
+    def start_chat(self, *, model: str, cid: str, rid: str, rcid: str) -> WebDriverChat: ...
 
 
-def _available(client: GeminiWebClient, identifier: str) -> bool:
+def web_model_available(client: GeminiWebClient, transport: object | None, identifier: str) -> bool:
+    if transport is None or client.client is not transport or client.account_status.name != "AVAILABLE":
+        return False
     models = client.list_models()
     if not models or len(models) > 1024:
         return False
@@ -118,22 +120,21 @@ def _available(client: GeminiWebClient, identifier: str) -> bool:
     return resolved.model_id == identifier and resolved.is_available is True
 
 
-def _snapshot(output: _Output) -> WebSnapshot:
+def web_reply_position(output: WebDriverOutput) -> WebPosition:
     if type(output.chosen) is not int or output.chosen != 0 or len(output.candidates) != 1:
         raise ValueError("Ambiguous Gemini Web response")
     status = output.completion_status
     if status is not None and (type(status) is not int or status not in (1, 2)):
         raise ValueError("Invalid Gemini Web completion status")
     if (
-        output.images
-        or output.media
+        output.media
         or output.videos
         or output.canvas_artifacts
         or output.deep_research_plan is not None
         or output.deep_research_document is not None
         or output.task_progress is not None
     ):
-        raise ValueError("Expected Gemini Web text")
+        raise ValueError("Unsupported Gemini Web response")
     metadata = output.metadata
     if not isinstance(metadata, (list, tuple)) or not 2 <= len(metadata) <= 10:
         raise ValueError("Missing Gemini Web position")
@@ -141,36 +142,57 @@ def _snapshot(output: _Output) -> WebSnapshot:
     rcid = output.rcid
     if not isinstance(cid, str) or not isinstance(rid, str) or (len(metadata) > 2 and metadata[2] != rcid):
         raise ValueError("Inconsistent Gemini Web position")
-    return WebSnapshot(output.text, WebPosition(cid, rid, rcid), final=status == 2)
+    if not all(type(v) is str and 0 < len(v) <= 1024 and v.isprintable() and v.strip() == v for v in (cid, rid, rcid)):
+        raise ValueError("Invalid Gemini Web position")
+    return WebPosition(cid, rid, rcid)
 
 
-class _DriverStream(AsyncIterator[WebSnapshot]):
-    def __init__(self, client: GeminiWebClient, chat: _Chat, model: str, prompt: str, scheduler: Scheduler) -> None:
-        self._chat = chat
-        self._client = client
-        self._model = model
+def _snapshot(output: WebDriverOutput) -> WebSnapshot:
+    position = web_reply_position(output)
+    if output.images:
+        raise ValueError("Expected Gemini Web text")
+    return WebSnapshot(output.text, position, final=output.completion_status == 2)
+
+
+class WebDriverReads[T](AsyncIterator[T]):
+    def __init__(self, stream: AsyncGenerator[T, None], scheduler: Scheduler) -> None:
         self._scheduler = scheduler
-        self._stream = chat.send_message_stream(prompt)
-        self._reading: asyncio.Task[_Output] | None = None
-        self._last: WebSnapshot | None = None
+        self._stream = stream
+        self._reading: asyncio.Task[T] | None = None
 
-    async def _pull(self) -> _Output:
+    async def _pull(self) -> T:
         return await anext(self._stream)
 
-    async def __anext__(self) -> WebSnapshot:
+    async def __anext__(self) -> T:
         self._reading = self._scheduler.create_task(self._pull(), name="gemini-web-read")
         try:
-            output = await wait_on_shared_future(self._reading)
+            return await wait_on_shared_future(self._reading)
         finally:
             if self._reading.done():
                 self._reading = None
-        self._last = _snapshot(output)
-        return self._last
 
     async def aclose(self) -> None:
         if self._reading is not None:
             self._reading.cancel()
             await asyncio.gather(self._reading, return_exceptions=True)
+        await self._stream.aclose()
+
+
+class _DriverStream(AsyncIterator[WebSnapshot]):
+    def __init__(
+        self, client: GeminiWebClient, chat: WebDriverChat, model: str, prompt: str, scheduler: Scheduler
+    ) -> None:
+        self._chat = chat
+        self._client = client
+        self._model = model
+        self._stream = WebDriverReads(chat.send_message_stream(prompt), scheduler)
+        self._last: WebSnapshot | None = None
+
+    async def __anext__(self) -> WebSnapshot:
+        self._last = _snapshot(await anext(self._stream))
+        return self._last
+
+    async def aclose(self) -> None:
         await self._stream.aclose()
         chat = self._chat
         if (
@@ -203,9 +225,7 @@ def gemini_web_conversation(
             requested == scope
             and transport is not None
             and await authorize(requested, client) is True
-            and client.client is transport
-            and client.account_status.name == "AVAILABLE"
-            and _available(client, model)
+            and web_model_available(client, transport, model)
         )
 
     def source(prompt: WebPrompt) -> _DriverStream:

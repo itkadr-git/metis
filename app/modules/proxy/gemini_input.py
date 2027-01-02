@@ -125,7 +125,7 @@ def _decode(url: str, fmt: str, start: int, pixels_left: int) -> tuple[str, str,
         raise _invalid() from None
 
 
-def _verified_images(urls: tuple[str, ...]) -> Mapping[str, tuple[str, str]]:
+def verified_gemini_images(urls: tuple[str, ...]) -> Mapping[str, tuple[str, str]]:
     input_left = _MAX_INPUT_BYTES
     output_left = _MAX_OUTPUT_BYTES
     pixels_left = _MAX_REQUEST_PIXELS
@@ -171,7 +171,7 @@ async def prepare_gemini_request(
     _check_mapping(source, scope, request, vision=bool(urls), image_operation=image_operation)
     if not urls:
         return history.prepare(scope, request, image_operation=image_operation)
-    images = await to_thread.run_sync(_verified_images, urls, limiter=image_worker_limiter())
+    images = await to_thread.run_sync(verified_gemini_images, urls, limiter=image_worker_limiter())
     _check_mapping(source, scope, request, vision=True, image_operation=image_operation)
     if urls != _image_urls(request):
         raise _invalid()

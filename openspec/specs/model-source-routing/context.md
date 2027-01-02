@@ -300,3 +300,9 @@ Each conversation holds a digest of the ordered user and assistant text and a pr
 The [web client adapter](spec.md#requirement-gemini-web-driver-replies-remain-bound-to-one-authorized-text-turn) takes a prepared client and its owner's access check. Exact model IDs matter because a driver may also resolve a display name or an alias. For example, an alias that points to a different model cannot substitute for a missing ID. The owner supplies a client dedicated to the selected profile and generation and retains responsibility for its lifetime.
 
 Each attempt gets a separate chat. A final driver result can change when the iterator drains, so the adapter compares the visible reply and the chat position again after closing. The exchange owns at most one pending driver read and uses a separate close deadline. This also covers a consumer leaving during delivery. An imported address alone gives no authority to open a chat.
+
+## Gemini Web images
+
+The [image exchange](spec.md#requirement-gemini-web-delivers-a-single-confirmed-generated-image) uses a fresh chat for each attempt. A single-image edit uploads the verified original in memory. Selecting an earlier picture from chat history could silently return the original when the provider is still processing the edit. The adapter checks the generated collection, the reply identifiers, the owning client and the final chat state before asking the session's media reader for bytes.
+
+For example, the synthetic edit probe changes a red square to blue. An unchanged file fails the exchange. A byte difference alone does not establish a correct edit, so the probe also checks pixels. The Images translator receives only the verified final raster. The caller supplies separate authorization for each operation, a bounded media reader and confirmation that delivery with unknown usage is permitted. Live activation and media transport are separate from this internal contract.
