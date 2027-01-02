@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from app.modules.account_providers.gemini_web_profiles import WebSessionState
 from app.modules.account_providers.states import ProviderAccountState, ProviderActivationState
 from app.modules.shared.schemas import DashboardModel
 
@@ -206,11 +207,12 @@ class GeminiWebProfileView(DashboardModel):
     number: int
     email: str
     imported_at: datetime
-    status: Literal["unverified"] = "unverified"
+    status: Literal["unverified"] | WebSessionState = "unverified"
 
 
 class GeminiWebProfilesResponse(DashboardModel):
     profiles: list[GeminiWebProfileView]
+    sessions_enabled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProviderAccountsResponse(DashboardModel):

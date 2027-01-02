@@ -231,18 +231,28 @@ async def list_provider_accounts(
 
 @router.get("/gemini-web-profiles", response_model=GeminiWebProfilesResponse)
 async def list_gemini_web_profiles(
+    request: Request,
     response: Response,
+    include_sessions: bool = Query(default=False, alias="includeSessions"),
     principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)),
     session: AsyncSession = Depends(get_session),
 ) -> GeminiWebProfilesResponse:
     if not principal.user_id or principal.role_slug != PresetRoleSlug.ADMIN.value:
         raise DashboardPermissionError("Sign in as a dashboard administrator.")
     response.headers["Cache-Control"] = "private, no-store"
+    rows = await list_web_profiles(session)
+    registry = getattr(request.app.state, "gemini_web_sessions", None) if include_sessions else None
     return GeminiWebProfilesResponse(
+        sessions_enabled=registry is not None if include_sessions else None,
         profiles=[
-            GeminiWebProfileView(number=row.number, email=row.email, imported_at=row.imported_at)
-            for row in await list_web_profiles(session)
-        ]
+            GeminiWebProfileView(
+                number=row.number,
+                email=row.email,
+                imported_at=row.imported_at,
+                status=registry.profile_state(row) if registry is not None else "unverified",
+            )
+            for row in rows
+        ],
     )
 
 

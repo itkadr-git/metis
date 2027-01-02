@@ -18,7 +18,7 @@ from app.core.openai.images import V1ImageResponse
 from app.core.openai.requests import ResponsesRequest
 from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.db.models import GeminiWebProfile
-from app.modules.account_providers.gemini_web_profiles import WebProfileBatch
+from app.modules.account_providers.gemini_web_profiles import WebProfileBatch, WebSessionState
 from app.modules.dashboard_users.repository import is_valid_email, normalize_email
 from app.modules.model_sources.forwarding import (
     SOURCE_CONNECT_DEADLINE_SECONDS,
@@ -151,21 +151,40 @@ class GeminiWebSessions:
             binding.revoked = True
             raise gemini_error(_DENIED)
 
-    def _active(self, binding: _Binding) -> bool:
-        if self._closed or binding.closing is not None or binding.revoked:
-            return False
+    def _inspect(self, binding: _Binding) -> WebSessionState:
+        if binding.closing is not None:
+            return "cleanup_failed" if binding.closing.done() else "closing"
+        if self._closed:
+            return "closing"
         grant = binding.grant
         try:
-            binding.revoked = (
-                self._clock.monotonic() >= binding.deadline
-                or self._clock.time() >= grant.expires_at
+            if self._clock.monotonic() >= binding.deadline or self._clock.time() >= grant.expires_at:
+                return "expired"
+            if (
+                binding.revoked
                 or self._resolve_grant(binding.client) is not grant
                 or binding.client.client is not grant.transport
                 or binding.client.account_status.name != "AVAILABLE"
-            )
+            ):
+                return "unconfirmed"
         except Exception:
+            return "unconfirmed"
+        return "idle" if binding.idle.is_set() else "busy"
+
+    def profile_state(self, profile: GeminiWebProfile) -> WebSessionState:
+        """Inventory reads must never latch a revocation or claim a session."""
+        binding = self._profiles.get(profile.number)
+        if binding is None:
+            return "missing"
+        if (profile.company_id, profile.email) != (binding.grant.company_id, binding.email):
+            return "unconfirmed"
+        return self._inspect(binding)
+
+    def _active(self, binding: _Binding) -> bool:
+        state = self._inspect(binding)
+        if state in ("expired", "unconfirmed"):
             binding.revoked = True
-        return not binding.revoked
+        return state in ("idle", "busy")
 
     def _accepting(self) -> bool:
         return not self._closed and (self._admission_open is None or self._admission_open() is True)

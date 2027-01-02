@@ -88,13 +88,78 @@ describe("local Gemini Web inventory", () => {
     expect(section.getByTestId("gemini-web-total")).toHaveTextContent("52");
     await user.click(screen.getByRole("button", { name: "Очистить поиск" }));
     expect(section.getByText(profiles[0]!.email)).toBeVisible();
-    expect(reads).toEqual([""]);
+    expect(reads).toEqual(["?includeSessions=true"]);
     await user.click(screen.getByTestId("provider-tab-cursor"));
     expect(screen.queryByTestId("gemini-web-inventory")).toBeNull();
-    expect(reads).toEqual([""]);
+    expect(reads).toEqual(["?includeSessions=true"]);
   });
 
-  it.each(["denied", "malformed", "duplicate", "network"])("drops previous rows on %s and recovers to an empty list", async (failure) => {
+  it("partitions a worker snapshot and searches within its selected state", async () => {
+    const user = userEvent.setup({ delay: null });
+    const statuses = ["idle", "busy", "expired", "unconfirmed", "closing", "cleanup_failed"];
+    const rows = profiles.map((profile, i) => ({ ...profile, status: statuses[i] ?? "missing" }));
+    const reads: string[] = [];
+    server.use(http.get(path, ({ request }) => {
+      reads.push(new URL(request.url).search);
+      return HttpResponse.json({ sessionsEnabled: true, profiles: rows });
+    }));
+    mount();
+    const section = within(await screen.findByTestId("gemini-web-inventory"));
+    await waitFor(() => expect(section.queryByRole("alert") ?? section.queryByText(profiles[0]!.email)).toBeTruthy());
+    expect(section.queryByRole("alert")).toBeNull();
+    expect(section.getByText(/Данные на/)).toBeVisible();
+    expect(section.getByText(/на этом сервере/)).toBeVisible();
+    const counts = section.getAllByTestId("gemini-web-state-count");
+    expect(counts.map((node) => Number(node.textContent)).sort((a, b) => a - b)).toEqual([1, 1, 1, 1, 1, 1, 46]);
+    expect(within(profileRows()[0]!).getByText("Сеанс подтверждён")).toBeVisible();
+    await user.click(section.getByRole("button", { name: /Нет сеанса 46/ }));
+    expect(profileRows()).toHaveLength(10);
+    await user.click(section.getByRole("button", { name: "Следующая страница" }));
+    const search = screen.getByRole("textbox", { name: "Поиск по номеру профиля, почте или ID" });
+    fireEvent.change(search, { target: { value: "#17" } });
+    expect(profileRows()).toHaveLength(1);
+    expect(section.getByText(profiles[16]!.email)).toBeVisible();
+    await user.click(section.getByRole("button", { name: /Занят 1/ }));
+    expect(profileRows()).toHaveLength(0);
+    expect(section.getByText("Подходящих веб-профилей нет")).toBeVisible();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(profileRows()).toHaveLength(1);
+    expect(section.getByText(profiles[1]!.email)).toBeVisible();
+    await user.click(section.getByRole("button", { name: /Все 52/ }));
+    expect(profileRows()).toHaveLength(10);
+    expect(reads).toEqual(["?includeSessions=true"]);
+    expect(location.search).toBe("?provider=gemini");
+  });
+
+  it("refreshes the selected group when its last profile changes state", async () => {
+    let reads = 0;
+    server.use(http.get(path, () => HttpResponse.json({
+      sessionsEnabled: true,
+      profiles: [{ ...profiles[0], status: ++reads === 1 ? "idle" : "busy" }],
+    })));
+    mount();
+    const section = within(await screen.findByTestId("gemini-web-inventory"));
+    fireEvent.click(await section.findByRole("button", { name: /Сеанс подтверждён 1/ }));
+    expect(section.getByText(/Профиль сейчас свободен/)).toBeVisible();
+    fireEvent.click(section.getByRole("button", { name: "Обновить список" }));
+    expect(await section.findByRole("button", { name: /Сеанс подтверждён 0/ })).toHaveAttribute("aria-pressed", "true");
+    expect(section.getByText("Подходящих веб-профилей нет")).toBeVisible();
+    expect(profileRows()).toHaveLength(0);
+    fireEvent.click(section.getByRole("button", { name: /Занят 1/ }));
+    expect(within(profileRows()[0]!).getByText("Занят")).toBeVisible();
+    expect(reads).toBe(2);
+  });
+
+  it("explains when web session checks are disabled", async () => {
+    server.use(http.get(path, () => HttpResponse.json({ sessionsEnabled: false, profiles })));
+    mount();
+    const section = within(await screen.findByTestId("gemini-web-inventory"));
+    expect(await section.findByText(/Проверка веб-сеансов отключена/)).toBeVisible();
+    expect(within(profileRows()[0]!).getByText("Вход не проверен")).toBeVisible();
+    expect(section.queryAllByTestId("gemini-web-state-count")).toHaveLength(0);
+  });
+
+  it.each(["denied", "malformed", "duplicate", "network", "partial", "disabled"])("drops previous rows on %s and recovers to an empty list", async (failure) => {
     let calls = 0;
     server.use(http.get(path, () => {
       calls++;
@@ -103,6 +168,8 @@ describe("local Gemini Web inventory", () => {
       if (failure === "network") return HttpResponse.error();
       if (failure === "denied") return HttpResponse.json({ error: { code: "forbidden", message: "private-marker" } }, { status: 403 });
       if (failure === "duplicate") return HttpResponse.json({ profiles: [profiles[0], profiles[0]] });
+      if (failure === "partial") return HttpResponse.json({ sessionsEnabled: true, profiles: [profiles[0]] });
+      if (failure === "disabled") return HttpResponse.json({ sessionsEnabled: false, profiles: [{ ...profiles[0], status: "idle" }] });
       return HttpResponse.json({ profiles: [{ ...profiles[0], status: "active" }] });
     }));
     mount();

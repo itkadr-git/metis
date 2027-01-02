@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from re import fullmatch
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -18,6 +19,8 @@ from app.core.audit.types import AuditAuthMethod, AuditSeverity
 from app.db.models import AuditLog, GeminiWebProfile
 
 _MAX_PROFILES = 1000
+
+type WebSessionState = Literal["missing", "idle", "busy", "expired", "unconfirmed", "closing", "cleanup_failed"]
 
 
 class WebImportError(ValueError):

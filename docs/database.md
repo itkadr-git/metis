@@ -40,7 +40,14 @@ Review `newProfiles`, `existing` and `totalAfter`. To write the batch, repeat th
 
 Sign in as a preset administrator with full account and conversation read permissions. Open **Accounts → Gemini** with issue filters cleared. In the [Gemini Web list](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md#requirement-accounts-shows-the-local-gemini-web-inventory-separately), compare the total with `totalAfter`. Search by exact profile number (e.g. `17` or `#17`) or part of an email. Refresh the list after an import. The Gemini tab's API badge counts separate API records.
 
-For a direct check use `GET /api/provider-accounts/gemini-web-profiles`. The [local inventory](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md#requirement-imported-gemini-web-profiles-are-independently-readable) reads the Metis database alone. `unverified` means the number and address have been stored and web session availability still needs verification. No API project is required for this transfer.
+`GET /api/provider-accounts/gemini-web-profiles` returns [stored metadata](https://github.com/itkadr-git/metis/blob/feature/metis-1.31.0/openspec/specs/provider-inventory-review/spec.md#requirement-imported-gemini-web-profiles-are-independently-readable) with `unverified` for every profile. No API project is required for this transfer.
+
+The dashboard adds `?includeSessions=true` to read a snapshot from the worker serving the page. `sessionsEnabled: false` means this worker has no session registry. With tracking enabled, select a state to filter the list, then search within it. Counts cover the whole inventory. Refresh to see changes. Model access and quota are checked separately.
+
+- `idle` and `busy`: this worker has a confirmed session, either free or handling a turn.
+- `missing`: no client is attached here. Check whether the session was handed off to this worker.
+- `expired` or `unconfirmed`: the grant expired or Metis cannot confirm the binding. Verify the profile identity and authorization before reconnecting.
+- `closing` or `cleanup_failed`: wait for shutdown or investigate the failed client close. A completed close leaves the profile in `missing`.
 
 Include the web inventory in whole-database recovery planning. The account JSON export omits this separate table. A populated inventory blocks schema downgrade; rehearse rollback before applying the first batch.
 
